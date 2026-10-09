@@ -1,0 +1,42 @@
+# Dependencies and build output
+.venv/
+node_modules/
+web/dist/
+*.tsbuildinfo
+*.egg-info/
+
+# Local application data and credentials
+/data/
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.dpapi
+*.pem
+*.key
+*.p12
+*.pfx
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.sqlite3
+*.sqlite3-shm
+*.sqlite3-wal
+*.log
+
+# Generated caches, reports, and protocol inspection output
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.pytest-*/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+test-results/
+playwright-report/
+/web/artifacts/
+/backend/.protocol/
