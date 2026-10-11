@@ -4,10 +4,25 @@ import httpx
 import pytest
 from sqlalchemy import select
 
+from src.agents.context import freeze_context
 from src.database import Database
+from src.identity.service import ensure_identity
 from src.materials.service import snapshot
 from src.model_gateway.service import Gateway
-from src.models import Artifact, Conversation, ExecutionRun, Exercise, Material, Message, Project, RunEvent
+from src.models import (
+    Artifact,
+    ArtifactVersion,
+    ExecutionRun,
+    Material,
+    Message,
+    Practice,
+    PracticeCodingConfig,
+    Project,
+    RunEvent,
+    Session,
+    Space,
+    SpaceMaterial,
+)
 from src.runtime.queue import create_run
 from src.runtime.worker import Worker
 
@@ -33,7 +48,8 @@ async def db(tmp_path):
     database = Database(f"sqlite+aiosqlite:///{(tmp_path / 'handlers.db').as_posix()}")
     await database.create_tables()
     async with database.session() as session:
-        project = Project(title="Learning", goal="Understand a module")
+        _user, workspace = await ensure_identity(session)
+        project = Project(workspace_id=workspace.id, title="Learning", goal="Understand a module")
         session.add(project)
         await session.commit()
     yield database, project, tmp_path
@@ -43,17 +59,29 @@ async def db(tmp_path):
 async def test_worker_model_chat_persists_reply_and_full_history(db):
     database, project, tmp_path = db
     async with database.session() as session:
-        conversation = Conversation(project_id=project.id)
-        session.add(conversation)
+        space = Space(project_id=project.id, name="Learning", preset="learning", capabilities=["learning"])
+        session.add(space)
         await session.flush()
+        theme = Session(project_id=project.id, space_id=space.id, title="Chat", status="active",
+                        revision=1, current_focus={"kind": "space", "space_id": space.id})
+        session.add(theme)
+        await session.flush()
+        snapshot = await freeze_context(session, project.id, space.id, theme.id)
         session.add_all(
             [
-                Message(conversation_id=conversation.id, role="user", content="first question"),
-                Message(conversation_id=conversation.id, role="assistant", content="prior answer"),
-                Message(conversation_id=conversation.id, role="user", content="follow up"),
+                Message(session_id=theme.id, seq=1, context_snapshot_id=snapshot.id,
+                        role="user", content="first question"),
+                Message(session_id=theme.id, seq=2, context_snapshot_id=snapshot.id,
+                        role="assistant", content="prior answer"),
+                Message(session_id=theme.id, seq=3, context_snapshot_id=snapshot.id,
+                        request_id="trigger", role="user", content="follow up"),
             ]
         )
-        run = await create_run(session, project.id, "chat", {"conversation_id": conversation.id})
+        await session.flush()
+        trigger = await session.scalar(select(Message).where(Message.request_id == "trigger"))
+        run = await create_run(session, project.id, "chat", {"message_id": trigger.id},
+                               session_id=theme.id, context_snapshot_id=snapshot.id)
+        trigger.run_id = run.id
         await session.commit()
     requests = []
 
@@ -76,13 +104,16 @@ async def test_worker_model_chat_persists_reply_and_full_history(db):
     ]
 
 
-async def test_model_generated_exercise_keeps_solution_out_of_events_artifacts_and_result(db):
+async def test_model_generated_practice_keeps_solution_out_of_events_artifacts_and_result(db):
     database, project, tmp_path = db
     source = tmp_path / "source"
     source.mkdir()
     (source / "example.py").write_text("def double(value):\n    return value * 2\n")
     manifest, analysis = snapshot(source, tmp_path / "material")
     async with database.session() as session:
+        space = Space(project_id=project.id, name="Learning", preset="learning", capabilities=["learning", "reading"])
+        session.add(space)
+        await session.flush()
         material = Material(
             project_id=project.id,
             title="Code",
@@ -93,8 +124,12 @@ async def test_model_generated_exercise_keeps_solution_out_of_events_artifacts_a
         )
         session.add(material)
         await session.flush()
+        session.add(SpaceMaterial(space_id=space.id, material_id=material.id))
+        snapshot_context = await freeze_context(session, project.id, space.id)
         run = await create_run(
-            session, project.id, "exercise_generate", {"material_id": material.id, "path": "example.py"}
+            session, project.id, "exercise_generate",
+            {"material_id": material.id, "space_id": space.id, "path": "example.py"},
+            context_snapshot_id=snapshot_context.id,
         )
         await session.commit()
     output = json.dumps(
@@ -116,12 +151,14 @@ async def test_model_generated_exercise_keeps_solution_out_of_events_artifacts_a
     await worker.execute(run.id)
     async with database.session() as session:
         persisted = await session.get(ExecutionRun, run.id)
-        exercise = await session.get(Exercise, persisted.result.get("exercise_id"))
-        assert exercise and "SECRET_REFERENCE" in exercise.solution
-        artifacts = list(await session.scalars(select(Artifact).where(Artifact.run_id == run.id)))
+        practice = await session.get(Practice, persisted.result.get("practice_id"))
+        config = await session.get(PracticeCodingConfig, practice.id) if practice else None
+        assert practice and config and "SECRET_REFERENCE" in config.solution
+        artifacts = list(await session.scalars(select(Artifact).where(Artifact.source_run_id == run.id)))
+        versions = [await session.get(ArtifactVersion, artifact.current_version_id) for artifact in artifacts]
         events = list(await session.scalars(select(RunEvent).where(RunEvent.run_id == run.id)))
         assert "SECRET_REFERENCE" not in json.dumps(persisted.result)
-        assert "SECRET_REFERENCE" not in "".join(artifact.content for artifact in artifacts)
+        assert "SECRET_REFERENCE" not in "".join(version.content or "" for version in versions)
         assert "SECRET_REFERENCE" not in json.dumps([event.payload for event in events])
 
 
@@ -179,20 +216,28 @@ def test_candidate_manifest_binds_changed_files_and_deletions_to_final_bytes(tmp
 
 
 async def test_queued_chat_does_not_leak_future_user_messages(db):
-    from src.runtime.handlers import model_input
+    from src.runtime.domain_handlers import model_input
 
     database, project, tmp_path = db
     async with database.session() as session:
-        conversation = Conversation(project_id=project.id)
-        session.add(conversation)
+        space = Space(project_id=project.id, name="Learning", preset="learning", capabilities=["learning"])
+        session.add(space)
         await session.flush()
-        trigger = Message(conversation_id=conversation.id, role="user", content="current question")
+        theme = Session(project_id=project.id, space_id=space.id, title="Chat", status="active",
+                        revision=1, current_focus={"kind": "space", "space_id": space.id})
+        session.add(theme)
+        await session.flush()
+        snapshot_context = await freeze_context(session, project.id, space.id, theme.id)
+        trigger = Message(session_id=theme.id, seq=1, context_snapshot_id=snapshot_context.id,
+                          request_id="current", role="user", content="current question")
         session.add(trigger)
         await session.flush()
         run = await create_run(
-            session, project.id, "chat", {"conversation_id": conversation.id, "message_id": trigger.id}
+            session, project.id, "chat", {"message_id": trigger.id},
+            session_id=theme.id, context_snapshot_id=snapshot_context.id,
         )
-        session.add(Message(conversation_id=conversation.id, role="user", content="FUTURE_MESSAGE"))
+        session.add(Message(session_id=theme.id, seq=2, context_snapshot_id=snapshot_context.id,
+                            request_id="future", role="user", content="FUTURE_MESSAGE"))
         await session.commit()
     request = await model_input(Worker(database, data_dir=tmp_path), run)
     assert "FUTURE_MESSAGE" not in json.dumps(request)

@@ -13,7 +13,7 @@ from sqlalchemy import select, text
 from src.config import settings
 from src.database import Database
 from src.errors import AppError
-from src.models import Approval, ExecutionRun, ExerciseAttempt, RuntimeState, Task
+from src.models import Approval, ExecutionRun, PracticeAttempt, RuntimeState, Task
 from src.runtime.queue import add_event
 
 logger = logging.getLogger(__name__)
@@ -118,14 +118,14 @@ class Worker:
                 if run.task_id:
                     task = await session.get(Task, run.task_id)
                     if task:
-                        task.status = "interrupted"
+                        task.status = "planned"
                 for approval in await session.scalars(
                     select(Approval).where(Approval.run_id == run.id, Approval.status == "pending")
                 ):
                     approval.status = "expired"
                 attempt_id = run.input_data.get("attempt_id")
                 if attempt_id:
-                    attempt = await session.get(ExerciseAttempt, attempt_id)
+                    attempt = await session.get(PracticeAttempt, attempt_id)
                     if attempt:
                         attempt.status = "interrupted"
             await session.commit()
@@ -198,9 +198,9 @@ class Worker:
         if run.task_id:
             task = await session.get(Task, run.task_id)
             if task:
-                task.status = status
+                task.status = "planned" if status in {"failed", "cancelled", "interrupted"} else status
         if run.input_data.get("attempt_id"):
-            attempt = await session.get(ExerciseAttempt, run.input_data["attempt_id"])
+            attempt = await session.get(PracticeAttempt, run.input_data["attempt_id"])
             if attempt:
                 attempt.status = status
         for approval in await session.scalars(
@@ -233,7 +233,7 @@ class Worker:
 
 
 async def main():
-    from src.main import migrate_database
+    from src.database import migrate_database
 
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     db = Database(settings.database_url)

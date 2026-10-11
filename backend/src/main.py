@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+from secrets import compare_digest
 from urllib.parse import urlparse
 
 from fastapi import FastAPI, Request
@@ -9,18 +10,9 @@ from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from src.config import ROOT, Settings, settings
-from src.database import Database
+from src.control_access import CONTROL_HEADER, control_capability
+from src.database import Database, migrate_database
 from src.errors import AppError
-
-
-def migrate_database(url: str):
-    from alembic import command
-    from alembic.config import Config
-
-    config = Config(str(ROOT / "backend" / "alembic.ini"))
-    config.set_main_option("script_location", str(ROOT / "backend" / "migrations"))
-    config.set_main_option("sqlalchemy.url", url.replace("%", "%%"))
-    command.upgrade(config, "head")
 
 
 class SPAFiles(StaticFiles):
@@ -42,6 +34,7 @@ def create_app(configuration: Settings | None = None, database: Database | None 
     async def lifespan(app: FastAPI):
         await run_in_threadpool(configuration.data_dir.mkdir, parents=True, exist_ok=True)
         app.state.settings = configuration
+        app.state.control_capability = await run_in_threadpool(control_capability, configuration.data_dir)
         app.state.db = database or Database(configuration.database_url)
         app.state.database = app.state.db
         try:
@@ -51,11 +44,14 @@ def create_app(configuration: Settings | None = None, database: Database | None 
             if database is None:
                 await app.state.db.close()
 
-    app = FastAPI(title="Learning OS", version="0.2.0", lifespan=lifespan)
+    app = FastAPI(title="Learning OS", version="0.3.0", lifespan=lifespan)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "::1", "testserver"])
 
     @app.middleware("http")
     async def local_browser_boundary(request: Request, call_next):
+        path = request.url.path
+        if not path.startswith("/api/"):
+            return await call_next(request)
         origin = request.headers.get("origin")
         cross_site = request.headers.get("sec-fetch-site") == "cross-site"
         if origin:
@@ -65,6 +61,14 @@ def create_app(configuration: Settings | None = None, database: Database | None 
                 return JSONResponse({"error": {"code": "ORIGIN_REJECTED", "message": "仅接受本机页面请求"}}, status_code=403)
         if cross_site:
             return JSONResponse({"error": {"code": "ORIGIN_REJECTED", "message": "不接受跨站请求"}}, status_code=403)
+        if path not in {"/api/v1/health", "/api/v1/gateway/responses"}:
+            provided = request.headers.get(CONTROL_HEADER, "")
+            expected = request.app.state.control_capability
+            if not provided or not compare_digest(provided.encode("utf-8"), expected.encode("ascii")):
+                return JSONResponse(
+                    {"error": {"code": "CONTROL_AUTH_REQUIRED", "message": "请通过本机启动入口打开 Learning OS。"}},
+                    status_code=401,
+                )
         return await call_next(request)
 
     @app.exception_handler(AppError)
@@ -78,17 +82,25 @@ def create_app(configuration: Settings | None = None, database: Database | None 
 
     @app.get("/api/v1/health", tags=["system"])
     async def health():
-        return {"status": "ok", "version": "0.2.0"}
+        return {"status": "ok", "version": "0.3.0"}
 
+    from src.content_sharing import router as content_sharing_router
+    from src.identity.router import router as identity_router
     from src.learning.router import router as learning_router
     from src.materials.router import router as materials_router
     from src.memory.router import router as memory_router
     from src.model_gateway.router import router as gateway_router
+    from src.navigator.router import router as navigator_router
+    from src.practices.router import router as practices_router
     from src.projects.router import router as projects_router
     from src.runtime.router import router as runtime_router
+    from src.sessions.router import router as sessions_router
+    from src.spaces.router import router as spaces_router
     from src.work.router import router as work_router
 
-    for router in (projects_router, memory_router, learning_router, materials_router, work_router, runtime_router, gateway_router):
+    for router in (identity_router, projects_router, spaces_router, sessions_router, learning_router,
+                   practices_router, materials_router, memory_router, work_router, navigator_router,
+                   runtime_router, gateway_router, content_sharing_router):
         app.include_router(router, prefix="/api/v1")
 
     web_dist = ROOT / "web" / "dist"

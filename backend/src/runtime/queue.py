@@ -4,10 +4,11 @@ from sqlalchemy import func, insert, select
 from sqlalchemy.exc import IntegrityError
 
 from src.errors import AppError
-from src.models import Approval, ExecutionRun, ExerciseAttempt, Project, RunEvent, Task, new_id
+from src.models import Approval, ExecutionRun, PracticeAttempt, Project, RunEvent, Session, Task, new_id
 
 TERMINAL = {"succeeded", "failed", "cancelled", "interrupted", "awaiting_review"}
-KINDS = {"chat", "roadmap", "hint", "explain", "proposal", "exercise", "exercise_generate", "coding"}
+KINDS = {"chat", "roadmap", "hint", "explain", "proposal", "exercise", "exercise_generate", "coding",
+         "graph_generate", "mastery_assess", "navigator"}
 
 
 async def add_event(session, run_id: str, event_type: str, payload: dict | None = None) -> RunEvent:
@@ -30,11 +31,18 @@ async def create_run(
     input_data: dict,
     task_id: str | None = None,
     permission_level: int = 0,
+    session_id: str | None = None,
+    context_snapshot_id: str | None = None,
+    agent_definition_id: str | None = None,
 ) -> ExecutionRun:
     if kind not in KINDS or permission_level not in {0, 1}:
         raise AppError("invalid_run", "Unsupported run kind or permission level.")
     if not await session.get(Project, project_id):
         raise AppError("not_found", "Project was not found.", 404)
+    if session_id:
+        bound_session = await session.get(Session, session_id)
+        if not bound_session or bound_session.project_id != project_id:
+            raise AppError("context_unavailable", "Session does not belong to this project.", 404)
     if kind == "coding" and permission_level == 1:
         active_writer = await session.scalar(
             select(ExecutionRun).where(
@@ -63,6 +71,9 @@ async def create_run(
     run = ExecutionRun(
         project_id=project_id,
         task_id=task_id,
+        session_id=session_id,
+        context_snapshot_id=context_snapshot_id,
+        agent_definition_id=agent_definition_id,
         kind=kind,
         input_data=input_data,
         permission_level=permission_level,
@@ -89,13 +100,13 @@ async def cancel_run(session, run_id: str) -> ExecutionRun:
     if run.status in {"queued", "awaiting_review"}:
         run.status = "cancelled"
         if run.input_data.get("attempt_id"):
-            attempt = await session.get(ExerciseAttempt, run.input_data["attempt_id"])
+            attempt = await session.get(PracticeAttempt, run.input_data["attempt_id"])
             if attempt:
                 attempt.status = "cancelled"
         if run.task_id:
             task = await session.get(Task, run.task_id)
             if task:
-                task.status = "todo"
+                task.status = "planned"
     await add_event(session, run.id, "cancel_requested", {"status": run.status})
     return run
 
@@ -127,10 +138,16 @@ def approval_within_boundary(run: ExecutionRun, approval: Approval) -> bool:
         if not isinstance(permissions, dict) or set(permissions) - {"network", "fileSystem"}:
             return False
         network = permissions.get("network")
-        if network is not None and (
-            not isinstance(network, dict) or set(network) - {"enabled"} or network.get("enabled") is not False
-        ):
-            return False
+        network_granted = False
+        if network is not None:
+            if not isinstance(network, dict) or set(network) != {"enabled"}:
+                return False
+            if network["enabled"] is True:
+                network_granted = (run.input_data or {}).get("network_enabled") is True
+                if not network_granted:
+                    return False
+            elif network["enabled"] is not False:
+                return False
         filesystem = permissions.get("fileSystem") or {}
         if not isinstance(filesystem, dict) or set(filesystem) - {
             "read",
@@ -167,7 +184,7 @@ def approval_within_boundary(run: ExecutionRun, approval: Approval) -> bool:
             ):
                 return False
             paths.append(path["path"])
-        return bool(paths) and all(_inside(run.workspace_path, path) for path in paths)
+        return (bool(paths) or network_granted) and all(_inside(run.workspace_path, path) for path in paths)
     return False
 
 

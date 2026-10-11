@@ -1,0 +1,46 @@
+import json
+from uuid import UUID, uuid5
+
+from sqlalchemy import select
+
+from src.models import AgentDefinition, LocalUser, Workspace
+
+_NAMESPACE = UUID("4aec2338-b65a-50ab-9234-35d8957a7783")
+
+
+def _stable_id(*parts) -> str:
+    key = json.dumps(list(parts), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return str(uuid5(_NAMESPACE, key))
+
+
+async def ensure_identity(session):
+    user_id = _stable_id("local_user", "default")
+    user = await session.get(LocalUser, user_id)
+    if user is None:
+        user = LocalUser(id=user_id, name="本地用户")
+        session.add(user)
+        await session.flush()
+    workspace_id = _stable_id("workspace", "default")
+    workspace = await session.get(Workspace, workspace_id)
+    if workspace is None:
+        workspace = Workspace(id=workspace_id, owner_user_id=user_id, name="个人工作区")
+        session.add(workspace)
+        await session.flush()
+    roles = {
+        "tutor": ["chat", "hint", "explain", "proposal", "graph_generate", "mastery_assess"],
+        "coder": ["coding"],
+        "navigator": ["navigator"],
+    }
+    for role, purposes in roles.items():
+        agent = await session.scalar(select(AgentDefinition).where(AgentDefinition.role == role, AgentDefinition.version == 1))
+        if agent is None:
+            session.add(AgentDefinition(
+                id=_stable_id("agent_definition", role, 1), role=role, version=1,
+                context_policy={"exclude": ["solutions", "test_source", "candidate_memory"]},
+                tool_policy={"native_execution": role == "coder", "user_initiated": True},
+                prompt_purposes=purposes, status="active",
+            ))
+        elif not agent.prompt_purposes:
+            agent.prompt_purposes = purposes
+    await session.flush()
+    return user, workspace

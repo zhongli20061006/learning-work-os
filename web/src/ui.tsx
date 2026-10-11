@@ -12,6 +12,7 @@ export interface WorkspaceProps {
   openRun: (run: Run | string) => void;
   runtime?: RuntimeStatus;
   executionEnabled: boolean;
+  networkExecutionEnabled?: boolean;
   refresh?: () => Promise<void>;
 }
 export function Breadcrumbs({

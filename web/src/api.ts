@@ -24,6 +24,22 @@ import type {
 } from "./types";
 
 const prefix = "/api/v1";
+const controlStorage = "learning-os-control";
+const launchToken = new URLSearchParams(window.location.hash.slice(1)).get(
+  "access",
+);
+if (launchToken && /^[A-Za-z0-9_-]{43}$/.test(launchToken)) {
+  localStorage.setItem(controlStorage, launchToken);
+  history.replaceState(
+    null,
+    "",
+    window.location.pathname + window.location.search,
+  );
+}
+function controlHeaders(): Record<string, string> {
+  const token = localStorage.getItem(controlStorage);
+  return token ? { "X-Learning-OS-Control": token } : {};
+}
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -33,15 +49,17 @@ export class ApiError extends Error {
     super(message);
   }
 }
-async function request<T>(
+export async function request<T>(
   path: string,
   method = "GET",
   data?: unknown,
 ): Promise<T> {
   const response = await fetch(prefix + path, {
     method,
-    headers:
-      data === undefined ? undefined : { "Content-Type": "application/json" },
+    headers: {
+      ...controlHeaders(),
+      ...(data === undefined ? {} : { "Content-Type": "application/json" }),
+    },
     body: data === undefined ? undefined : JSON.stringify(data),
   });
   const text = await response.text();
@@ -195,11 +213,11 @@ export const api = {
     request<{ solution: string }>(`/exercises/${id(exerciseId)}/solution`),
   attempts: (exerciseId: string) =>
     request<ExerciseAttempt[]>(`/exercises/${id(exerciseId)}/attempts`),
-  attempt: (exerciseId: string, code: string) =>
+  attempt: (exerciseId: string, code: string, network_enabled = false) =>
     request<{ attempt: ExerciseAttempt; run: Run }>(
       `/exercises/${id(exerciseId)}/attempts`,
       "POST",
-      { code },
+      { code, network_enabled },
     ),
   hint: (exerciseId: string, code: string, level: number) =>
     request<Run>(`/exercises/${id(exerciseId)}/hint`, "POST", { code, level }),
@@ -218,8 +236,15 @@ export const api = {
       "POST",
       { decision },
     ),
-  startTask: (taskId: string, permission_level: 0 | 1) =>
-    request<Run>(`/tasks/${id(taskId)}/runs`, "POST", { permission_level }),
+  startTask: (
+    taskId: string,
+    permission_level: 0 | 1,
+    network_enabled = true,
+  ) =>
+    request<Run>(`/tasks/${id(taskId)}/runs`, "POST", {
+      permission_level,
+      network_enabled,
+    }),
   run: (runId: string) => request<Run>(`/runs/${id(runId)}`),
   artifacts: (runId: string) =>
     request<Artifact[]>(`/runs/${id(runId)}/artifacts`),
@@ -246,7 +271,7 @@ export async function streamRun(
 ) {
   const response = await fetch(
     `${prefix}/runs/${id(runId)}/events?after=${after}`,
-    { signal, headers: { Accept: "text/event-stream" } },
+    { signal, headers: { Accept: "text/event-stream", ...controlHeaders() } },
   );
   if (!response.ok || !response.body)
     throw new Error("执行事件连接失败，状态将通过定时刷新更新。");

@@ -1,225 +1,341 @@
-import {
-  expect,
-  test,
-  type APIRequestContext,
-  type Page,
-} from "@playwright/test";
+import { expect, test, type APIRequestContext } from "@playwright/test";
+import { openApp } from "./helpers";
 
-async function prepare(request: APIRequestContext, page: Page) {
+type TestNode = {
+  node_id: string;
+  node_revision_id: string;
+  title: string;
+};
+
+async function createLearningProject(request: APIRequestContext) {
   const created = await request.post("/api/v1/projects", {
     data: {
-      title: `UX 节点验收 ${Date.now()}`,
-      goal: "通过函数与集合练习理解 Python",
+      title: `上下文能力验收 ${Date.now()}`,
+      goal: "理解 Python 函数和集合，并在代码中应用",
     },
   });
   expect(created.ok()).toBeTruthy();
   const project = (await created.json()) as { id: string };
-  const result = await request.post(`/api/v1/projects/${project.id}/roadmaps`, {
-    data: {
-      title: "Python 能力练习",
-      nodes: [
-        {
-          id: "functions",
-          title: "函数与边界",
-          description: "理解输入、输出与 **函数抽象**。",
-        },
-        {
-          id: "collections",
-          title: "列表与字典",
-          description: "组织数据，观察不同数据结构的行为。",
-        },
-      ],
-    },
-  });
-  expect(result.ok()).toBeTruthy();
-  const roadmap = (await result.json()) as { id: string };
-  expect(
-    (
-      await request.post(`/api/v1/roadmaps/${roadmap.id}/decision`, {
-        data: { decision: "confirm" },
-      })
-    ).ok(),
-  ).toBeTruthy();
-  await page.addInitScript(
-    (id) => localStorage.setItem("learning-os-project", id),
-    project.id,
+  const overviewResponse = await request.get(
+    `/api/v1/projects/${project.id}/overview`,
   );
-  return { project, roadmap };
+  expect(overviewResponse.ok()).toBeTruthy();
+  const overview = (await overviewResponse.json()) as {
+    spaces: { id: string; name: string; capabilities: string[] }[];
+    graphs: { id: string; active_version_id: string | null }[];
+  };
+  const space = overview.spaces.find((item) =>
+    item.capabilities.includes("learning"),
+  );
+  const graph = overview.graphs[0];
+  expect(space).toBeTruthy();
+  expect(graph).toBeTruthy();
+
+  const candidateResponse = await request.post(
+    `/api/v1/graphs/${graph!.id}/versions`,
+    {
+      data: {
+        base_version_id: graph!.active_version_id,
+        nodes: [
+          {
+            client_key: "functions",
+            node_id: null,
+            title: "函数与边界",
+            objective: "能够编写带参数与返回值的 Python 函数",
+            knowledge_points: ["参数", "返回值", "边界情况"],
+          },
+          {
+            client_key: "collections",
+            node_id: null,
+            title: "列表与字典",
+            objective: "能够选择合适的数据结构组织信息",
+            knowledge_points: ["列表", "字典"],
+          },
+        ],
+        edges: [],
+      },
+    },
+  );
+  expect(candidateResponse.ok()).toBeTruthy();
+  const candidate = (await candidateResponse.json()) as { id: string };
+  const decision = await request.post(
+    `/api/v1/graph-versions/${candidate.id}/decision`,
+    { data: { decision: "confirm", expected_active_version_id: null } },
+  );
+  expect(decision.ok()).toBeTruthy();
+
+  const graphResponse = await request.get(`/api/v1/spaces/${space!.id}/graph`);
+  expect(graphResponse.ok()).toBeTruthy();
+  const detail = (await graphResponse.json()) as {
+    active_version: { id: string; nodes: TestNode[] };
+  };
+  return {
+    project,
+    space: space!,
+    version: detail.active_version,
+  };
 }
 
-test("breadcrumb and node practice return to their parent without switching spaces", async ({
+async function createFocusedSession(
+  request: APIRequestContext,
+  spaceId: string,
+  versionId: string,
+  node: TestNode,
+  title: string,
+) {
+  const response = await request.post(`/api/v1/spaces/${spaceId}/sessions`, {
+    data: {
+      title,
+      focus: {
+        kind: "node",
+        graph_version_id: versionId,
+        node_id: node.node_id,
+        node_revision_id: node.node_revision_id,
+      },
+    },
+  });
+  expect(response.ok()).toBeTruthy();
+  return (await response.json()) as {
+    session: { id: string; title: string };
+  };
+}
+
+test("ability focus creates a learning Session and exposes its linked coding practice", async ({
   page,
   request,
 }) => {
-  const { project } = await prepare(request, page);
-  try {
-    await request.post(`/api/v1/projects/${project.id}/learning-states`, {
+  const { project, space, version } = await createLearningProject(request);
+  const node = version.nodes[0];
+  const practiceResponse = await request.post(
+    `/api/v1/spaces/${space.id}/practices`,
+    {
       data: {
-        node_id: "functions",
-        status: "completed",
-        notes: "能写函数，边界情况还需要练习",
-      },
-    });
-    const exercise = await request.post(
-      `/api/v1/projects/${project.id}/exercises`,
-      {
-        data: {
-          title: "函数边界小练习",
-          instructions: "实现 add(a,b)",
-          starter_code: "def add(a,b):\n    pass",
-          solution: "def add(a,b):\n    return a+b",
-          test_code: "assert add(0, 0) == 0",
-          node_id: "functions",
+        type: "coding",
+        title: "函数边界小练习",
+        instructions: "实现加法函数并考虑零值输入。",
+        node_id: node.node_id,
+        node_revision_id: node.node_revision_id,
+        coding_config: {
+          language: "python",
+          starter_code: "def add(a, b):\n    pass",
+          solution: "def add(a, b):\n    return a + b",
+          test_code: "",
         },
       },
+    },
+  );
+  expect(practiceResponse.ok()).toBeTruthy();
+
+  try {
+    await openApp(page, project.id);
+    await page.getByRole("button", { name: "能力地图", exact: true }).click();
+    const nodeCard = page
+      .locator(".capability-node")
+      .filter({ hasText: node.title });
+    await nodeCard.getByRole("button", { name: "围绕此能力继续" }).click();
+
+    await expect(page.getByText("当前焦点")).toBeVisible();
+    await expect(page.locator(".session-context strong")).toContainText(
+      node.title,
     );
-    expect(exercise.ok()).toBeTruthy();
-    await page.goto("/");
-    await page.getByRole("button", { name: "路线", exact: true }).click();
-    await page.getByRole("button", { name: "进入节点学习" }).first().click();
-    const crumbs = page.getByRole("navigation", { name: "面包屑" });
-    await expect(crumbs).toContainText("Learning");
-    await expect(crumbs).toContainText("学习路线");
-    await expect(crumbs).toContainText("函数与边界");
     await expect(
-      page.getByRole("heading", { name: "AI 导师", exact: true }),
-    ).toBeVisible();
-    await expect(page.getByLabel("函数与边界的学习状态")).toHaveValue(
-      "completed",
+      page.getByRole("navigation", { name: "面包屑" }),
+    ).toContainText("Learning");
+    await expect(
+      page.getByRole("navigation", { name: "面包屑" }),
+    ).toContainText(space.name);
+
+    const sessionsResponse = await request.get(
+      `/api/v1/spaces/${space.id}/sessions`,
     );
-    await expect(page.getByLabel("函数与边界的学习笔记")).toHaveValue(
-      "能写函数，边界情况还需要练习",
+    const sessions = (await sessionsResponse.json()) as {
+      current_focus: { kind: string; node_id?: string };
+    }[];
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0].current_focus).toMatchObject({
+      kind: "node",
+      node_id: node.node_id,
+    });
+
+    await page.getByRole("button", { name: "练习", exact: true }).click();
+    const practiceHeading = page.getByRole("heading", {
+      name: "Python 练习",
+      exact: true,
+    });
+    await expect(
+      practiceHeading,
+      `当前页面内容：\n${await page.locator("body").innerText()}`,
+    ).toBeVisible();
+    const practiceCard = page.getByRole("button", {
+      name: "函数边界小练习",
+      exact: true,
+    });
+    await expect(practiceCard).toBeVisible();
+    await practiceCard.click();
+    await expect(page.getByLabel("Python 代码")).toHaveValue(
+      "def add(a, b):\n    pass",
     );
-    await page
-      .getByRole("button", { name: "函数边界小练习", exact: false })
-      .click();
-    await expect(crumbs).toContainText("函数边界小练习");
-    await expect(page.getByLabel("Python 代码")).toBeVisible();
-    await page.getByRole("button", { name: "返回上一级", exact: true }).click();
-    await expect(
-      page.getByRole("heading", { name: "AI 导师", exact: true }),
-    ).toBeVisible();
-    await crumbs
-      .getByRole("button", { name: "返回学习路线", exact: true })
-      .click();
-    await expect(
-      page.getByRole("heading", { name: "路线草稿", exact: true }),
-    ).toBeVisible();
-    await page.getByRole("button", { name: "返回上一级", exact: true }).click();
-    await expect(
-      page.getByRole("heading", { name: "让理解逐步发生", exact: true }),
-    ).toBeVisible();
   } finally {
     await request.delete(`/api/v1/projects/${project.id}`);
   }
 });
 
-test("node tutor renders Markdown and math, resumes events, and keeps node histories separate", async ({
+test("confirmed map node opens node learning with exercises and one node-bound Session", async ({
   page,
   request,
 }) => {
-  const { project, roadmap } = await prepare(request, page);
-  const answer =
-    "## 当前例子\n\n理解 **输入与输出**。\n\n- 参数是输入\n- 返回值是输出\n\n```python\ndef add(a, b):\n    return a + b\n```\n\n| 项目 | 含义 |\n| --- | --- |\n| 参数 | 输入 |\n\n行内公式 $x^2$。\n\n$$\nf(x)=x+1\n$$\n\n<script>window.__unsafeMarkdown=true</script>\n\n[不安全链接](javascript:alert(1))\n\n![远程图片](https://example.invalid/tracker.png)";
-  const partial = "## 当前例子\n\n";
-  let conversationId = "";
-  let status = "running";
-  let eventConnections = 0;
-  let resumedAfter = "";
-  let sent = false;
-  const fakeRunId = "ux-local-model-fixture";
-  const run = () => ({
-    id: fakeRunId,
-    kind: "chat",
-    status,
-    project_id: project.id,
-    input_data: { conversation_id: conversationId },
-    result: {},
-    permission_level: 0,
-    cancel_requested: false,
-  });
-  await page.route(
-    `**/api/v1/projects/${project.id}/conversations`,
-    async (route) => {
-      const data = route.request().postDataJSON() as { context: unknown };
-      expect(data.context).toEqual({
-        kind: "learning_node",
-        roadmap_id: roadmap.id,
-        node_id: "functions",
-      });
-      await route.continue();
+  const { project, space, version } = await createLearningProject(request);
+  const node = version.nodes[0];
+  const practiceResponse = await request.post(
+    `/api/v1/spaces/${space.id}/practices`,
+    {
+      data: {
+        type: "coding",
+        title: "节点学习配套练习",
+        instructions: "为函数补充边界处理。",
+        node_id: node.node_id,
+        node_revision_id: node.node_revision_id,
+        coding_config: {
+          language: "python",
+          starter_code: "def add(a, b):\n    pass",
+          solution: "def add(a, b):\n    return a + b",
+          test_code: "",
+        },
+      },
     },
   );
-  await page.route("**/api/v1/conversations/*/messages", async (route) => {
-    conversationId = route
-      .request()
-      .url()
-      .match(/conversations\/([^/]+)\/messages/)![1];
-    const user = {
-      id: "ux-user",
-      conversation_id: conversationId,
-      role: "user",
-      content: "?",
-      run_id: fakeRunId,
-    };
-    if (route.request().method() === "POST") {
-      expect(route.request().postDataJSON()).toEqual({ content: "?" });
-      sent = true;
-      await route.fulfill({ json: { message: user, run: run() } });
-    } else {
-      await route.fulfill({
-        json: !sent
-          ? []
-          : status === "succeeded"
-            ? [
-                user,
-                {
-                  id: "ux-answer",
-                  conversation_id: conversationId,
-                  role: "assistant",
-                  content: answer,
-                  run_id: fakeRunId,
-                },
-              ]
-            : [user],
-      });
-    }
-  });
-  await page.route(`**/api/v1/runs/${fakeRunId}`, (route) =>
-    route.fulfill({ json: run() }),
-  );
-  await page.route(`**/api/v1/runs/${fakeRunId}/events?*`, async (route) => {
-    eventConnections += 1;
-    const frame = (seq: number, type: string, payload: object) =>
-      `id: ${seq}\ndata: ${JSON.stringify({ seq, run_id: fakeRunId, type, payload })}\n\n`;
-    const first = frame(1, "text_delta", { text: partial });
-    if (eventConnections === 1)
-      await route.fulfill({ contentType: "text/event-stream", body: first });
-    else {
-      resumedAfter =
-        new URL(route.request().url()).searchParams.get("after") || "";
-      status = "succeeded";
-      await route.fulfill({
-        contentType: "text/event-stream",
-        body:
-          first +
-          frame(2, "text_delta", { text: answer.slice(partial.length) }) +
-          frame(3, "succeeded", {}),
-      });
-    }
-  });
+  expect(practiceResponse.ok()).toBeTruthy();
+
   try {
-    await page.goto("/");
-    await page.getByRole("button", { name: "路线", exact: true }).click();
-    await page.getByRole("button", { name: "进入节点学习" }).first().click();
-    await page.getByLabel("对话消息").fill("?");
-    await page.getByRole("button", { name: "发送消息", exact: true }).click();
-    await expect(page.getByRole("dialog", { name: "运行详情" })).toHaveCount(0);
+    await openApp(page, project.id);
+    await page.getByRole("button", { name: "能力地图", exact: true }).click();
+    const nodeCard = page
+      .locator(".capability-node")
+      .filter({ hasText: node.title });
+    await nodeCard.getByRole("button", { name: "进入节点学习" }).click();
+
+    // The node view renders graph-version node facts, not roadmap shapes.
+    await expect(
+      page.getByRole("heading", { name: node.title, exact: true }),
+    ).toBeVisible();
+    await expect(page.locator(".node-objective")).toContainText(
+      "能够编写带参数与返回值的 Python 函数",
+    );
+    await expect(page.locator(".tag-list")).toContainText("参数");
+
+    // The Session focus is the node, not the current Space.
+    await expect(page.locator(".session-context strong")).toContainText(
+      node.title,
+    );
+    await expect(
+      page.getByRole("button", { name: "节点学习配套练习" }),
+    ).toBeVisible();
+
+    const sessionsResponse = await request.get(
+      `/api/v1/spaces/${space.id}/sessions`,
+    );
+    const sessions = (await sessionsResponse.json()) as {
+      current_focus: {
+        kind: string;
+        node_id?: string;
+        node_revision_id?: string;
+        graph_version_id?: string;
+      };
+    }[];
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0].current_focus).toMatchObject({
+      kind: "node",
+      node_id: node.node_id,
+      node_revision_id: node.node_revision_id,
+      graph_version_id: version.id,
+    });
+
+    // Reopening the same node reuses that Session instead of creating another.
+    await page.screenshot({
+      path: "artifacts/s2r-node-learning.png",
+      fullPage: true,
+    });
+    await page.getByRole("button", { name: "返回能力地图" }).click();
+    await nodeCard.getByRole("button", { name: "进入节点学习" }).click();
+    await expect(page.locator(".session-context strong")).toContainText(
+      node.title,
+    );
+    const reopened = (await (
+      await request.get(`/api/v1/spaces/${space.id}/sessions`)
+    ).json()) as unknown[];
+    expect(reopened).toHaveLength(1);
+  } finally {
+    await request.delete(`/api/v1/projects/${project.id}`);
+  }
+});
+
+test("Session history renders safe Markdown and keeps node contexts separate", async ({
+  page,
+  request,
+}) => {
+  const { project, space, version } = await createLearningProject(request);
+  const firstNode = version.nodes[0];
+  const secondNode = version.nodes[1];
+  const first = await createFocusedSession(
+    request,
+    space.id,
+    version.id,
+    firstNode,
+    "函数节点历史",
+  );
+  const second = await createFocusedSession(
+    request,
+    space.id,
+    version.id,
+    secondNode,
+    "集合节点历史",
+  );
+  const answer =
+    "## 当前例子\n\n理解 **输入与输出**。\n\n- 参数是输入\n- 返回值是输出\n\n```python\ndef add(a, b):\n    return a + b\n```\n\n| 项目 | 含义 |\n| --- | --- |\n| 参数 | 输入 |\n\n行内公式 $x^2$。\n\n$$\nf(x)=x+1\n$$\n\n<script>window.__unsafeMarkdown=true</script>\n\n[不安全链接](javascript:alert(1))\n\n![远程图片](https://example.invalid/tracker.png)";
+
+  await page.route("**/api/v1/sessions/*/messages", async (route) => {
+    const sessionId = new URL(route.request().url()).pathname.split("/").at(-2);
+    if (route.request().method() !== "GET") {
+      await route.continue();
+      return;
+    }
+    if (sessionId === second.session.id) {
+      await route.fulfill({ json: [] });
+      return;
+    }
+    if (sessionId !== first.session.id) {
+      await route.continue();
+      return;
+    }
+    await route.fulfill({
+      json: [
+        {
+          id: "markdown-user",
+          session_id: first.session.id,
+          seq: 1,
+          role: "user",
+          content: "?",
+          created_at: "2026-10-10T00:00:00Z",
+        },
+        {
+          id: "markdown-answer",
+          session_id: first.session.id,
+          seq: 2,
+          role: "assistant",
+          content: answer,
+          created_at: "2026-10-10T00:00:01Z",
+        },
+      ],
+    });
+  });
+
+  try {
+    await openApp(page, project.id);
+    await page.getByRole("button", { name: "Session 与导师" }).click();
+    await page.getByRole("button", { name: "函数节点历史" }).click();
     await expect(
       page.getByRole("heading", { name: "当前例子", exact: true }),
     ).toBeVisible();
-    await page.getByRole("button", { name: "重新连接", exact: true }).click();
-    await expect.poll(() => resumedAfter).toBe("1");
     await expect(
       page.locator(".message-assistant .markdown-body strong"),
     ).toHaveText("输入与输出");
@@ -231,12 +347,12 @@ test("node tutor renders Markdown and math, resumes events, and keeps node histo
     );
     await expect(page.locator(".message-assistant .katex")).toHaveCount(2);
     await expect(
-      page.getByRole("button", { name: "重新连接", exact: true }),
-    ).toHaveCount(0);
-    await expect(page.locator(".message-assistant img")).toHaveCount(0);
+      page.locator(".message-assistant .markdown-image"),
+    ).toContainText("远程图片");
     await expect(
       page.locator('.message-assistant a[href^="javascript:"]'),
     ).toHaveCount(0);
+    await expect(page.locator(".message-assistant script")).toHaveCount(0);
     expect(
       await page.evaluate(
         () =>
@@ -244,59 +360,208 @@ test("node tutor renders Markdown and math, resumes events, and keeps node histo
             .__unsafeMarkdown,
       ),
     ).toBeUndefined();
-    await expect(
-      page.getByRole("heading", { name: "当前例子", exact: true }),
-    ).toHaveCount(1);
-    const alignment = await page
-      .locator(".message-user .message-body")
-      .evaluate((el) => ({
-        right: el.getBoundingClientRect().right,
-        parentRight: el.closest(".messages")!.getBoundingClientRect().right,
-        parentLeft: el.closest(".messages")!.getBoundingClientRect().left,
-        left: el.getBoundingClientRect().left,
-      }));
-    expect(alignment.right - alignment.left).toBeLessThan(
-      alignment.parentRight - alignment.parentLeft,
-    );
-    await page.getByRole("button", { name: "返回上一级", exact: true }).click();
-    await page.getByRole("button", { name: "进入节点学习" }).nth(1).click();
+
+    await page.getByRole("button", { name: "集合节点历史" }).click();
     await expect(
       page.getByRole("heading", { name: "当前例子", exact: true }),
     ).toHaveCount(0);
-    await expect(
-      page.getByText("当前节点：列表与字典", { exact: true }),
-    ).toBeVisible();
-    await page.getByRole("button", { name: "返回上一级", exact: true }).click();
-    await page.getByRole("button", { name: "进入节点学习" }).first().click();
+    await expect(page.locator(".session-context strong")).toContainText(
+      secondNode.title,
+    );
+    await page.getByRole("button", { name: "函数节点历史" }).click();
     await expect(
       page.getByRole("heading", { name: "当前例子", exact: true }),
-    ).toBeVisible();
-    await page.evaluate(() => {
-      window.scrollTo(0, 0);
-      const messages = document.querySelector(".messages");
-      if (messages) messages.scrollTop = 0;
-    });
-    await page.screenshot({
-      path: "artifacts/v03-node-workspace.png",
-      fullPage: true,
-    });
+    ).toHaveCount(1);
+
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.evaluate(() => {
-      window.scrollTo(0, 0);
-      const messages = document.querySelector(".messages");
-      if (messages) messages.scrollTop = 0;
-    });
-    const overflow = await page.evaluate(
-      () => document.documentElement.scrollWidth > window.innerWidth,
-    );
-    expect(overflow).toBe(false);
-    const tutorTop = await page.locator(".conversation-panel").evaluate((el) => el.getBoundingClientRect().top);
-    const notesTop = await page.locator(".node-progress").evaluate((el) => el.getBoundingClientRect().top);
-    expect(tutorTop).toBeLessThan(notesTop);
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth > window.innerWidth,
+      ),
+    ).toBe(false);
     await page.screenshot({
-      path: "artifacts/v03-node-mobile.png",
+      path: "artifacts/v03-domain-session-mobile.png",
       fullPage: true,
     });
+  } finally {
+    await request.delete(`/api/v1/projects/${project.id}`);
+  }
+});
+
+test("mastery scope selector separates general state from the Project state", async ({
+  page,
+  request,
+}) => {
+  const { project, space, version } = await createLearningProject(request);
+  const node = version.nodes[0];
+  const generalScope = "general";
+  const projectScope = `project:${project.id}`;
+
+  const reported = await request.patch(
+    `/api/v1/nodes/${node.node_id}/mastery`,
+    {
+      data: {
+        node_revision_id: node.node_revision_id,
+        level: "understood",
+        notes: "",
+        expected_revision: 0,
+        scope: projectScope,
+      },
+    },
+  );
+  expect(reported.ok()).toBeTruthy();
+  expect(((await reported.json()) as { scope: string }).scope).toBe(
+    projectScope,
+  );
+
+  const readAt = async (scope: string) => {
+    const response = await request.get(
+      `/api/v1/nodes/${node.node_id}/mastery?node_revision_id=${node.node_revision_id}&scope=${encodeURIComponent(scope)}`,
+    );
+    expect(response.ok()).toBeTruthy();
+    return (await response.json()) as {
+      scope: string;
+      state: { level: string; revision: number };
+    };
+  };
+  expect(await readAt(projectScope)).toMatchObject({
+    scope: projectScope,
+    state: { level: "understood", revision: 1 },
+  });
+
+  try {
+    await openApp(page, project.id);
+    await page.getByRole("button", { name: "能力地图", exact: true }).click();
+
+    const nodeCard = page
+      .locator(".capability-node")
+      .filter({ hasText: node.title });
+    const scopeSelect = nodeCard.getByLabel("状态范围");
+    const masterySelect = nodeCard.getByLabel("我的掌握度");
+    await expect(scopeSelect).toHaveValue(projectScope);
+    await expect(masterySelect).toHaveValue("understood");
+
+    // Switching the range loads the general state instead of the Project state.
+    const graphRefresh = page.waitForResponse(
+      (response) =>
+        response.url().endsWith(`/api/v1/spaces/${space.id}/graph`) &&
+        response.request().method() === "GET",
+    );
+    await scopeSelect.selectOption(generalScope);
+    await expect(masterySelect).toHaveValue("unknown");
+    // Background map reads return the Project summary, which must not replace
+    // the state explicitly selected by the user. Wait for its rendered response.
+    await graphRefresh;
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+    await expect(scopeSelect).toHaveValue(generalScope);
+    await expect(masterySelect).toHaveValue("unknown");
+    expect(await readAt(projectScope)).toMatchObject({
+      scope: projectScope,
+      state: { level: "understood", revision: 1 },
+    });
+
+    // A general write creates the general row and never changes the Project row.
+    await masterySelect.selectOption("applied");
+    await expect
+      .poll(async () => (await readAt(generalScope)).state.level)
+      .toBe("applied");
+    expect(await readAt(generalScope)).toMatchObject({
+      scope: generalScope,
+      state: { revision: 1 },
+    });
+    expect(await readAt(projectScope)).toMatchObject({
+      scope: projectScope,
+      state: { level: "understood", revision: 1 },
+    });
+
+    // Reopening the map defaults back to the Project range and keeps both states.
+    await openApp(page, project.id);
+    await page.reload();
+    await page.getByRole("button", { name: "能力地图", exact: true }).click();
+    const reopened = page
+      .locator(".capability-node")
+      .filter({ hasText: node.title });
+    await expect(reopened.getByLabel("状态范围")).toHaveValue(projectScope);
+    await expect(reopened.getByLabel("我的掌握度")).toHaveValue("understood");
+    expect(await readAt(generalScope)).toMatchObject({
+      scope: generalScope,
+      state: { level: "applied", revision: 1 },
+    });
+  } finally {
+    await request.delete(`/api/v1/projects/${project.id}`);
+  }
+});
+
+test("创建节点练习 binds the practice to the node the user is learning", async ({
+  page,
+  request,
+}) => {
+  const { project, space, version } = await createLearningProject(request);
+  const node = version.nodes[0];
+  try {
+    await openApp(page, project.id);
+    await page.getByRole("button", { name: "能力地图", exact: true }).click();
+    const nodeCard = page
+      .locator(".capability-node")
+      .filter({ hasText: node.title });
+    await nodeCard.getByRole("button", { name: "进入节点学习" }).click();
+
+    // The node panel starts empty and offers the node-bound creation path.
+    const nodePanel = page.locator(".node-practice");
+    await expect(nodePanel).toBeVisible();
+    await expect(
+      nodePanel.getByText("当前节点还没有关联练习。"),
+    ).toBeVisible();
+    await nodePanel.getByRole("button", { name: "创建节点练习" }).click();
+
+    await expect(
+      page.getByRole("heading", { name: "创建能力练习" }),
+    ).toBeVisible();
+    await page.getByLabel("练习名称").fill("节点内函数小练习");
+    await page.getByLabel("练习目标").fill("实现一个带返回值的函数");
+    await page.getByRole("button", { name: "保存练习", exact: true }).click();
+
+    // The created practice must carry the node binding in the server response.
+    await expect
+      .poll(
+        async () => {
+          const response = await request.get(
+            `/api/v1/spaces/${space.id}/overview`,
+          );
+          const overview = (await response.json()) as {
+            practices: {
+              title: string;
+              node_id: string | null;
+              node_revision_id: string | null;
+            }[];
+          };
+          return overview.practices.find(
+            (item) => item.title === "节点内函数小练习",
+          );
+        },
+        { message: "创建的练习必须绑定当前节点" },
+      )
+      .toMatchObject({
+        node_id: node.node_id,
+        node_revision_id: node.node_revision_id,
+      });
+
+    // Returning to the node shows the practice inside its panel.
+    await page.getByRole("button", { name: "能力地图", exact: true }).click();
+    const reopenedCard = page
+      .locator(".capability-node")
+      .filter({ hasText: node.title });
+    await reopenedCard.getByRole("button", { name: "进入节点学习" }).click();
+    await expect(
+      page
+        .locator(".node-practice")
+        .getByRole("button", { name: "节点内函数小练习", exact: true }),
+    ).toBeVisible();
   } finally {
     await request.delete(`/api/v1/projects/${project.id}`);
   }

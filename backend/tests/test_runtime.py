@@ -2,7 +2,8 @@ import pytest
 from sqlalchemy import select
 
 from src.database import Database
-from src.models import Approval, ExecutionRun, Project, RunEvent
+from src.identity.service import ensure_identity
+from src.models import Approval, ExecutionRun, Practice, PracticeAttempt, Project, RunEvent, Space
 
 
 @pytest.fixture
@@ -10,8 +11,12 @@ async def runtime_db(tmp_path):
     db = Database(f"sqlite+aiosqlite:///{(tmp_path / 'runtime.db').as_posix()}")
     await db.create_tables()
     async with db.session() as session:
-        project = Project(title="Test")
+        _user, workspace = await ensure_identity(session)
+        project = Project(workspace_id=workspace.id, title="Test")
         session.add(project)
+        await session.flush()
+        space = Space(project_id=project.id, name="Learning", preset="learning", capabilities=["learning"])
+        session.add(space)
         await session.commit()
     yield db, project
     await db.close()
@@ -178,21 +183,19 @@ def test_native_entries_with_disabled_network_allow_only_workspace(tmp_path):
 
 
 async def test_cancelling_queued_exercise_updates_attempt(runtime_db):
-    from src.models import Exercise, ExerciseAttempt
     from src.runtime.queue import cancel_run, create_run
 
     database, project = runtime_db
     async with database.session() as session:
-        exercise = Exercise(
-            project_id=project.id, title="test", instructions="", starter_code="", solution="", test_code=""
-        )
-        session.add(exercise)
+        space = await session.scalar(select(Space).where(Space.project_id == project.id))
+        practice = Practice(project_id=project.id, space_id=space.id, title="test", instructions="")
+        session.add(practice)
         await session.flush()
-        attempt = ExerciseAttempt(exercise_id=exercise.id, code="")
+        attempt = PracticeAttempt(practice_id=practice.id, submission={"language": "python", "code": ""})
         session.add(attempt)
         await session.flush()
         run = await create_run(
-            session, project.id, "exercise", {"exercise_id": exercise.id, "attempt_id": attempt.id}
+            session, project.id, "exercise", {"practice_id": practice.id, "attempt_id": attempt.id}
         )
         await session.commit()
         await cancel_run(session, run.id)

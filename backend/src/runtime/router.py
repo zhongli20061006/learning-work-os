@@ -8,7 +8,7 @@ from sqlalchemy import select
 
 from src.dependencies import SessionDep
 from src.errors import AppError
-from src.models import Approval, Artifact, ExecutionRun, RunEvent
+from src.models import Approval, Artifact, ArtifactVersion, ExecutionRun, RunEvent
 from src.runtime.queue import TERMINAL, approval_within_boundary, cancel_run, decide_approval
 from src.runtime.sandbox import probe_sandbox, runtime_status
 from src.serialization import serialize
@@ -27,7 +27,7 @@ async def status(request: Request):
 
 @router.post("/runtime/probe")
 async def probe(request: Request):
-    return await probe_sandbox(request.app.state.db, request.app.state.settings)
+    return await probe_sandbox(request.app.state.db, request.app.state.settings, verify_control_api=True)
 
 
 @router.get("/runs/{run_id}")
@@ -57,12 +57,16 @@ async def cancel(run_id: str, session: SessionDep):
 async def artifacts(run_id: str, session: SessionDep):
     if not await session.get(ExecutionRun, run_id):
         raise AppError("not_found", "Run was not found.", 404)
-    return [
-        serialize(artifact)
-        for artifact in await session.scalars(
-            select(Artifact).where(Artifact.run_id == run_id).order_by(Artifact.created_at)
-        )
-    ]
+    items = await session.scalars(select(Artifact).where(
+        Artifact.source_run_id == run_id).order_by(Artifact.created_at))
+    result = []
+    for artifact in items:
+        value = serialize(artifact)
+        version = await session.get(ArtifactVersion, artifact.current_version_id) if artifact.current_version_id else None
+        value["content"] = version.content if version else None
+        value["version"] = serialize(version) if version else None
+        result.append(value)
+    return result
 
 
 @router.post("/approvals/{approval_id}/decision")

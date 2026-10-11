@@ -104,7 +104,11 @@ async def get_usage(session: SessionDep):
         "input_tokens": sum(r.input_tokens for r in records),
         "output_tokens": sum(r.output_tokens for r in records),
         "cached_tokens": sum(r.cached_tokens for r in records),
-        "reserved_tokens": sum(r.reserved_tokens for r in records if r.status != "settled"),
+        # A released reservation was never sent to the provider, so it holds no
+        # reserved budget; settled records have been converted to used tokens.
+        "reserved_tokens": sum(
+            r.reserved_tokens for r in records if r.status not in {"settled", "released"}
+        ),
         "cost": sum(r.cost for r in records if r.cost is not None)
         if records and all(r.cost is not None for r in records)
         else None,

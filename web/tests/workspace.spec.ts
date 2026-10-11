@@ -1,355 +1,1226 @@
-import { test, expect } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import { fileURLToPath } from "node:url";
+import { controlledApi, openApp } from "./helpers";
 
-test("workspace exposes Chinese navigation and independent Learning / Work views", async ({
+test("S2-C Space creates an independent manual Task and keeps Work identity", async ({
   page,
 }) => {
-  await page.goto("/");
+  const api = await controlledApi();
+  try {
+    const project = await (
+      await api.post("/api/v1/projects", {
+        data: { title: "S2-C 手工任务组织", goal: "直接在 Space 中创建" },
+      })
+    ).json();
+    const spaces = await (
+      await api.get(`/api/v1/projects/${project.id}/spaces`)
+    ).json();
+    await page.addInitScript(
+      ({ projectId }) => {
+        localStorage.setItem("learning-os-project-structure", projectId);
+        localStorage.removeItem("learning-os-space-structure");
+      },
+      { projectId: project.id, spaceId: spaces[0].id },
+    );
+    await openApp(page);
+    await page.getByRole("button", { name: "项目", exact: true }).click();
+    await page
+      .getByRole("button", { name: `进入 Space ${spaces[0].name}` })
+      .click();
+    await expect(page.getByRole("heading", { name: "空间结构" })).toBeVisible();
+    await page.getByLabel("Space 新任务名称").fill("直接准备蛋白质数据集");
+    await page.getByLabel("Space 任务说明").fill("整理样本，不启动执行器");
+    await page.getByLabel("Space 任务完成标准").fill("样本表可重新打开");
+    const createdResponse = page.waitForResponse(
+      (response) =>
+        response.url().endsWith(`/api/v1/spaces/${spaces[0].id}/tasks`) &&
+        response.request().method() === "POST",
+    );
+    await page
+      .getByRole("button", { name: "在此 Space 创建任务", exact: true })
+      .click();
+    const created = await (await createdResponse).json();
+    expect(created.project_id).toBeNull();
+    expect(created.space_id).toBeNull();
+    expect(created.creation_kind).toBe("manual");
+    expect(created.origin).toBe("work");
+    await page
+      .getByRole("button", { name: "在 Work 中打开 直接准备蛋白质数据集" })
+      .click();
+    await expect(page.getByLabel("任务名称")).toHaveValue(
+      "直接准备蛋白质数据集",
+    );
+    const associations = await (
+      await api.get(`/api/v1/work-items/${created.id}/associations`)
+    ).json();
+    expect(associations).toHaveLength(1);
+    expect(associations[0].space_id).toBe(spaces[0].id);
+    expect(
+      (await (await api.get(`/api/v1/projects/${project.id}/overview`)).json())
+        .runs,
+    ).toEqual([]);
+  } finally {
+    await api.dispose();
+  }
+});
+
+test("S2-B shares one paused Session and Material with read-only history and reversible association", async ({
+  page,
+}) => {
+  const api = await controlledApi();
+  try {
+    const origin = await (
+      await api.post("/api/v1/projects", {
+        data: { title: "共享来源项目", goal: "保持原始上下文" },
+      })
+    ).json();
+    const target = await (
+      await api.post("/api/v1/projects", {
+        data: { title: "共享目标项目", goal: "关联同一个内容" },
+      })
+    ).json();
+    const originSpaces = await (
+      await api.get(`/api/v1/projects/${origin.id}/spaces`)
+    ).json();
+    await page.addInitScript((projectId) => {
+      localStorage.setItem("learning-os-project-structure", projectId);
+      localStorage.removeItem("learning-os-space-structure");
+    }, origin.id);
+    const mutations: string[] = [];
+    page.on("request", (request) => {
+      if (
+        request.method() !== "GET" &&
+        /\/sessions\/[^/]+\/(resume|messages|drafts|evidence)/.test(
+          request.url(),
+        )
+      )
+        mutations.push(request.url());
+    });
+    await openApp(page);
+    await page.getByRole("button", { name: "项目", exact: true }).click();
+    await page
+      .getByRole("button", { name: `进入 Space ${originSpaces[0].name}` })
+      .click();
+    await page.getByLabel("Space 新 Session 名称").fill("跨项目只读讨论");
+    const sessionResponse = page.waitForResponse(
+      (response) =>
+        response
+          .url()
+          .endsWith(`/api/v1/spaces/${originSpaces[0].id}/sessions`) &&
+        response.request().method() === "POST",
+    );
+    await page
+      .getByRole("button", { name: "在此 Space 创建 Session", exact: true })
+      .click();
+    expect((await sessionResponse).status()).toBe(201);
+    const created = await (await sessionResponse).json();
+    await expect(
+      page.getByRole("button", { name: "在原 Space 打开 跨项目只读讨论" }),
+    ).toBeVisible();
+    const afterCreatingSession = await (
+      await api.get(`/api/v1/projects/${origin.id}/overview`)
+    ).json();
+    expect(afterCreatingSession.runs).toEqual([]);
+    const messageResponse = await api.post(
+      `/api/v1/sessions/${created.session.id}/messages`,
+      {
+        data: {
+          content: "来源讨论：Python 函数使用返回值。",
+          request_id: `history-${Date.now()}`,
+          expected_session_revision: created.session.revision,
+        },
+      },
+    );
+    expect(messageResponse.status()).toBe(201);
+    const historicalMessage = (await messageResponse.json()).message;
+    const paused = await (
+      await api.patch(`/api/v1/sessions/${created.session.id}`, {
+        data: { status: "paused", expected_revision: created.session.revision },
+      })
+    ).json();
+    await page
+      .getByLabel("Space 材料目录")
+      .fill(
+        fileURLToPath(new URL("./fixtures/reading-project/", import.meta.url)),
+      );
+    const materialResponse = page.waitForResponse(
+      (response) =>
+        response
+          .url()
+          .endsWith(`/api/v1/spaces/${originSpaces[0].id}/materials/import`) &&
+        response.request().method() === "POST",
+    );
+    await page
+      .getByRole("button", { name: "导入到当前 Space", exact: true })
+      .click();
+    expect((await materialResponse).status()).toBe(201);
+    const material = await (await materialResponse).json();
+    const sourceMaterial = await (
+      await api.get(`/api/v1/shared-content/material/${material.id}`)
+    ).json();
+    expect(sourceMaterial.associations).toHaveLength(1);
+    expect(sourceMaterial.associations[0].space_id).toBe(originSpaces[0].id);
+    const runsBeforeSharing = (
+      await (await api.get(`/api/v1/projects/${origin.id}/overview`)).json()
+    ).runs;
+    await page
+      .getByRole("heading", { name: target.title, exact: true })
+      .locator("..")
+      .getByRole("button", { name: "查看结构", exact: true })
+      .click();
+    await page.getByLabel("共享内容类型").selectOption("session");
+    await page.getByLabel("要关联的内容").selectOption(created.session.id);
+    await page
+      .getByRole("button", { name: "关联到当前项目", exact: true })
+      .click();
+    await page
+      .getByRole("button", { name: "查看共享 Session 跨项目只读讨论" })
+      .click();
+    await expect(page.getByText("共享 Session 只读")).toBeVisible();
+    await expect(
+      page
+        .getByRole("dialog")
+        .getByRole("definition")
+        .filter({ hasText: `${origin.title} / ${originSpaces[0].name}` }),
+    ).toBeVisible();
+    await expect(
+      page
+        .getByRole("dialog")
+        .getByText(historicalMessage.content, { exact: true }),
+    ).toBeVisible();
+    await expect(page.getByLabel("给当前导师留言")).toHaveCount(0);
+    expect(mutations).toEqual([]);
+    const afterReading = await (
+      await api.get(`/api/v1/sessions/${created.session.id}`)
+    ).json();
+    expect(afterReading.session.status).toBe("paused");
+    expect(afterReading.session.revision).toBe(paused.revision);
+    expect(
+      (await (await api.get(`/api/v1/projects/${origin.id}/overview`)).json())
+        .runs,
+    ).toEqual(runsBeforeSharing);
+    const historyAfterReading = await (
+      await api.get(`/api/v1/sessions/${created.session.id}/messages`)
+    ).json();
+    expect(historyAfterReading).toHaveLength(1);
+    expect(historyAfterReading[0].context_snapshot.id).toBe(
+      historicalMessage.context_snapshot.id,
+    );
+    await page.getByRole("button", { name: "关闭对话框" }).click();
+    await page.getByLabel("共享内容类型").selectOption("material");
+    await page.getByLabel("要关联的内容").selectOption(material.id);
+    await page
+      .getByRole("button", { name: "关联到当前项目", exact: true })
+      .click();
+    await page
+      .getByRole("button", { name: `查看共享材料 ${material.title}` })
+      .click();
+    await page.getByRole("button", { name: "只读文件 tools.py" }).click();
+    await expect(
+      page.getByText("def count_words", { exact: false }),
+    ).toBeVisible();
+    await page
+      .getByRole("button", { name: `移除内容关联 ${target.title}` })
+      .click();
+    await expect(
+      page.getByRole("button", {
+        name: `移除内容关联 ${target.title}`,
+        exact: true,
+      }),
+    ).toHaveCount(0);
+    await expect(
+      page.getByRole("button", {
+        name: `移除内容关联 ${origin.title} / ${originSpaces[0].name}`,
+        exact: true,
+      }),
+    ).toBeVisible();
+    const remainingMaterial = await (
+      await api.get(`/api/v1/shared-content/material/${material.id}`)
+    ).json();
+    expect(remainingMaterial.content.id).toBe(material.id);
+    expect(remainingMaterial.associations).toHaveLength(1);
+    expect(remainingMaterial.associations[0].space_id).toBe(originSpaces[0].id);
+    await page.getByRole("button", { name: "关闭对话框" }).click();
+    const protectedDeletion = await api.delete(`/api/v1/projects/${origin.id}`);
+    expect(protectedDeletion.status()).toBe(409);
+    expect((await protectedDeletion.json()).error.code).toBe(
+      "CONTENT_RETAINED",
+    );
+    expect(mutations).toEqual([]);
+    await page
+      .getByRole("button", { name: "查看共享 Session 跨项目只读讨论" })
+      .click();
+    expect(
+      (
+        await api.patch(`/api/v1/projects/${origin.id}`, {
+          data: { status: "paused" },
+        })
+      ).status(),
+    ).toBe(200);
+    await page
+      .getByRole("button", { name: "返回来源 Space 继续", exact: true })
+      .click();
+    await expect(page.getByRole("dialog").getByRole("alert")).toContainText(
+      "来源项目已暂停或完成",
+    );
+    expect(mutations).toEqual([]);
+    expect(
+      (await (await api.get(`/api/v1/sessions/${created.session.id}`)).json())
+        .session.revision,
+    ).toBe(paused.revision);
+    expect(
+      (
+        await api.patch(`/api/v1/projects/${origin.id}`, {
+          data: { status: "active" },
+        })
+      ).status(),
+    ).toBe(200);
+    await page
+      .getByRole("button", { name: "返回来源 Space 继续", exact: true })
+      .click();
+    await expect(
+      page.getByRole("heading", { name: "跨项目只读讨论", exact: true }),
+    ).toBeVisible();
+    await expect(page.getByLabel("给当前导师留言")).toBeVisible();
+    const continued = await (
+      await api.get(`/api/v1/sessions/${created.session.id}`)
+    ).json();
+    expect(continued.session.space_id).toBe(originSpaces[0].id);
+    expect(continued.session.status).toBe("active");
+    expect(continued.session.revision).toBe(paused.revision + 1);
+    expect(mutations.filter((url) => url.endsWith("/resume"))).toHaveLength(1);
+    expect(mutations.filter((url) => !url.endsWith("/resume"))).toEqual([]);
+  } finally {
+    await api.dispose();
+  }
+});
+
+test("S2-C manual node creates a candidate preserving previous nodes and edges until explicit confirmation", async ({
+  page,
+}) => {
+  const api = await controlledApi();
+  try {
+    const project = await (
+      await api.post("/api/v1/projects", {
+        data: { title: "S2-C 手工节点", goal: "保留现有能力关系" },
+      })
+    ).json();
+    const overview = await (
+      await api.get(`/api/v1/projects/${project.id}/overview`)
+    ).json();
+    const space = overview.spaces.find((item: { capabilities: string[] }) =>
+      item.capabilities.includes("learning"),
+    );
+    const graph = await (
+      await api.get(`/api/v1/spaces/${space.id}/graph`)
+    ).json();
+    const oldCandidate = await (
+      await api.post(`/api/v1/graphs/${graph.graph.id}/versions`, {
+        data: {
+          base_version_id: null,
+          nodes: [
+            {
+              client_key: "one",
+              node_id: null,
+              title: "已有节点一",
+              objective: "保持第一节点",
+              knowledge_points: [],
+            },
+            {
+              client_key: "two",
+              node_id: null,
+              title: "已有节点二",
+              objective: "保持第二节点",
+              knowledge_points: [],
+            },
+          ],
+          edges: [
+            { source_key: "one", target_key: "two", kind: "prerequisite" },
+          ],
+        },
+      })
+    ).json();
+    const active = await (
+      await api.post(`/api/v1/graph-versions/${oldCandidate.id}/decision`, {
+        data: { decision: "confirm", expected_active_version_id: null },
+      })
+    ).json();
+    await page.addInitScript((projectId) => {
+      localStorage.setItem("learning-os-project-structure", projectId);
+      localStorage.removeItem("learning-os-space-structure");
+    }, project.id);
+    await openApp(page);
+    await page.getByRole("button", { name: "项目", exact: true }).click();
+    await page
+      .getByRole("button", { name: `进入 Space ${space.name}` })
+      .click();
+    await page.getByLabel("Space 新节点名称").fill("新建手工节点");
+    await page.getByLabel("Space 节点目标").fill("用户显式确认后生效");
+    await page.getByLabel("Space 节点知识点").fill("参数\n返回值");
+    await page
+      .getByRole("button", { name: "保存节点候选", exact: true })
+      .click();
+    await expect(
+      page.getByRole("button", { name: "确认节点候选", exact: true }),
+    ).toBeVisible();
+    const beforeConfirm = await (
+      await api.get(`/api/v1/spaces/${space.id}/graph`)
+    ).json();
+    expect(beforeConfirm.graph.active_version_id).toBe(active.id);
+    await page
+      .getByRole("button", { name: "确认节点候选", exact: true })
+      .click();
+    await expect(
+      page.getByRole("status").filter({ hasText: "节点候选已确认" }),
+    ).toBeVisible();
+    const result = await (
+      await api.get(`/api/v1/spaces/${space.id}/graph`)
+    ).json();
+    expect(
+      result.active_version.nodes.map((node: { title: string }) => node.title),
+    ).toEqual(["已有节点一", "已有节点二", "新建手工节点"]);
+    expect(result.active_version.edges).toEqual(active.edges);
+    expect(
+      result.active_version.nodes
+        .slice(0, 2)
+        .map((node: { node_id: string }) => node.node_id),
+    ).toEqual(active.nodes.map((node: { node_id: string }) => node.node_id));
+    expect(
+      (await (await api.get(`/api/v1/projects/${project.id}/overview`)).json())
+        .runs,
+    ).toEqual([]);
+  } finally {
+    await api.dispose();
+  }
+});
+
+test("S1-W independent Work saves and changes lifecycle without Project or Runtime", async ({
+  page,
+}) => {
+  const api = await controlledApi();
+  const projectsBefore = await (await api.get("/api/v1/projects")).json();
+  let releaseList!: () => void;
+  const listReady = new Promise<void>((resolve) => {
+    releaseList = resolve;
+  });
+  await page.route("**/api/v1/work-items", async (route) => {
+    if (route.request().method() === "GET") await listReady;
+    await route.continue();
+  });
+  await page.route("**/api/v1/projects", (route) => route.abort());
+  await page.route("**/api/v1/runtime/status", (route) => route.abort());
+  await openApp(page);
+  await page.getByRole("button", { name: "Work", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "新建任务", exact: true }),
+  ).toBeDisabled();
+  releaseList();
+  await page.getByRole("button", { name: "新建任务", exact: true }).click();
+  await page.getByLabel("任务名称").fill("Prepare protein dataset");
+  await page.getByLabel("任务说明").fill("整理蛋白质数据集");
+  await page.getByLabel("完成标准").fill("数据集已去重并保存");
+  const creation = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/api/v1/work-items") &&
+      response.request().method() === "POST",
+  );
+  await page.getByRole("button", { name: "保存任务", exact: true }).click();
+  const created = await (await creation).json();
+  expect(created.project_id).toBeNull();
+  expect(created.creation_kind).toBe("manual");
+  expect(created.origin).toBe("work");
+  for (const status of ["in_progress", "completed", "planned"]) {
+    await page.getByLabel("任务状态").selectOption(status);
+    await page.getByRole("button", { name: "保存任务", exact: true }).click();
+    await expect(
+      page.getByRole("status").filter({ hasText: "任务已保存" }),
+    ).toBeVisible();
+  }
+  await page.getByLabel("任务说明").fill("完成清洗后继续补充样本");
+  await page.getByRole("button", { name: "保存任务", exact: true }).click();
+  await expect(
+    page.getByRole("status").filter({ hasText: "任务已保存" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "返回任务列表", exact: true }).click();
+  await page.reload();
+  await page.getByRole("button", { name: "Work", exact: true }).click();
+  await page
+    .getByRole("button", { name: /重开任务 Prepare protein dataset/ })
+    .click();
+  await expect(page.getByLabel("任务说明")).toHaveValue(
+    "完成清洗后继续补充样本",
+  );
+  await expect(page.getByLabel("任务状态")).toHaveValue("planned");
+  const persisted = await (
+    await api.get(`/api/v1/work-items/${created.id}`)
+  ).json();
+  expect(persisted.id).toBe(created.id);
+  expect(persisted.revision).toBe(5);
+  expect(await (await api.get("/api/v1/projects")).json()).toEqual(
+    projectsBefore,
+  );
+  await expect(
+    page.getByRole("button", { name: /启动.*执行|启动 Codex/ }),
+  ).toHaveCount(0);
+  await api.dispose();
+});
+
+test("S1-W save failure and version conflict preserve the task draft", async ({
+  page,
+}) => {
+  const api = await controlledApi();
+  const response = await api.post("/api/v1/work-items", {
+    data: { title: "草稿保护任务", instructions: "原有说明" },
+  });
+  expect(response.status()).toBe(201);
+  const task = await response.json();
+  await openApp(page);
+  await page.getByRole("button", { name: "Work", exact: true }).click();
+  await page.getByRole("button", { name: /重开任务 草稿保护任务/ }).click();
+  await page.getByLabel("任务说明").fill("未保存的任务说明");
+  await page.route(`**/api/v1/work-items/${task.id}`, (route) =>
+    route.request().method() === "PATCH"
+      ? route.fulfill({
+          status: 503,
+          json: {
+            error: { code: "UNAVAILABLE", message: "任务保存服务暂时不可用" },
+          },
+        })
+      : route.continue(),
+  );
+  await page.getByRole("button", { name: "保存任务", exact: true }).click();
+  await expect(page.getByRole("alert")).toContainText("任务保存服务暂时不可用");
+  await expect(page.getByLabel("任务说明")).toHaveValue("未保存的任务说明");
+  await page.unroute(`**/api/v1/work-items/${task.id}`);
+  expect(
+    (
+      await api.patch(`/api/v1/work-items/${task.id}`, {
+        data: {
+          instructions: "其他窗口保存",
+          expected_revision: task.revision,
+        },
+      })
+    ).status(),
+  ).toBe(200);
+  await page.getByRole("button", { name: "保存任务", exact: true }).click();
+  await expect(page.getByRole("alert")).toContainText("版本");
+  await expect(page.getByLabel("任务说明")).toHaveValue("未保存的任务说明");
+  page.once("dialog", (dialog) => dialog.dismiss());
+  await page.getByRole("button", { name: "Learning", exact: true }).click();
+  await expect(page.getByLabel("任务说明")).toHaveValue("未保存的任务说明");
+  page.once("dialog", (dialog) => dialog.accept());
+  await page
+    .getByRole("button", { name: "重新读取已保存内容", exact: true })
+    .click();
+  await expect(page.getByLabel("任务说明")).toHaveValue("其他窗口保存");
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth,
+    ),
+  ).toBeTruthy();
+  await api.dispose();
+});
+
+test("S1-L independent Learning persists without Project or Runtime availability", async ({
+  page,
+}) => {
+  const api = await controlledApi();
+  const beforeProjects = await (await api.get("/api/v1/projects")).json();
+  await page.route("**/api/v1/projects", (route) => route.abort());
+  await page.route("**/api/v1/runtime/status", (route) => route.abort());
+  await openApp(page);
+  await expect(
+    page.getByRole("button", { name: "新建学习", exact: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "新建学习", exact: true }).click();
+  await page.getByLabel("学习名称").fill("Python Fundamentals");
+  await page.getByLabel("学习目标").fill("理解 Python 的基础概念");
+  const save = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/api/v1/learning-items") &&
+      response.request().method() === "POST",
+  );
+  await page.getByRole("button", { name: "保存学习", exact: true }).click();
+  const created = await (await save).json();
+  expect(created.space_id).toBeNull();
+  expect(created.origin).toBe("learning");
+  await expect(
+    page.getByRole("status").filter({ hasText: "学习已保存" }),
+  ).toBeVisible();
+  await page.getByLabel("学习目标").fill("理解函数与返回值");
+  await page.getByRole("button", { name: "保存学习", exact: true }).click();
+  await expect(
+    page.getByRole("status").filter({ hasText: "学习已保存" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "返回学习列表", exact: true }).click();
+  await page.reload();
+  await page
+    .getByRole("button", { name: /继续学习 Python Fundamentals/ })
+    .click();
+  await expect(page.getByLabel("学习目标")).toHaveValue("理解函数与返回值");
+  const persisted = await (
+    await api.get(`/api/v1/learning-items/${created.id}`)
+  ).json();
+  expect(persisted.id).toBe(created.id);
+  expect(persisted.revision).toBe(2);
+  expect(await (await api.get("/api/v1/projects")).json()).toEqual(
+    beforeProjects,
+  );
+  await api.dispose();
+});
+
+test("S1-L stale save keeps the draft and leaving requires confirmation", async ({
+  page,
+}) => {
+  const api = await controlledApi();
+  const response = await api.post("/api/v1/learning-items", {
+    data: { title: "版本冲突学习", goal: "已保存的目标" },
+  });
+  expect(response.status()).toBe(201);
+  const item = await response.json();
+  await openApp(page);
+  await page.getByRole("button", { name: /继续学习 版本冲突学习/ }).click();
+  await page.getByLabel("学习目标").fill("当前标签页的草稿");
+  expect(
+    (
+      await api.patch(`/api/v1/learning-items/${item.id}`, {
+        data: { goal: "另一标签页已保存", expected_revision: 1 },
+      })
+    ).status(),
+  ).toBe(200);
+  await page.getByRole("button", { name: "保存学习", exact: true }).click();
+  await expect(
+    page.getByRole("alert").filter({ hasText: "版本" }),
+  ).toBeVisible();
+  await expect(page.getByLabel("学习目标")).toHaveValue("当前标签页的草稿");
+  page.once("dialog", (dialog) => dialog.dismiss());
+  await page.getByRole("button", { name: "返回学习列表", exact: true }).click();
+  await expect(page.getByLabel("学习目标")).toHaveValue("当前标签页的草稿");
+  page.once("dialog", (dialog) => dialog.dismiss());
+  await page.getByRole("button", { name: "Work", exact: true }).click();
+  await expect(page.getByLabel("学习目标")).toHaveValue("当前标签页的草稿");
+  page.once("dialog", (dialog) => dialog.accept());
+  await page
+    .getByRole("button", { name: "重新读取已保存内容", exact: true })
+    .click();
+  await expect(page.getByLabel("学习目标")).toHaveValue("另一标签页已保存");
+  await api.dispose();
+});
+
+test("S1-L failed save reports the error without clearing the editor", async ({
+  page,
+}) => {
+  await openApp(page);
+  await page.getByRole("button", { name: "新建学习", exact: true }).click();
+  await page.getByLabel("学习名称").fill("失败时保留内容");
+  await page.getByLabel("学习目标").fill("仍然留在页面的草稿");
+  await page.route("**/api/v1/learning-items", (route) =>
+    route.request().method() === "POST"
+      ? route.fulfill({
+          status: 503,
+          json: {
+            error: { code: "UNAVAILABLE", message: "保存服务暂时不可用" },
+          },
+        })
+      : route.continue(),
+  );
+  await page.getByRole("button", { name: "保存学习", exact: true }).click();
+  await expect(
+    page.getByRole("alert").filter({ hasText: "保存服务暂时不可用" }),
+  ).toBeVisible();
+  await expect(page.getByLabel("学习名称")).toHaveValue("失败时保留内容");
+  await expect(page.getByLabel("学习目标")).toHaveValue("仍然留在页面的草稿");
+});
+
+test("S2-LA opens the same Learning item from a Project Space and keeps it after unlinking", async ({
+  page,
+}) => {
+  const api = await controlledApi();
+  try {
+    const learningTitle = `Python Fundamentals ${Date.now()}`;
+    const renamedTitle = `Python Foundations ${Date.now()}`;
+    const itemResponse = await api.post("/api/v1/learning-items", {
+      data: { title: learningTitle, goal: "Learn once, use anywhere" },
+    });
+    expect(itemResponse.status()).toBe(201);
+    const item = (await itemResponse.json()) as { id: string; title: string };
+
+    const projectResponse = await api.post("/api/v1/projects", {
+      data: { title: `关联验证项目 ${Date.now()}`, goal: "组织学习内容" },
+    });
+    expect(projectResponse.status()).toBe(201);
+    const project = (await projectResponse.json()) as {
+      id: string;
+      title: string;
+    };
+    const spaceResponse = await api.post(
+      `/api/v1/projects/${project.id}/spaces`,
+      {
+        data: {
+          name: "Model Experiment Space",
+          preset: "custom",
+          capabilities: [],
+        },
+      },
+    );
+    expect(spaceResponse.status()).toBe(201);
+    const space = (await spaceResponse.json()) as { id: string; name: string };
+
+    await openApp(page);
+    await page.getByRole("button", { name: "Learning", exact: true }).click();
+    await page
+      .getByRole("button", { name: `继续学习 ${item.title}`, exact: true })
+      .click();
+    await page
+      .getByRole("button", { name: "管理项目关联", exact: true })
+      .click();
+    const dialog = page.getByRole("dialog", {
+      name: `管理项目关联：${item.title}`,
+    });
+    await dialog.getByLabel("关联到 Project").selectOption(project.id);
+    await dialog.getByLabel("关联到 Space").selectOption(space.id);
+    await dialog.getByRole("button", { name: "添加关联", exact: true }).click();
+    await expect(
+      dialog.getByText(`${project.title} / ${space.name}`),
+    ).toBeVisible();
+    await dialog.getByRole("button", { name: "关闭对话框" }).click();
+
+    await page.getByRole("button", { name: "项目", exact: true }).click();
+    await page
+      .getByRole("heading", { name: project.title, exact: true })
+      .locator("..")
+      .getByRole("button", { name: "查看结构", exact: true })
+      .click();
+    await expect(
+      page.getByRole("heading", { name: "关联学习内容" }),
+    ).toBeVisible();
+    const projectItem = page.getByRole("button", {
+      name: `在 Learning 中打开 ${item.title}`,
+    });
+    await expect(projectItem).toBeVisible();
+    await projectItem.click();
+    await expect(page.getByLabel("学习名称")).toHaveValue(item.title);
+    await page.getByLabel("学习名称").fill(renamedTitle);
+    await page.getByRole("button", { name: "保存学习", exact: true }).click();
+    await expect(page.getByRole("status")).toContainText("学习已保存");
+
+    await page.getByRole("button", { name: "项目", exact: true }).click();
+    await page
+      .getByRole("button", { name: "进入 Space Model Experiment Space" })
+      .click();
+    await expect(
+      page.getByRole("heading", { name: "关联学习内容" }),
+    ).toBeVisible();
+    const spaceItem = page.getByRole("button", {
+      name: `在 Learning 中打开 ${renamedTitle}`,
+    });
+    await expect(spaceItem).toBeVisible();
+    await spaceItem.click();
+    await expect(page.getByLabel("学习名称")).toHaveValue(renamedTitle);
+
+    await page
+      .getByRole("button", { name: "管理项目关联", exact: true })
+      .click();
+    const updatedDialog = page.getByRole("dialog", {
+      name: `管理项目关联：${renamedTitle}`,
+    });
+    await updatedDialog
+      .getByRole("button", {
+        name: `移除关联 ${project.title} / ${space.name}`,
+      })
+      .click();
+    await expect(updatedDialog.getByText("还没有项目关联")).toBeVisible();
+    await updatedDialog.getByRole("button", { name: "关闭对话框" }).click();
+
+    const persisted = await api.get(`/api/v1/learning-items/${item.id}`);
+    expect(persisted.status()).toBe(200);
+    expect((await persisted.json()).title).toBe(renamedTitle);
+    await page.getByRole("button", { name: "项目", exact: true }).click();
+    await expect(page.getByText("还没有关联学习内容")).toBeVisible();
+  } finally {
+    await api.dispose();
+  }
+});
+
+test("S2-WT opens the same manual Task from a Project Space and keeps it after unlinking", async ({
+  page,
+}) => {
+  const api = await controlledApi();
+  try {
+    const taskTitle = `Prepare protein dataset ${Date.now()}`;
+    const renamedTitle = `Prepare dataset ${Date.now()}`;
+    const itemResponse = await api.post("/api/v1/work-items", {
+      data: { title: taskTitle, instructions: "Clean and split" },
+    });
+    expect(itemResponse.status()).toBe(201);
+    const item = (await itemResponse.json()) as { id: string; title: string };
+
+    const projectResponse = await api.post("/api/v1/projects", {
+      data: { title: `任务关联项目 ${Date.now()}`, goal: "组织手工任务" },
+    });
+    expect(projectResponse.status()).toBe(201);
+    const project = (await projectResponse.json()) as {
+      id: string;
+      title: string;
+    };
+    const spaceResponse = await api.post(
+      `/api/v1/projects/${project.id}/spaces`,
+      {
+        data: {
+          name: "Data Pipeline Space",
+          preset: "custom",
+          capabilities: [],
+        },
+      },
+    );
+    expect(spaceResponse.status()).toBe(201);
+    const space = (await spaceResponse.json()) as { id: string; name: string };
+
+    await openApp(page);
+    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await page
+      .getByRole("button", { name: `重开任务 ${item.title}`, exact: true })
+      .click();
+    await page
+      .getByRole("button", { name: "管理项目关联", exact: true })
+      .click();
+    const dialog = page.getByRole("dialog", {
+      name: `管理项目关联：${item.title}`,
+    });
+    await dialog.getByLabel("关联到 Project").selectOption(project.id);
+    await dialog.getByLabel("关联到 Space").selectOption(space.id);
+    await dialog.getByRole("button", { name: "添加关联", exact: true }).click();
+    await expect(
+      dialog.getByText(`${project.title} / ${space.name}`),
+    ).toBeVisible();
+    await dialog.getByRole("button", { name: "关闭对话框" }).click();
+
+    await page.getByRole("button", { name: "项目", exact: true }).click();
+    await page
+      .locator("section")
+      .filter({ hasText: project.title })
+      .getByRole("button", { name: "查看结构", exact: true })
+      .click();
+    await expect(page.getByRole("heading", { name: "关联任务" })).toBeVisible();
+    const projectTask = page.getByRole("button", {
+      name: `在 Work 中打开 ${item.title}`,
+    });
+    await expect(projectTask).toBeVisible();
+    await projectTask.click();
+    await expect(page.getByLabel("任务名称")).toHaveValue(item.title);
+    await page.getByLabel("任务名称").fill(renamedTitle);
+    await page.getByRole("button", { name: "保存任务", exact: true }).click();
+    await expect(page.getByRole("status")).toContainText("任务已保存");
+
+    await page.getByRole("button", { name: "项目", exact: true }).click();
+    await page
+      .getByRole("button", { name: "进入 Space Data Pipeline Space" })
+      .click();
+    await expect(page.getByRole("heading", { name: "关联任务" })).toBeVisible();
+    const spaceTask = page.getByRole("button", {
+      name: `在 Work 中打开 ${renamedTitle}`,
+    });
+    await expect(spaceTask).toBeVisible();
+    await spaceTask.click();
+    await expect(page.getByLabel("任务名称")).toHaveValue(renamedTitle);
+
+    await page
+      .getByRole("button", { name: "管理项目关联", exact: true })
+      .click();
+    const updatedDialog = page.getByRole("dialog", {
+      name: `管理项目关联：${renamedTitle}`,
+    });
+    await updatedDialog
+      .getByRole("button", {
+        name: `移除关联 ${project.title} / ${space.name}`,
+      })
+      .click();
+    await expect(updatedDialog.getByText("还没有项目关联")).toBeVisible();
+    await updatedDialog.getByRole("button", { name: "关闭对话框" }).click();
+
+    const persisted = await api.get(`/api/v1/work-items/${item.id}`);
+    expect(persisted.status()).toBe(200);
+    expect((await persisted.json()).title).toBe(renamedTitle);
+    await page.getByRole("button", { name: "项目", exact: true }).click();
+    await expect(page.getByText("还没有关联任务")).toBeVisible();
+  } finally {
+    await api.dispose();
+  }
+});
+
+test("S1-P Projects creates and browses Spaces without Runtime or Learning/Work coupling", async ({
+  page,
+}) => {
+  const api = await controlledApi();
+  const learningResponse = await api.post("/api/v1/learning-items", {
+    data: { title: "独立学习记录", goal: "保持原有学习身份" },
+  });
+  expect(learningResponse.status()).toBe(201);
+  const learningBefore = await (await api.get("/api/v1/learning-items")).json();
+  const workResponse = await api.post("/api/v1/work-items", {
+    data: {
+      title: "独立工作任务",
+      instructions: "保持原有工作身份",
+      acceptance_criteria: "任务仍然独立",
+    },
+  });
+  expect(workResponse.status()).toBe(201);
+  const workBefore = await (await api.get("/api/v1/work-items")).json();
+
+  try {
+    await openApp(page);
+    await page.getByRole("button", { name: "项目", exact: true }).click();
+    let runtimeRequestedAfterEnteringProjects = false;
+    const executionRequests: string[] = [];
+    page.on("request", (request) => {
+      if (request.url().includes("/api/v1/runtime/status"))
+        runtimeRequestedAfterEnteringProjects = true;
+      if (
+        request.method() === "POST" &&
+        /\/api\/v1\/(?:sessions|runs|projects\/[^/]+\/navigator)(\/|$)/.test(
+          request.url(),
+        )
+      )
+        executionRequests.push(request.url());
+    });
+    await page.route("**/api/v1/runtime/status", (route) => route.abort());
+
+    await page
+      .getByRole("button", { name: "新建项目", exact: true })
+      .first()
+      .click();
+    await page.getByLabel("项目名称").fill("Protein Design Research");
+    await page.getByLabel("学习或工作目标").fill("整理蛋白质研究工作");
+    const createProject = page.waitForResponse(
+      (response) =>
+        response.url().endsWith("/api/v1/projects") &&
+        response.request().method() === "POST",
+    );
+    await page.getByRole("button", { name: "创建项目", exact: true }).click();
+    const projectResponse = await createProject;
+    expect(projectResponse.status()).toBe(201);
+    const project = (await projectResponse.json()) as { id: string };
+    await expect(page.getByRole("heading", { name: "项目结构" })).toBeVisible({
+      timeout: 4_000,
+    });
+    expect(runtimeRequestedAfterEnteringProjects).toBe(false);
+    await expect(
+      page.getByText("Learning · Reading", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      page.getByText("Work · Reading", { exact: true }),
+    ).toBeVisible();
+
+    await page.getByRole("button", { name: "新建 Space", exact: true }).click();
+    await page.getByLabel("Space 名称").fill("Model Experiment Space");
+    for (const capability of ["Learning", "Reading", "Work"])
+      await expect(
+        page.getByRole("checkbox", { name: capability }),
+      ).not.toBeChecked();
+    const createSpace = page.waitForResponse(
+      (response) =>
+        response.url().endsWith(`/api/v1/projects/${project.id}/spaces`) &&
+        response.request().method() === "POST",
+    );
+    await page.getByRole("button", { name: "创建 Space", exact: true }).click();
+    const spaceResponse = await createSpace;
+    expect(spaceResponse.status()).toBe(201);
+    const space = (await spaceResponse.json()) as {
+      id: string;
+      capabilities: string[];
+    };
+    expect(space.capabilities).toEqual([]);
+    await expect(
+      page.getByRole("button", { name: /进入 Space Model Experiment Space/ }),
+    ).toBeVisible();
+    await page
+      .getByRole("button", { name: /进入 Space Model Experiment Space/ })
+      .click();
+    await expect(page.getByRole("heading", { name: "空间结构" })).toBeVisible();
+    await expect(page.getByText("未启用能力", { exact: true })).toBeVisible();
+    await page
+      .getByRole("button", { name: "返回项目结构", exact: true })
+      .click();
+    await page.reload();
+    await page.getByRole("button", { name: "项目", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "项目结构" })).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: /进入 Space Model Experiment Space/ }),
+    ).toBeVisible();
+
+    const persistedSpaces = (await (
+      await api.get(`/api/v1/projects/${project.id}/spaces`)
+    ).json()) as { id: string; capabilities: string[] }[];
+    expect(persistedSpaces.map(({ id }) => id)).toContain(space.id);
+    expect(
+      persistedSpaces.find((item) => item.id === space.id)?.capabilities,
+    ).toEqual([]);
+    const overview = (await (
+      await api.get(`/api/v1/projects/${project.id}/overview`)
+    ).json()) as { recent_sessions: unknown[]; runs: unknown[] };
+    expect(overview.recent_sessions).toEqual([]);
+    expect(overview.runs).toEqual([]);
+    expect(executionRequests).toEqual([]);
+    expect(await (await api.get("/api/v1/learning-items")).json()).toEqual(
+      learningBefore,
+    );
+    expect(await (await api.get("/api/v1/work-items")).json()).toEqual(
+      workBefore,
+    );
+  } finally {
+    await api.dispose();
+  }
+});
+
+test("project creation and Learning / Work navigation preserve project stage", async ({
+  page,
+}) => {
+  const api = await controlledApi();
+  await openApp(page);
   await expect(
     page.getByRole("heading", { name: "Learning OS" }),
   ).toBeVisible();
-  await expect(
-    page.getByRole("button", { name: "项目", exact: true }),
-  ).toBeVisible();
-  await page.getByRole("button", { name: "Work", exact: true }).click();
-  await expect(
-    page.getByRole("heading", { name: "从方案到成果" }),
-  ).toBeVisible();
-  await page.getByRole("button", { name: "Learning", exact: true }).click();
-  await expect(
-    page.getByRole("heading", { name: "让理解逐步发生" }),
-  ).toBeVisible();
-});
-
-test("project, roadmap and confirmed memory persist through the actual API", async ({
-  page,
-  request,
-}) => {
-  const title = `浏览器集成项目 ${Date.now()}`;
-  await page.goto("/");
   await page
     .getByRole("button", { name: "新建项目", exact: true })
     .first()
     .click();
-  await page.getByLabel("项目名称").fill(title);
+  await page.getByLabel("项目名称").fill(`对象模型项目 ${Date.now()}`);
   await page
     .getByLabel("学习或工作目标")
-    .fill("掌握 Python 数据处理并交付可复用脚本");
-  await page.getByRole("button", { name: "创建项目", exact: true }).click();
-  await expect(
-    page.getByRole("heading", { name: title, exact: true }),
-  ).toBeVisible();
-  await page.getByRole("button", { name: "路线", exact: true }).click();
-  await page.getByRole("button", { name: "编辑起步路线", exact: true }).click();
-  await page.getByLabel("路线标题").fill("Python 数据练习路线");
-  await page.getByRole("button", { name: "保存路线草稿", exact: true }).click();
-  await expect(
-    page.getByText("Python 数据练习路线", { exact: true }),
-  ).toBeVisible();
-  await page.getByRole("button", { name: "确认路线", exact: true }).click();
-  await expect(page.getByText("已确认", { exact: true }).first()).toBeVisible();
-  await page.getByRole("button", { name: "记忆", exact: true }).click();
-  await page.getByLabel("候选记忆内容").fill("讲解时先展示具体 Python 示例");
-  await page.getByRole("button", { name: "提交候选", exact: true }).click();
-  await page.getByRole("button", { name: "确认记忆", exact: true }).click();
-  await expect(
-    page.getByText("讲解时先展示具体 Python 示例", { exact: true }),
-  ).toBeVisible();
-  await page.reload();
-  await page.getByRole("button", { name: "记忆", exact: true }).click();
-  await expect(
-    page.getByText("讲解时先展示具体 Python 示例", { exact: true }),
-  ).toBeVisible();
-  const projects = (await (await request.get("/api/v1/projects")).json()) as {
-    id: string;
-    title: string;
-  }[];
-  const project = projects.find((p) => p.title === title);
-  expect(project).toBeTruthy();
-  if (project) await request.delete(`/api/v1/projects/${project.id}`);
-});
-
-test("settings preserve key masking and show actual budget fields", async ({
-  page,
-}) => {
-  await page.goto("/");
-  await page.getByRole("button", { name: "设置与用量", exact: true }).click();
-  await expect(page.getByLabel("DeepSeek API Key")).toHaveAttribute(
-    "type",
-    "password",
+    .fill("掌握 Python Agent 并交付可验收改进");
+  const createResponsePromise = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/api/v1/projects") &&
+      response.request().method() === "POST",
   );
-  await expect(page.getByLabel("单次 Token 上限")).toBeVisible();
-  await expect(page.getByLabel("价格生效日期")).toBeVisible();
+  await page.getByRole("button", { name: "创建项目", exact: true }).click();
+  const createResponse = await createResponsePromise;
+  expect(createResponse.status()).toBe(201);
+  const createdProject = (await createResponse.json()) as {
+    id: string;
+    stage: string;
+  };
+  expect(createdProject.stage).toBe("learning");
+
   await expect(
-    page.getByRole("heading", { name: "本机执行环境" }),
+    page.getByRole("heading", { name: "围绕能力节点学习与实践", exact: true }),
   ).toBeVisible();
+  await page.getByRole("button", { name: "Work", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "新建任务", exact: true }),
+  ).toBeVisible();
+  await page
+    .getByRole("navigation", { name: "项目 Space", exact: true })
+    .getByRole("button", { name: "工作 Work" })
+    .click();
+  await expect(
+    page.getByRole("heading", {
+      name: "把已确认的想法推进为交付",
+      exact: true,
+    }),
+  ).toBeVisible();
+
+  const persistedResponse = await api.get(
+    `/api/v1/projects/${createdProject.id}`,
+  );
+  expect(persistedResponse.status()).toBe(200);
+  const persistedProject = (await persistedResponse.json()) as {
+    stage: string;
+  };
+  expect(persistedProject.stage).toBe(createdProject.stage);
+  await api.delete(`/api/v1/projects/${createdProject.id}`);
+  await api.dispose();
 });
 
-test("local code citation connects a confirmed proposal to a real task", async ({
+test("confirmed ability starts a focused Session whose composer draft survives reload", async ({
   page,
-  request,
 }) => {
-  const title = `代码阅读集成 ${Date.now()}`;
-  const created = await request.post("/api/v1/projects", {
-    data: { title, goal: "阅读本地项目并建立可验收的改进方案" },
+  const api = await controlledApi();
+  const created = await api.post("/api/v1/projects", {
+    data: {
+      title: `能力 Session ${Date.now()}`,
+      goal: "理解函数抽象并将它应用到项目代码",
+    },
+  });
+  expect(created.ok()).toBeTruthy();
+  const project = (await created.json()) as { id: string };
+
+  try {
+    const overview = (await (
+      await api.get(`/api/v1/projects/${project.id}/overview`)
+    ).json()) as {
+      spaces: { id: string; capabilities: string[] }[];
+      graphs: { id: string; active_version_id: string | null }[];
+    };
+    const learningSpace = overview.spaces.find((space) =>
+      space.capabilities.includes("learning"),
+    );
+    const graph = overview.graphs[0];
+    expect(learningSpace).toBeTruthy();
+    expect(graph).toBeTruthy();
+
+    const candidateResponse = await api.post(
+      `/api/v1/graphs/${graph!.id}/versions`,
+      {
+        data: {
+          base_version_id: null,
+          nodes: [
+            {
+              client_key: "functions",
+              node_id: null,
+              title: "函数抽象",
+              objective: "能够编写并调用带参数和返回值的 Python 函数",
+              knowledge_points: ["parameter", "return"],
+            },
+          ],
+          edges: [],
+        },
+      },
+    );
+    expect(candidateResponse.ok()).toBeTruthy();
+    const candidate = (await candidateResponse.json()) as { id: string };
+    const confirmed = await api.post(
+      `/api/v1/graph-versions/${candidate.id}/decision`,
+      { data: { decision: "confirm", expected_active_version_id: null } },
+    );
+    expect(confirmed.ok()).toBeTruthy();
+
+    await openApp(page, project.id);
+    await expect(page.getByRole("heading", { name: "函数抽象" })).toBeVisible();
+    await page.getByRole("button", { name: "围绕此能力继续" }).click();
+    await expect(page.getByText("当前焦点")).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: "函数抽象", exact: true }),
+    ).toBeVisible();
+
+    const composer = page.getByLabel("给当前导师留言");
+    const draftText = "我理解参数的概念，但还不确定如何设计返回值。";
+    await composer.fill(draftText);
+    await expect(page.getByText("草稿会保存在当前 Session")).toBeVisible({
+      timeout: 10_000,
+    });
+
+    const sessions = (await (
+      await api.get(`/api/v1/spaces/${learningSpace!.id}/sessions`)
+    ).json()) as { id: string; current_focus: { node_id?: string } }[];
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0].current_focus.node_id).toBeTruthy();
+    const savedDraft = (await (
+      await api.get(
+        `/api/v1/sessions/${sessions[0].id}/drafts/message_composer/default`,
+      )
+    ).json()) as { content: string; revision: number };
+    expect(savedDraft.content).toBe(draftText);
+    expect(savedDraft.revision).toBe(1);
+
+    await page.reload();
+    await page.getByRole("button", { name: "Session 与导师" }).click();
+    await page.getByRole("button", { name: /函数抽象/ }).click();
+    await expect(page.getByLabel("给当前导师留言")).toHaveValue(draftText);
+  } finally {
+    await api.delete(`/api/v1/projects/${project.id}`);
+    await api.dispose();
+  }
+});
+
+test("snapshot reading annotations feed an approved Proposal and delivery Task", async ({
+  page,
+}) => {
+  const api = await controlledApi();
+  const created = await api.post("/api/v1/projects", {
+    data: {
+      title: `快照与交付 ${Date.now()}`,
+      goal: "阅读项目代码并把发现转成可验收工作",
+    },
   });
   expect(created.ok()).toBeTruthy();
   const project = (await created.json()) as { id: string };
   const source = fileURLToPath(
     new URL("./fixtures/reading-project/", import.meta.url),
   );
+
   try {
-    await page.addInitScript(
-      (id) => localStorage.setItem("learning-os-project", id),
-      project.id,
+    const imported = await api.post(
+      `/api/v1/projects/${project.id}/materials/import`,
+      { data: { path: source } },
     );
-    await page.goto("/");
+    expect(imported.ok()).toBeTruthy();
+    const material = (await imported.json()) as { id: string };
+
+    await openApp(page, project.id);
     await page.getByRole("button", { name: "项目阅读", exact: true }).click();
-    await page.getByLabel("本地项目目录").fill(source);
-    await page.getByRole("button", { name: "导入目录", exact: true }).click();
-    await expect(
-      page.getByText("tools.py", { exact: true }).first(),
-    ).toBeVisible();
+    await page.getByRole("button", { name: "tools.py", exact: true }).click();
     await page
       .getByRole("button", { name: "选择第 4 行", exact: true })
       .click();
-    await page
-      .getByLabel("标注内容")
-      .fill("输入字符串后，先按空白分词，再统计数量。");
-    await page.getByRole("button", { name: "保存标注", exact: true }).click();
+    await page.getByLabel("标注内容").fill("这段逻辑需要覆盖连续空白输入。");
+    await page.getByRole("button", { name: "保存 L4–L4 标注" }).click();
     await expect(
-      page.getByText("输入字符串后，先按空白分词，再统计数量。", {
-        exact: true,
-      }),
+      page.getByText("这段逻辑需要覆盖连续空白输入。"),
     ).toBeVisible();
-    await expect(
-      page.getByRole("button", { name: "tools.py:L4–L4", exact: true }),
-    ).toBeVisible();
-    await expect(
-      page.getByRole("button", { name: "从当前文件生成练习", exact: true }),
-    ).toBeVisible();
+
     await page.getByRole("button", { name: "Work", exact: true }).click();
-    await page.getByRole("button", { name: "方案", exact: true }).click();
     await page
-      .getByRole("button", { name: "新建方案", exact: true })
-      .first()
+      .getByRole("navigation", { name: "项目 Space", exact: true })
+      .getByRole("button", { name: "工作 Work" })
+      .click();
+    await page
+      .getByRole("button", { name: "Proposal 与 Task", exact: true })
       .click();
     await page.getByLabel("方案标题").fill("验证分词边界");
-    await page.getByLabel("方案目标").fill("检查空字符串和连续空白的行为");
-    await page
-      .getByLabel("方法", { exact: true })
-      .fill("增加针对空字符串与多空格输入的测试");
-    await page
-      .getByLabel("验收标准", { exact: true })
-      .fill("空字符串返回0，两个单词返回2");
-    const materials = (await (
-      await request.get(`/api/v1/projects/${project.id}/overview`)
-    ).json()) as { materials: { id: string }[] };
-    await page
-      .getByLabel("关联材料", { exact: true })
-      .selectOption(materials.materials[0].id);
-    await page
-      .getByRole("button", { name: "保存方案草稿", exact: true })
-      .click();
-    await page
-      .getByRole("button", { name: "确认方案并创建任务", exact: true })
-      .click();
-    await page.getByRole("button", { name: "任务与运行", exact: true }).click();
+    await page.getByLabel("目标").fill("检查空字符串和连续空白的行为");
+    await page.getByLabel("验收标准").fill("空字符串返回 0，两个单词返回 2");
+    await page.getByLabel("关联阅读材料").selectOption(material.id);
+    await page.getByRole("button", { name: "保存 Proposal 草稿" }).click();
+    await expect(page.getByText("验证分词边界", { exact: true })).toBeVisible();
+    const taskResponsePromise = page.waitForResponse(
+      (response) =>
+        /\/api\/v1\/proposals\/[^/]+\/decision$/.test(response.url()) &&
+        response.request().method() === "POST",
+    );
+    await page.getByRole("button", { name: "确认并创建 Task" }).click();
+    const taskResponse = await taskResponsePromise;
+    expect(taskResponse.status()).toBe(200);
+    expect((await taskResponse.json()).tasks).toHaveLength(1);
     await expect(
       page.getByRole("heading", { name: "验证分词边界", exact: true }),
     ).toBeVisible();
-    await expect(page.getByLabel("验证分词边界的执行权限")).toHaveValue("0");
+
     const overview = (await (
-      await request.get(`/api/v1/projects/${project.id}/overview`)
+      await api.get(`/api/v1/projects/${project.id}/overview`)
     ).json()) as {
       project: { stage: string };
-      tasks: { acceptance_criteria: string }[];
+      tasks: { acceptance_criteria: string; space_id: string }[];
+      spaces: { id: string; capabilities: string[] }[];
     };
+    const workSpace = overview.spaces.find((space) =>
+      space.capabilities.includes("work"),
+    );
     expect(overview.project.stage).toBe("learning");
     expect(overview.tasks).toHaveLength(1);
+    expect(overview.tasks[0].space_id).toBe(workSpace?.id);
     expect(overview.tasks[0].acceptance_criteria).toBe(
-      "空字符串返回0，两个单词返回2",
+      "空字符串返回 0，两个单词返回 2",
     );
   } finally {
-    await request.delete(`/api/v1/projects/${project.id}`);
+    await api.delete(`/api/v1/projects/${project.id}`);
+    await api.dispose();
   }
 });
 
-test("manual Python practice hides solutions and respects actual sandbox readiness", async ({
+test("settings keep the provider key masked and show configurable budgets", async ({
   page,
-  request,
 }) => {
-  const created = await request.post("/api/v1/projects", {
-    data: {
-      title: `Python 浏览器验证 ${Date.now()}`,
-      goal: "通过真实测试记录检验一个函数",
-    },
-  });
-  const project = (await created.json()) as { id: string };
-  let runId = "";
-  try {
-    await page.addInitScript(
-      (id) => localStorage.setItem("learning-os-project", id),
-      project.id,
-    );
-    await page.goto("/");
-    await page
-      .getByRole("button", { name: "Python 练习", exact: true })
-      .click();
-    await page
-      .getByRole("button", { name: "编辑起步练习", exact: true })
-      .first()
-      .click();
-    await page.getByRole("button", { name: "保存练习", exact: true }).click();
-    await expect(page.getByLabel("Python 代码")).toBeVisible();
-    await expect(
-      page.getByText("已揭示的参考答案", { exact: true }),
-    ).toHaveCount(0);
-    await page
-      .getByRole("button", { name: "查看参考答案", exact: true })
-      .click();
-    await page
-      .getByRole("button", { name: "确认揭示答案", exact: true })
-      .click();
-    await expect(
-      page.getByText("已揭示的参考答案", { exact: true }),
-    ).toBeVisible();
-    await page
-      .getByLabel("Python 代码")
-      .fill("def add(a, b):\n    return a + b\n");
-    const runtime = (await (
-      await request.get("/api/v1/runtime/status")
-    ).json()) as { execution_enabled: boolean; sandbox_ready: boolean };
-    let submitted: unknown;
-    if (runtime.execution_enabled && runtime.sandbox_ready) {
-      const responsePromise = page.waitForResponse(
-        (response) =>
-          response.url().includes("/attempts") &&
-          response.request().method() === "POST",
-      );
-      await page.getByRole("button", { name: "运行测试", exact: true }).click();
-      const response = await responsePromise;
-      expect(response.ok()).toBeTruthy();
-      submitted = await response.json();
-    } else {
-      await expect(
-        page.getByRole("button", { name: "运行测试", exact: true }),
-      ).toBeDisabled();
-      const overview = (await (
-        await request.get(`/api/v1/projects/${project.id}/overview`)
-      ).json()) as { exercises: { id: string }[] };
-      const response = await request.post(
-        `/api/v1/exercises/${overview.exercises[0].id}/attempts`,
-        { data: { code: "def add(a, b):\n    return a + b\n" } },
-      );
-      expect(response.ok()).toBeTruthy();
-      submitted = await response.json();
-    }
-    const attempt = submitted as {
-      run: { id: string };
-      attempt: { id: string; code: string };
-    };
-    runId = attempt.run.id;
-    if (!runtime.execution_enabled) {
-      await expect
-        .poll(
-          async () =>
-            (
-              (await (await request.get(`/api/v1/runs/${runId}`)).json()) as {
-                status: string;
-              }
-            ).status,
-        )
-        .toBe("failed");
-      await page.getByRole("button", { name: "刷新", exact: true }).click();
-      await page
-        .getByRole("button", { name: "运行详情", exact: true })
-        .first()
-        .click();
-    }
-    await expect(page.getByRole("dialog", { name: "运行详情" })).toBeVisible();
-    await expect(
-      page.getByRole("heading", { name: "Python 测试", exact: true }),
-    ).toBeVisible();
-    const run = (await (await request.get(`/api/v1/runs/${runId}`)).json()) as {
-      kind: string;
-      input_data: { attempt_id: string };
-    };
-    expect(run.kind).toBe("exercise");
-    expect(run.input_data.attempt_id).toBe(attempt.attempt.id);
-    expect(attempt.attempt.code).toContain("return a + b");
-    if (!runtime.execution_enabled)
-      await expect(
-        page.getByRole("dialog", { name: "运行详情" }).getByRole("alert"),
-      ).toBeVisible();
-    await page
-      .getByRole("button", { name: "关闭运行详情", exact: true })
-      .click();
-  } finally {
-    if (runId) await request.post(`/api/v1/runs/${runId}/cancel`);
-    await request.delete(`/api/v1/projects/${project.id}`);
-  }
-});
-
-test("desktop and mobile workspaces remain readable without browser errors", async ({
-  page,
-  request,
-}) => {
-  const created = await request.post("/api/v1/projects", {
-    data: {
-      title: "浏览器验证项目 · Python 项目阅读",
-      goal: "理解已有代码，积累具体问题，并逐步形成可以验收的改进方案。",
-    },
-  });
-  const project = (await created.json()) as { id: string };
-  const errors: string[] = [];
-  page.on("pageerror", (error) => errors.push(error.message));
-  page.on("console", (message) => {
-    if (message.type() === "error") errors.push(message.text());
-  });
-  try {
-    await page.addInitScript(
-      (id) => localStorage.setItem("learning-os-project", id),
-      project.id,
-    );
-    await page.setViewportSize({ width: 1440, height: 1000 });
-    await page.goto("/");
-    await expect(
-      page.getByRole("heading", { name: "让理解逐步发生" }),
-    ).toBeVisible();
-    await expect(
-      page.getByText("建立第一条路线", { exact: true }),
-    ).toBeVisible();
-    await page.screenshot({
-      path: "artifacts/desktop-workspace.png",
-      fullPage: true,
-    });
-    await page.setViewportSize({ width: 390, height: 844 });
-    await expect(page.locator(".sidebar")).toHaveCSS("visibility", "hidden");
-    await expect(
-      page.getByRole("heading", { name: "让理解逐步发生" }),
-    ).toBeVisible();
-    expect(
-      await page.evaluate(
-        () => document.documentElement.scrollWidth <= window.innerWidth,
-      ),
-    ).toBeTruthy();
-    await page.screenshot({
-      path: "artifacts/mobile-workspace.png",
-      fullPage: true,
-    });
-    await page.getByRole("button", { name: "切换导航菜单" }).click();
-    await page.getByRole("button", { name: "Work", exact: true }).click();
-    await expect(
-      page.getByRole("heading", { name: "从方案到成果" }),
-    ).toBeVisible();
-    expect(
-      await page.evaluate(
-        () => document.documentElement.scrollWidth <= window.innerWidth,
-      ),
-    ).toBeTruthy();
-    expect(errors).toEqual([]);
-  } finally {
-    await request.delete(`/api/v1/projects/${project.id}`);
-  }
+  await openApp(page);
+  await page.getByRole("button", { name: "设置与用量" }).click();
+  await expect(page.getByLabel("DeepSeek API Key")).toHaveAttribute(
+    "type",
+    "password",
+  );
+  await expect(page.getByLabel("每日 Token 上限")).toBeVisible();
+  await expect(page.getByLabel("价格生效日期")).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "本机执行环境" }),
+  ).toBeVisible();
 });

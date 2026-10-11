@@ -1,9 +1,10 @@
 import asyncio
+import json
 from pathlib import Path
 
 import httpx
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from src.database import Database
 from src.models import Budget, ExecutionRun, Project, ProviderConfig, UsageRecord
@@ -13,8 +14,11 @@ from src.models import Budget, ExecutionRun, Project, ProviderConfig, UsageRecor
 async def gateway_db(tmp_path):
     db = Database(f"sqlite+aiosqlite:///{(tmp_path / 'gateway.db').as_posix()}")
     await db.create_tables()
+    from src.identity.service import ensure_identity
+
     async with db.session() as session:
-        project = Project(title="Budget test")
+        _user, workspace = await ensure_identity(session)
+        project = Project(workspace_id=workspace.id, title="Budget test")
         session.add(project)
         await session.flush()
         run = ExecutionRun(project_id=project.id, kind="chat", status="running")
@@ -158,6 +162,282 @@ def test_budget_day_rolls_at_shanghai_midnight():
 
     assert budget_day(datetime(2026, 10, 8, 15, 59, tzinfo=timezone.utc)) == "2026-10-08"
     assert budget_day(datetime(2026, 10, 8, 16, 0, tzinfo=timezone.utc)) == "2026-10-09"
+
+
+# Every case variant urllib/httpx would consider when it scans the environment.
+PROXY_VARIABLES = (
+    "HTTP_PROXY",
+    "http_proxy",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+    "NO_PROXY",
+    "no_proxy",
+)
+ALL_CASE_VARIABLES = tuple(
+    name for base in PROXY_VARIABLES for name in {base, base.lower(), base.upper()}
+)
+
+
+def clear_proxy_environment(monkeypatch):
+    for name in ALL_CASE_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+
+
+def hostile_proxy_environment(monkeypatch):
+    """Reproduce this host's proxy environment: a junk *_PROXY variable plus an
+    IPv6 entry in NO_PROXY that httpx 0.28 turns into the invalid mount
+    ``all://*[::1]`` (InvalidURL: Invalid port: ':1]')."""
+    clear_proxy_environment(monkeypatch)
+    monkeypatch.setenv("NODE_USE_ENV_PROXY", "1")
+    monkeypatch.setenv("NO_PROXY", "[::1],localhost,127.0.0.1")
+    monkeypatch.setenv("no_proxy", "[::1],localhost,127.0.0.1")
+
+
+def test_gateway_client_ignores_hostile_proxy_environment(monkeypatch):
+    """The client the gateway builds must be constructible and request-capable
+    even when unrelated *_PROXY variables and bracketed IPv6 NO_PROXY entries
+    are present. httpx would otherwise fail before any request is sent."""
+    import httpx as httpx_module
+
+    from src.model_gateway.service import gateway_client
+
+    hostile_proxy_environment(monkeypatch)
+    assert "node_use_env" in httpx_module._utils.getproxies()
+    assert "all://*[::1]" in {
+        str(pattern) for pattern, _ in httpx_module._utils.get_environment_proxies().items()
+    }
+    # The pre-fix construction shape raises here, before any HTTP request.
+    with pytest.raises(httpx_module.InvalidURL):
+        httpx_module.AsyncClient(timeout=httpx_module.Timeout(180, connect=15))
+
+    reached = []
+
+    def handler(request):
+        reached.append(str(request.url))
+        return httpx_module.Response(200, json={"id": "env-proof"})
+
+    kwargs = gateway_client(httpx_module.MockTransport(handler))
+    assert kwargs["trust_env"] is False
+    assert kwargs["transport"] is not None
+
+    async def use():
+        async with httpx_module.AsyncClient(**kwargs) as client:
+            return await client.post("https://api.deepseek.example/responses", json={})
+
+    response = asyncio.run(use())
+    assert response.status_code == 200
+    assert reached == ["https://api.deepseek.example/responses"]
+
+
+def test_gateway_client_keeps_legitimate_standard_proxies(monkeypatch):
+    """Real proxy support survives: only the standard variables are read, and
+    each entry becomes a valid mount key that httpx accepts."""
+    import httpx as httpx_module
+
+    from src.model_gateway.service import gateway_client
+
+    clear_proxy_environment(monkeypatch)
+    assert gateway_client()["mounts"] == {}
+
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.internal:8080")
+    monkeypatch.setenv("NO_PROXY", "[::1],.internal,localhost")
+    kwargs = gateway_client()
+    mounts = kwargs["mounts"]
+    assert mounts["https://"] is not None
+    assert mounts["all://[::1]"] is None
+    assert mounts["all://*.internal"] is None
+    assert mounts["all://localhost"] is None
+    # httpx builds its mount table from these keys without raising.
+    asyncio.run(_construct(httpx_module, kwargs))
+
+    # ALL_PROXY alone is honoured too, exactly as before the change.
+    monkeypatch.delenv("HTTPS_PROXY")
+    monkeypatch.delenv("NO_PROXY")
+    monkeypatch.setenv("ALL_PROXY", "http://proxy.internal:8080")
+    assert set(gateway_client()["mounts"]) == {"https://", "http://", "all://"}
+
+
+@pytest.mark.parametrize(
+    "junk",
+    [
+        "NODE_USE_ENV_PROXY",
+        "TRAVIS_APT_PROXY",
+        "DEPLOY_PROXY",
+        "SOME_TOOL_PROXY",
+    ],
+)
+def test_unrelated_proxy_shaped_variables_are_ignored(monkeypatch, junk):
+    """A *_PROXY-shaped variable that is not a standard proxy must never be
+    turned into a transport, whatever it is named."""
+    from src.model_gateway.service import gateway_client
+
+    clear_proxy_environment(monkeypatch)
+    monkeypatch.setenv(junk, "1")
+    assert gateway_client()["mounts"] == {}
+
+
+async def _construct(httpx_module, kwargs):
+    async with httpx_module.AsyncClient(**kwargs) as client:
+        return len(client._mounts)
+
+
+async def test_model_run_survives_hostile_proxy_environment(gateway_db, monkeypatch):
+    """The reported end-to-end failure: a real model run must reach the provider
+    through the injected transport and settle normally while the host exports
+    NODE_USE_ENV_PROXY=1 and a bracketed NO_PROXY entry."""
+    from src.model_gateway.service import Gateway
+
+    db, run = gateway_db
+    hostile_proxy_environment(monkeypatch)
+    calls = []
+
+    def response(request):
+        calls.append(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={
+                "id": "resp-env",
+                "output": [{"type": "message", "content": [{"type": "output_text", "text": "reached"}]}],
+                "usage": {"input_tokens": 7, "output_tokens": 3},
+            },
+        )
+
+    gateway = Gateway(db, api_key="example", transport=httpx.MockTransport(response))
+    result = await gateway.respond(run.id, "chat", {"input": "hi"}, request_id="env-proof")
+    assert result["id"] == "resp-env"
+    assert calls and calls[0]["input"]
+    async with db.session() as session:
+        record = await session.scalar(select(UsageRecord))
+        budget = await session.scalar(select(Budget))
+        assert record.status == "settled"
+        assert record.response_payload["id"] == "resp-env"
+        assert budget.used_tokens == 10
+        assert budget.reserved_tokens == 0
+
+
+async def test_pre_request_url_failure_releases_reservation(gateway_db):
+    """A provably pre-request transport-construction failure must not consume
+    the day's budget forever: the provider was never contacted."""
+    from src.model_gateway.service import Gateway
+
+    db, run = gateway_db
+
+    def unreachable(request):
+        raise httpx.InvalidURL("Invalid port: ':1]'")
+
+    gateway = Gateway(db, api_key="example", transport=httpx.MockTransport(unreachable))
+    with pytest.raises(Exception, match="never contacted"):
+        await gateway.respond(run.id, "chat", {"input": "hi"}, request_id="pre-request")
+    async with db.session() as session:
+        record = await session.scalar(select(UsageRecord))
+        budget = await session.scalar(select(Budget))
+        assert record.status == "released"
+        assert record.input_tokens == 0 and record.output_tokens == 0
+        assert record.cost is None
+        assert budget.reserved_tokens == 0
+        assert budget.used_tokens == 0
+        assert record.response_payload["error"]["type"] == "InvalidURL"
+
+
+async def test_stream_pre_request_failure_releases_reservation(gateway_db):
+    """The streaming path releases the same provably pre-request failure."""
+    from src.model_gateway.service import Gateway
+
+    db, run = gateway_db
+
+    def unreachable(request):
+        raise httpx.UnsupportedProtocol("Request URL is missing an 'http://' or 'https://' protocol.")
+
+    gateway = Gateway(db, api_key="example", transport=httpx.MockTransport(unreachable))
+    with pytest.raises(Exception, match="never contacted"):
+        async for _chunk in gateway.stream(run.id, "chat", {"input": "hi"}, request_id="stream-pre"):
+            pass
+    async with db.session() as session:
+        record = await session.scalar(select(UsageRecord))
+        budget = await session.scalar(select(Budget))
+        assert record.status == "released"
+        assert budget.reserved_tokens == 0
+        assert budget.used_tokens == 0
+        assert record.response_payload["error"]["type"] == "UnsupportedProtocol"
+
+
+async def test_ambiguous_failure_still_retains_reservation(gateway_db):
+    """The deliberate conservative rule is unchanged: an ambiguous outcome keeps
+    its reservation because the provider may have been contacted."""
+    from src.model_gateway.service import Gateway
+
+    db, run = gateway_db
+
+    def ambiguous(request):
+        raise httpx.ConnectTimeout("timed out after contacting the provider")
+
+    gateway = Gateway(db, api_key="example", transport=httpx.MockTransport(ambiguous))
+    with pytest.raises(Exception, match="unknown usage remains reserved"):
+        await gateway.respond(run.id, "chat", {"input": "hi"}, request_id="ambiguous")
+    async with db.session() as session:
+        record = await session.scalar(select(UsageRecord))
+        budget = await session.scalar(select(Budget))
+        assert record.status == "unknown_usage"
+        assert budget.reserved_tokens == record.reserved_tokens > 0
+        assert budget.used_tokens == 0
+
+
+async def test_provider_error_status_still_retains_reservation(gateway_db):
+    """A provider 4xx/5xx may have consumed tokens: retain, never release."""
+    from src.model_gateway.service import Gateway
+
+    db, run = gateway_db
+    gateway = Gateway(
+        db, api_key="example", transport=httpx.MockTransport(lambda request: httpx.Response(503))
+    )
+    with pytest.raises(Exception, match="HTTP 503"):
+        await gateway.respond(run.id, "chat", {"input": "hi"}, request_id="provider-503")
+    async with db.session() as session:
+        record = await session.scalar(select(UsageRecord))
+        budget = await session.scalar(select(Budget))
+        assert record.status == "unknown_usage"
+        assert budget.reserved_tokens == record.reserved_tokens > 0
+        assert budget.used_tokens == 0
+
+
+async def test_usage_totals_do_not_count_released_reservations(gateway_db):
+    """The billing view must not show a released reservation as still reserved."""
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+
+    from src.dependencies import get_session
+    from src.model_gateway.router import router as gateway_router
+    from src.model_gateway.service import Gateway
+
+    db, run = gateway_db
+
+    def unreachable(request):
+        raise httpx.InvalidURL("Invalid port: ':1]'")
+
+    gateway = Gateway(db, api_key="example", transport=httpx.MockTransport(unreachable))
+    with pytest.raises(Exception, match="never contacted"):
+        await gateway.respond(run.id, "chat", {"input": "hi"}, request_id="usage-released")
+
+    app = FastAPI()
+    app.state.db = db
+
+    async def isolated_session():
+        async with db.session() as session:
+            yield session
+
+    app.dependency_overrides[get_session] = isolated_session
+    app.include_router(gateway_router, prefix="/api/v1")
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test/api/v1") as client:
+        usage = (await client.get("/usage")).json()
+    async with db.session() as session:
+        assert await session.scalar(select(func.count()).select_from(UsageRecord)) == 1
+    assert usage["totals"]["reserved_tokens"] == 0
+    assert usage["totals"]["input_tokens"] == 0
+    assert usage["totals"]["output_tokens"] == 0
+    assert usage["budget"]["reserved_tokens"] == 0
+    assert usage["records"][0]["status"] == "released"
 
 
 async def test_native_sse_preserves_tool_events_and_settles_terminal_usage(gateway_db):

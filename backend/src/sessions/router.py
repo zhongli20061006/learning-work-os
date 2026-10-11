@@ -1,0 +1,242 @@
+
+from fastapi import APIRouter
+from pydantic import Field
+from sqlalchemy import func, select
+
+from src.agents.context import freeze_context, validate_evidence_refs
+from src.agents.registry import resolve_agent
+from src.content_sharing import require_owned_space, retain_content
+from src.dependencies import SessionDep
+from src.errors import AppError
+from src.models import (
+    Assessment,
+    ContextSnapshot,
+    ExecutionRun,
+    Message,
+    Session,
+    SessionAssociation,
+    SessionDraft,
+    SessionEvidence,
+    Space,
+)
+from src.projects.service import InputModel, Title, lock_project, require_entity
+from src.runtime.queue import create_run
+from src.serialization import serialize
+
+router = APIRouter(tags=["sessions"])
+
+
+class SessionCreate(InputModel):
+    title: Title = "新的会话"
+    focus: dict | None = None
+
+
+class SessionPatch(InputModel):
+    title: Title | None = None
+    status: str | None = None
+    focus: dict | None = None
+    summary: str | None = Field(default=None, max_length=20_000)
+    expected_revision: int = Field(ge=1)
+
+
+class MessageCreate(InputModel):
+    content: str = Field(min_length=1, max_length=100_000)
+    request_id: str = Field(min_length=1, max_length=100)
+    expected_session_revision: int = Field(ge=1)
+
+
+class DraftPut(InputModel):
+    content: str = Field(max_length=100_000)
+    expected_revision: int = Field(ge=0)
+
+
+class EvidencePatch(InputModel):
+    assessment_ids: list[str] = Field(default_factory=list, max_length=50)
+    expected_revision: int = Field(ge=1)
+
+
+class ResumeInput(InputModel):
+    expected_revision: int = Field(ge=1)
+
+
+async def _pack_message(session, message: Message):
+    result = serialize(message)
+    snapshot = await session.get(ContextSnapshot, message.context_snapshot_id)
+    result["context_snapshot"] = serialize(snapshot) if snapshot else None
+    return result
+
+
+@router.post("/spaces/{space_id}/sessions", status_code=201)
+async def create_session(space_id: str, payload: SessionCreate, session: SessionDep):
+    space = await require_owned_space(session, space_id, active=True)
+    item = Session(project_id=space.project_id, space_id=space_id, title=payload.title,
+                   status="active", revision=1,
+                   current_focus={"kind": "space", "space_id": space_id})
+    session.add(item)
+    await session.flush()
+    session.add(SessionAssociation(session_id=item.id, space_id=space.id))
+    if payload.focus:
+        snapshot = await freeze_context(session, space.project_id, space_id, item.id, payload.focus)
+        item.current_focus = snapshot.focus
+    await retain_content(session, "session", item)
+    await session.commit()
+    return {"session": serialize(item), "focus": item.current_focus, "drafts": [], "runs": [], "evidence": []}
+
+
+@router.get("/spaces/{space_id}/sessions")
+async def list_sessions(space_id: str, session: SessionDep):
+    await require_owned_space(session, space_id)
+    items = await session.scalars(select(Session).where(Session.space_id == space_id).order_by(Session.updated_at.desc()))
+    return [serialize(item) for item in items]
+
+
+@router.get("/sessions/{session_id}")
+async def get_session(session_id: str, session: SessionDep):
+    item = await require_entity(session, Session, session_id)
+    await require_owned_space(session, item.space_id)
+    drafts = await session.scalars(select(SessionDraft).where(SessionDraft.session_id == item.id))
+    runs = await session.scalars(select(ExecutionRun).where(ExecutionRun.session_id == item.id).order_by(ExecutionRun.created_at.desc()).limit(20))
+    evidence_ids = await session.scalars(select(SessionEvidence.assessment_id).where(SessionEvidence.session_id == item.id))
+    evidence = [await session.get(Assessment, aid) for aid in evidence_ids]
+    return {"session": serialize(item), "focus": item.current_focus,
+            "drafts": [serialize(x) for x in drafts], "runs": [serialize(x) for x in runs],
+            "evidence": [serialize(x) for x in evidence if x]}
+
+
+@router.post("/sessions/{session_id}/resume")
+async def resume_session(session_id: str, payload: ResumeInput, session: SessionDep):
+    item = await require_entity(session, Session, session_id)
+    await require_owned_space(session, item.space_id, active=True)
+    if item.status == "completed":
+        raise AppError("SESSION_COMPLETED", "Completed sessions remain read-only.", 409)
+    if item.revision != payload.expected_revision:
+        raise AppError("VERSION_CONFLICT", "Session changed in another view.", 409)
+    item.status = "active"
+    item.revision += 1
+    await session.commit()
+    return await get_session(session_id, session)
+
+
+@router.patch("/sessions/{session_id}")
+async def patch_session(session_id: str, payload: SessionPatch, session: SessionDep):
+    item = await require_entity(session, Session, session_id)
+    await require_owned_space(session, item.space_id, active=True)
+    if item.revision != payload.expected_revision:
+        raise AppError("VERSION_CONFLICT", "Session changed in another view.", 409)
+    if item.status == "completed":
+        raise AppError("SESSION_COMPLETED", "Completed sessions are read-only.", 409)
+    fields = payload.model_dump(exclude={"expected_revision"}, exclude_unset=True)
+    if fields.get("status") not in (None, "active", "paused", "completed"):
+        raise AppError("INPUT_INVALID", "Unsupported session status.", 422)
+    if "focus" in fields:
+        snapshot = await freeze_context(session, item.project_id, item.space_id, item.id, fields["focus"])
+        fields["focus"] = snapshot.focus
+    for key, value in fields.items():
+        if key == "focus":
+            item.current_focus = value
+        else:
+            setattr(item, key, value)
+    item.revision += 1
+    await session.commit()
+    return serialize(item)
+
+
+@router.get("/sessions/{session_id}/messages")
+async def list_messages(session_id: str, session: SessionDep):
+    item = await require_entity(session, Session, session_id)
+    await require_owned_space(session, item.space_id)
+    rows = await session.scalars(select(Message).where(Message.session_id == session_id).order_by(Message.seq))
+    return [await _pack_message(session, row) for row in rows]
+
+
+@router.post("/sessions/{session_id}/messages", status_code=201)
+async def send_message(session_id: str, payload: MessageCreate, session: SessionDep):
+    item = await require_entity(session, Session, session_id)
+    await require_owned_space(session, item.space_id)
+    existing = await session.scalar(select(Message).where(Message.session_id == item.id, Message.request_id == payload.request_id))
+    if existing:
+        if existing.content != payload.content or existing.role != "user":
+            raise AppError("REQUEST_ID_CONFLICT", "This request id already belongs to different message content.", 409)
+        run = await session.scalar(select(ExecutionRun).where(ExecutionRun.id == existing.run_id)) if existing.run_id else None
+        return {"message": await _pack_message(session, existing), "run": serialize(run) if run else None}
+    if item.status != "active":
+        raise AppError("SESSION_NOT_ACTIVE", "Resume this Session before sending a message.", 409)
+    if item.revision != payload.expected_session_revision:
+        raise AppError("VERSION_CONFLICT", "Session focus changed; refresh it before sending.", 409)
+    await lock_project(session, item.project_id)
+    await session.refresh(item)
+    if item.revision != payload.expected_session_revision:
+        raise AppError("VERSION_CONFLICT", "Session focus changed; refresh it before sending.", 409)
+    existing = await session.scalar(select(Message).where(Message.session_id == item.id, Message.request_id == payload.request_id))
+    if existing:
+        if existing.content != payload.content or existing.role != "user":
+            raise AppError("REQUEST_ID_CONFLICT", "This request id already belongs to different message content.", 409)
+        run = await session.get(ExecutionRun, existing.run_id) if existing.run_id else None
+        return {"message": await _pack_message(session, existing), "run": serialize(run) if run else None}
+    snapshot = await freeze_context(session, item.project_id, item.space_id, item.id, item.current_focus)
+    role = "coder" if "work" in (await session.get(Space, item.space_id)).capabilities else "tutor"
+    agent = await resolve_agent(session, role)
+    seq = int(await session.scalar(select(func.coalesce(func.max(Message.seq), 0)).where(Message.session_id == item.id)) or 0) + 1
+    message = Message(session_id=item.id, seq=seq, context_snapshot_id=snapshot.id,
+                      request_id=payload.request_id, role="user", content=payload.content)
+    session.add(message)
+    await session.flush()
+    run = await create_run(session, item.project_id, "chat", {
+        "session_id": item.id, "message_id": message.id, "content": payload.content,
+    }, session_id=item.id, context_snapshot_id=snapshot.id, agent_definition_id=agent.id)
+    message.run_id = run.id
+    await session.commit()
+    return {"message": await _pack_message(session, message), "run": serialize(run)}
+
+
+@router.get("/sessions/{session_id}/drafts/{kind}/{target_id}")
+async def get_draft(session_id: str, kind: str, target_id: str, session: SessionDep):
+    theme = await require_entity(session, Session, session_id)
+    await require_owned_space(session, theme.space_id)
+    item = await session.scalar(select(SessionDraft).where(SessionDraft.session_id == session_id,
+                                                           SessionDraft.kind == kind, SessionDraft.target_id == target_id))
+    return serialize(item) if item else {"session_id": session_id, "kind": kind, "target_id": target_id, "content": "", "revision": 0}
+
+
+@router.put("/sessions/{session_id}/drafts/{kind}/{target_id}")
+async def put_draft(session_id: str, kind: str, target_id: str, payload: DraftPut, session: SessionDep):
+    theme = await require_entity(session, Session, session_id)
+    await require_owned_space(session, theme.space_id)
+    if kind not in {"message_composer", "practice_code"}:
+        raise AppError("INPUT_INVALID", "Unsupported draft kind.", 422)
+    item = await session.scalar(select(SessionDraft).where(SessionDraft.session_id == session_id,
+                                                           SessionDraft.kind == kind, SessionDraft.target_id == target_id))
+    current_revision = item.revision if item else 0
+    if current_revision != payload.expected_revision:
+        raise AppError("DRAFT_CONFLICT", "Draft changed in another view; preserve local edits and compare.", 409)
+    if item:
+        item.content = payload.content
+        item.revision += 1
+    else:
+        item = SessionDraft(session_id=session_id, kind=kind, target_id=target_id,
+                            content=payload.content, revision=1)
+        session.add(item)
+    await session.commit()
+    return serialize(item)
+
+
+@router.patch("/sessions/{session_id}/evidence")
+async def replace_evidence(session_id: str, payload: EvidencePatch, session: SessionDep):
+    item = await require_entity(session, Session, session_id)
+    await require_owned_space(session, item.space_id)
+    if item.revision != payload.expected_revision:
+        raise AppError("VERSION_CONFLICT", "Session evidence changed in another view.", 409)
+    wanted = list(dict.fromkeys(payload.assessment_ids))
+    current = list(await session.scalars(select(SessionEvidence.assessment_id).where(SessionEvidence.session_id == item.id)))
+    if set(current) == set(wanted):
+        await session.commit()
+        return serialize(item)
+    refs = await validate_evidence_refs(session, item.project_id, wanted)
+    valid_ids = {ref["assessment_id"] for ref in refs}
+    if valid_ids != set(wanted):
+        raise AppError("CONTEXT_UNAVAILABLE", "Selected evidence is unavailable or not approved.", 409)
+    await session.execute(SessionEvidence.__table__.delete().where(SessionEvidence.session_id == item.id))
+    session.add_all([SessionEvidence(session_id=item.id, assessment_id=assessment_id) for assessment_id in wanted])
+    item.revision += 1
+    await session.commit()
+    return serialize(item)

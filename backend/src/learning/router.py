@@ -1,200 +1,709 @@
-from typing import Literal
+import re
+from datetime import datetime, timezone
 
-from fastapi import APIRouter
-from pydantic import Field, model_validator
-from sqlalchemy import func, select
+from fastapi import APIRouter, Response
+from pydantic import Field, field_validator, model_validator
+from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
 
+from src.agents.context import freeze_context
+from src.agents.registry import resolve_agent
+from src.content_sharing import require_owned_project, require_owned_space, retain_project_content
 from src.dependencies import SessionDep
 from src.errors import AppError
-from src.memory.router import Decision
-from src.models import Exercise, ExerciseAttempt, LearningState, Project, RoadmapVersion
+from src.identity.service import ensure_identity
+from src.models import (
+    Assessment,
+    GraphEdge,
+    GraphVersionNode,
+    LearningGraph,
+    LearningGraphAssociation,
+    LearningGraphVersion,
+    LearningNode,
+    LearningNodeRevision,
+    MasteryProposal,
+    MasteryState,
+    PracticeAttempt,
+    Project,
+    Session,
+    Space,
+    utcnow,
+)
 from src.projects.service import InputModel, Text, Title, lock_project, require_entity
+from src.runtime.queue import create_run
 from src.serialization import serialize
 
 router = APIRouter(tags=["learning"])
+LEVELS = {"unknown", "learning", "understood", "applied", "mastered"}
+GENERAL_SCOPE = "general"
+SCOPE_PATTERN = re.compile(r"^project:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
 
-class RoadmapNode(InputModel):
-    id: str = Field(min_length=1, max_length=200)
+def project_scope(project_id: str) -> str:
+    return f"project:{project_id}"
+
+
+def parse_mastery_scope(raw: str | None) -> str | None:
+    """Accept only the two known scope shapes; no client-invented dimension is allowed."""
+    if raw is None or raw == "":
+        return None
+    if raw == GENERAL_SCOPE:
+        return GENERAL_SCOPE
+    if not SCOPE_PATTERN.match(raw):
+        raise AppError("INPUT_INVALID", "Mastery scope must be 'general' or 'project:<project_id>'.", 422)
+    return raw
+
+
+async def resolve_mastery_scope(session, workspace, node: LearningNode, raw: str | None) -> str:
+    """Resolve the requested scope, defaulting to the node's own Project.
+
+    A Project scope is only usable by the Project that owns the node, so scope can
+    never become a way to read or write another Project's state. Every Space of one
+    Project resolves to the same key.
+    """
+    requested = parse_mastery_scope(raw)
+    if requested is None:
+        return project_scope(node.project_id)
+    if requested == GENERAL_SCOPE:
+        return requested
+    project_id = requested[len("project:"):]
+    if project_id == node.project_id:
+        return requested
+    owner = await session.scalar(select(Project).where(
+        Project.id == project_id, Project.workspace_id == workspace.id,
+    ))
+    if owner is None:
+        raise AppError("NOT_FOUND", "Mastery scope Project was not found.", 404)
+    raise AppError("NOT_FOUND", "Mastery scope belongs to a different Project than this node.", 404)
+
+
+class LearningItemCreate(InputModel):
     title: Title
-    description: str = Field(default="", max_length=10_000)
+    goal: str = Field(default="", max_length=20_000)
 
 
-class RoadmapCreate(InputModel):
-    title: Title
-    nodes: list[RoadmapNode] = Field(min_length=1, max_length=200)
+class LearningItemPatch(InputModel):
+    title: Title | None = None
+    goal: str | None = Field(default=None, max_length=20_000)
+    expected_revision: int = Field(ge=1, strict=True)
+
+    @field_validator("title", "goal")
+    @classmethod
+    def reject_explicit_null(cls, value):
+        if value is None:
+            raise ValueError("Learning item title and goal cannot be null.")
+        return value
+
+
+class LearningAssociationCreate(InputModel):
+    project_id: str | None = Field(default=None, min_length=1, max_length=36)
+    space_id: str | None = Field(default=None, min_length=1, max_length=36)
 
     @model_validator(mode="after")
-    def unique_nodes(self):
-        if len({node.id for node in self.nodes}) != len(self.nodes):
-            raise ValueError("Roadmap node IDs must be unique")
+    def exactly_one_target(self):
+        if (self.project_id is None) == (self.space_id is None):
+            raise ValueError("Provide exactly one Project or Space association target.")
         return self
 
 
-class GoalInput(InputModel):
-    goal: Text
+async def _independent_item(session, item_id: str, workspace_id: str):
+    item = await session.scalar(select(LearningGraph).where(
+        LearningGraph.id == item_id, LearningGraph.workspace_id == workspace_id,
+        LearningGraph.space_id.is_(None),
+    ))
+    if item is None:
+        raise AppError("NOT_FOUND", "Learning item not found.", 404)
+    return item
 
 
-class LearningStateInput(InputModel):
-    node_id: str = Field(min_length=1, max_length=200)
-    status: Literal["not_started", "in_progress", "mastered", "needs_review", "completed"]
-    notes: str = Field(default="", max_length=100_000)
-
-
-class ExerciseCreate(InputModel):
-    title: Title
-    instructions: Text
-    starter_code: str = Field(default="", max_length=100_000)
-    solution: Text
-    test_code: Text
-    node_id: str | None = Field(default=None, min_length=1, max_length=200)
-
-
-class AttemptCreate(InputModel):
-    code: Text
-
-
-class HintInput(AttemptCreate):
-    level: int = Field(default=1, ge=1, le=3)
-
-
-async def require_node(session, project_id: str, node_id: str):
-    roadmaps = await session.scalars(
-        select(RoadmapVersion).where(
-            RoadmapVersion.project_id == project_id,
-            RoadmapVersion.status != "rejected",
-        )
-    )
-    if not any(any(node.get("id") == node_id for node in roadmap.nodes) for roadmap in roadmaps):
-        raise AppError("NODE_NOT_FOUND", "Learning node does not belong to this project's roadmaps", 404)
-
-
-@router.get("/projects/{project_id}/roadmaps", summary="List roadmap versions")
-async def list_roadmaps(project_id: str, session: SessionDep) -> list[dict]:
-    await require_entity(session, Project, project_id)
-    rows = await session.scalars(
-        select(RoadmapVersion).where(RoadmapVersion.project_id == project_id).order_by(RoadmapVersion.version)
-    )
-    return [serialize(item) for item in rows]
-
-
-@router.post("/projects/{project_id}/roadmaps", status_code=201, summary="Create a manual roadmap version")
-async def create_roadmap(project_id: str, payload: RoadmapCreate, session: SessionDep) -> dict:
-    await lock_project(session, project_id)
-    latest = await session.scalar(
-        select(func.max(RoadmapVersion.version)).where(RoadmapVersion.project_id == project_id)
-    )
-    roadmap = RoadmapVersion(
-        project_id=project_id,
-        title=payload.title,
-        nodes=[node.model_dump() for node in payload.nodes],
-        version=(latest or 0) + 1,
-        source="manual",
-    )
-    session.add(roadmap)
-    await session.commit()
-    return serialize(roadmap)
-
-
-@router.post("/projects/{project_id}/roadmaps/generate", status_code=201, summary="Queue roadmap generation")
-async def generate_roadmap(project_id: str, payload: GoalInput, session: SessionDep) -> dict:
-    from src.runtime.queue import create_run
-
-    await require_entity(session, Project, project_id)
-    run = await create_run(session, project_id, "roadmap", payload.model_dump())
-    await session.commit()
-    return serialize(run)
-
-
-@router.post("/roadmaps/{roadmap_id}/decision", summary="Confirm or reject a roadmap version")
-async def decide_roadmap(roadmap_id: str, payload: Decision, session: SessionDep) -> dict:
-    roadmap = await require_entity(session, RoadmapVersion, roadmap_id)
-    project = await lock_project(session, roadmap.project_id)
-    await session.refresh(roadmap)
-    desired = "confirmed" if payload.decision == "confirm" else "rejected"
-    if roadmap.status == "draft":
-        roadmap.status = desired
-        if desired == "confirmed":
-            project.active_roadmap_id = roadmap.id
-    elif roadmap.status != desired:
-        raise AppError("DECISION_CONFLICT", "This roadmap already has a different decision", 409)
-    await session.commit()
-    return serialize(roadmap)
-
-
-@router.post("/projects/{project_id}/learning-states", summary="Save progress on a roadmap node")
-async def save_learning_state(project_id: str, payload: LearningStateInput, session: SessionDep) -> dict:
-    await lock_project(session, project_id)
-    await require_node(session, project_id, payload.node_id)
-    state = await session.scalar(
-        select(LearningState).where(
-            LearningState.project_id == project_id,
-            LearningState.node_id == payload.node_id,
-        )
-    )
-    if state is None:
-        state = LearningState(project_id=project_id, **payload.model_dump())
-        session.add(state)
+async def _serialize_learning_association(session, association: LearningGraphAssociation):
+    result = serialize(association)
+    if association.project_id is not None:
+        project = await session.get(Project, association.project_id)
+        result.update(project_title=project.title if project else "", space_name=None)
     else:
-        state.status = payload.status
-        state.notes = payload.notes
+        space = await session.get(Space, association.space_id)
+        project = await session.get(Project, space.project_id) if space else None
+        result.update(
+            project_id=project.id if project else None,
+            project_title=project.title if project else "",
+            space_name=space.name if space else "",
+        )
+    return result
+
+
+@router.get("/learning-items")
+async def list_learning_items(session: SessionDep):
+    _user, workspace = await ensure_identity(session)
+    items = list(await session.scalars(select(LearningGraph).where(
+        LearningGraph.workspace_id == workspace.id, LearningGraph.space_id.is_(None),
+    ).order_by(LearningGraph.updated_at.desc(), LearningGraph.id)))
     await session.commit()
-    return serialize(state)
+    return [serialize(item) for item in items]
 
 
-@router.post("/projects/{project_id}/exercises", status_code=201, summary="Create a manual exercise")
-async def create_exercise(project_id: str, payload: ExerciseCreate, session: SessionDep) -> dict:
-    await require_entity(session, Project, project_id)
-    if payload.node_id:
-        await require_node(session, project_id, payload.node_id)
-    exercise = Exercise(project_id=project_id, **payload.model_dump())
-    session.add(exercise)
+@router.post("/learning-items", status_code=201)
+async def create_learning_item(payload: LearningItemCreate, session: SessionDep):
+    _user, workspace = await ensure_identity(session)
+    item = LearningGraph(workspace_id=workspace.id, space_id=None, title=payload.title,
+                         goal=payload.goal, revision=1, origin="learning", active_version_id=None)
+    session.add(item)
     await session.commit()
-    return serialize(exercise, exclude=("solution",))
+    return serialize(item)
 
 
-@router.get("/exercises/{exercise_id}/solution", summary="Reveal an exercise solution")
-async def reveal_solution(exercise_id: str, session: SessionDep) -> dict:
-    exercise = await require_entity(session, Exercise, exercise_id)
-    return {"solution": exercise.solution}
+@router.get("/learning-items/{item_id}")
+async def get_learning_item(item_id: str, session: SessionDep):
+    _user, workspace = await ensure_identity(session)
+    item = await _independent_item(session, item_id, workspace.id)
+    await session.commit()
+    return serialize(item)
 
 
-@router.get("/exercises/{exercise_id}/attempts", summary="List exercise attempts")
-async def list_attempts(exercise_id: str, session: SessionDep) -> list[dict]:
-    await require_entity(session, Exercise, exercise_id)
-    attempts = await session.scalars(
-        select(ExerciseAttempt)
-        .where(ExerciseAttempt.exercise_id == exercise_id)
-        .order_by(ExerciseAttempt.created_at)
+@router.patch("/learning-items/{item_id}")
+async def patch_learning_item(item_id: str, payload: LearningItemPatch, session: SessionDep):
+    _user, workspace = await ensure_identity(session)
+    fields = payload.model_dump(exclude_unset=True, exclude={"expected_revision"})
+    result = await session.execute(update(LearningGraph).where(
+        LearningGraph.id == item_id, LearningGraph.workspace_id == workspace.id,
+        LearningGraph.space_id.is_(None), LearningGraph.revision == payload.expected_revision,
+    ).values(**fields, revision=LearningGraph.revision + 1, updated_at=utcnow())
+        .execution_options(synchronize_session=False))
+    if result.rowcount != 1:
+        await _independent_item(session, item_id, workspace.id)
+        raise AppError("REVISION_CONFLICT", "Learning item was changed; reload before saving.", 409)
+    item = await _independent_item(session, item_id, workspace.id)
+    await session.commit()
+    return serialize(item)
+
+
+@router.get("/learning-items/{item_id}/associations")
+async def list_learning_associations(item_id: str, session: SessionDep):
+    _user, workspace = await ensure_identity(session)
+    item = await _independent_item(session, item_id, workspace.id)
+    associations = list(await session.scalars(
+        select(LearningGraphAssociation)
+        .where(LearningGraphAssociation.graph_id == item.id)
+        .order_by(LearningGraphAssociation.created_at, LearningGraphAssociation.id)
+    ))
+    result = [await _serialize_learning_association(session, association) for association in associations]
+    await session.commit()
+    return result
+
+
+@router.post("/learning-items/{item_id}/associations", status_code=201)
+async def create_learning_association(
+    item_id: str, payload: LearningAssociationCreate, session: SessionDep,
+):
+    _user, workspace = await ensure_identity(session)
+    item = await _independent_item(session, item_id, workspace.id)
+    project_id = payload.project_id
+    space_id = payload.space_id
+    if project_id is not None:
+        project = await require_entity(session, Project, project_id)
+        if project.workspace_id != workspace.id:
+            raise AppError("NOT_FOUND", "Project not found.", 404)
+    else:
+        space = await require_entity(session, Space, space_id)
+        project = await require_entity(session, Project, space.project_id)
+        if project.workspace_id != workspace.id:
+            raise AppError("NOT_FOUND", "Space not found.", 404)
+
+    association = LearningGraphAssociation(
+        graph_id=item.id, project_id=project_id, space_id=space_id,
     )
-    return [serialize(item) for item in attempts]
+    graph_id = item.id
+    session.add(association)
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        existing = await session.scalar(select(LearningGraphAssociation.id).where(
+            LearningGraphAssociation.graph_id == graph_id,
+            LearningGraphAssociation.project_id == project_id,
+            LearningGraphAssociation.space_id == space_id,
+        ))
+        if existing:
+            raise AppError(
+                "LEARNING_ASSOCIATION_EXISTS",
+                "This Learning item is already associated with that target.",
+                409,
+            ) from exc
+        if project_id is not None:
+            if await session.get(Project, project_id) is None:
+                raise AppError("NOT_FOUND", "Project not found.", 404) from exc
+        elif await session.get(Space, space_id) is None:
+            raise AppError("NOT_FOUND", "Space not found.", 404) from exc
+        raise AppError(
+            "LEARNING_ASSOCIATION_CONFLICT",
+            "The association target changed; reload and try again.",
+            409,
+        ) from exc
+    return await _serialize_learning_association(session, association)
 
 
-@router.post(
-    "/exercises/{exercise_id}/attempts", status_code=201, summary="Submit code for native verification"
-)
-async def create_attempt(exercise_id: str, payload: AttemptCreate, session: SessionDep) -> dict:
-    from src.runtime.queue import create_run
+@router.delete("/learning-items/{item_id}/associations/{association_id}", status_code=204)
+async def delete_learning_association(item_id: str, association_id: str, session: SessionDep):
+    _user, workspace = await ensure_identity(session)
+    item = await _independent_item(session, item_id, workspace.id)
+    association = await session.scalar(select(LearningGraphAssociation).where(
+        LearningGraphAssociation.id == association_id,
+        LearningGraphAssociation.graph_id == item.id,
+    ))
+    if association is None:
+        raise AppError("NOT_FOUND", "Learning association not found.", 404)
+    await session.delete(association)
+    await session.commit()
+    return Response(status_code=204)
 
-    exercise = await require_entity(session, Exercise, exercise_id)
-    attempt = ExerciseAttempt(exercise_id=exercise_id, code=payload.code)
-    session.add(attempt)
+
+class CandidateNode(InputModel):
+    client_key: str = Field(min_length=1, max_length=100)
+    node_id: str | None = Field(default=None, max_length=36)
+    title: str = Field(min_length=1, max_length=200)
+    objective: Text
+    knowledge_points: list[str] = Field(default_factory=list, max_length=100)
+
+
+class CandidateEdge(InputModel):
+    source_key: str = Field(min_length=1, max_length=100)
+    target_key: str = Field(min_length=1, max_length=100)
+    kind: str
+
+
+class GraphCandidate(InputModel):
+    base_version_id: str | None = None
+    nodes: list[CandidateNode] = Field(min_length=1, max_length=200)
+    edges: list[CandidateEdge] = Field(default_factory=list, max_length=500)
+
+
+class GraphDecision(InputModel):
+    decision: str
+    expected_active_version_id: str | None = None
+    goal: Text | None = None
+
+
+class GraphGenerate(InputModel):
+    goal: Text
+    base_version_id: str | None = None
+    session_id: str | None = None
+
+
+class SelfReport(InputModel):
+    node_revision_id: str
+    level: str
+    notes: str = Field(default="", max_length=20_000)
+    expected_revision: int = Field(ge=0)
+    scope: str | None = Field(default=None, max_length=64)
+
+
+class AssessmentRequest(InputModel):
+    node_revision_id: str
+    session_id: str
+    attempt_ids: list[str] = Field(default_factory=list, max_length=50)
+
+
+class AssessmentDecision(InputModel):
+    decision: str
+    expected_revision: int = Field(ge=1)
+
+
+class MasteryDecision(InputModel):
+    decision: str
+    expected_revision: int = Field(ge=0)
+    scope: str | None = Field(default=None, max_length=64)
+
+
+def _check_dag(keys: set[str], edges: list[CandidateEdge], kind: str):
+    selected = [edge for edge in edges if edge.kind == kind]
+    parent = {}
+    graph = {key: [] for key in keys}
+    for edge in selected:
+        if edge.source_key not in keys or edge.target_key not in keys or edge.source_key == edge.target_key:
+            raise AppError("GRAPH_INVALID", "Edges must reference distinct nodes in this candidate.", 422)
+        graph[edge.source_key].append(edge.target_key)
+        if kind == "contains":
+            if edge.target_key in parent and parent[edge.target_key] != edge.source_key:
+                raise AppError("GRAPH_INVALID", "A node can have only one contains parent.", 422)
+            parent[edge.target_key] = edge.source_key
+    active, done = set(), set()
+
+    def visit(key):
+        if key in active:
+            raise AppError("GRAPH_INVALID", f"{kind} edges must be acyclic.", 422)
+        if key in done:
+            return
+        active.add(key)
+        for target in graph[key]:
+            visit(target)
+        active.remove(key)
+        done.add(key)
+
+    for key in keys:
+        visit(key)
+
+
+async def _version_detail(session, version: LearningGraphVersion):
+    graph = await session.get(LearningGraph, version.graph_id)
+    space = await session.get(Space, graph.space_id) if graph else None
+    members = list(await session.scalars(select(GraphVersionNode).where(
+        GraphVersionNode.graph_version_id == version.id
+    ).order_by(GraphVersionNode.position)))
+    edges = list(await session.scalars(select(GraphEdge).where(GraphEdge.graph_version_id == version.id)))
+    _user, _workspace = await ensure_identity(session)
+    nodes = []
+    for member in members:
+        revision = await session.get(LearningNodeRevision, member.node_revision_id)
+        # The map view always shows the Project scope of the node's own Project.
+        node = await session.get(LearningNode, member.node_id)
+        project_id = node.project_id if node else (space.project_id if space else "")
+        mastery = await session.scalar(select(MasteryState).where(
+            MasteryState.user_id == _user.id, MasteryState.node_id == member.node_id,
+            MasteryState.project_id == project_id,
+            MasteryState.competency_version == revision.competency_version,
+            MasteryState.scope_key == project_scope(project_id),
+        ))
+        nodes.append({"client_key": member.node_id, "node_id": member.node_id,
+                      "node_revision_id": revision.id, "title": revision.title,
+                      "objective": revision.objective, "knowledge_points": revision.knowledge_points,
+                      "competency_version": revision.competency_version, "position": member.position,
+                      "mastery": {"level": mastery.level if mastery else "unknown",
+                                  "revision": mastery.revision if mastery else 0,
+                                  "scope": project_scope(project_id)}})
+    return {**serialize(version), "nodes": nodes,
+            "edges": [{"source_node_id": edge.source_node_id, "target_node_id": edge.target_node_id,
+                       "kind": edge.kind} for edge in edges]}
+
+
+async def _get_graph_for_space(session, space_id: str):
+    space = await require_owned_space(session, space_id)
+    if "learning" not in space.capabilities:
+        raise AppError("SPACE_CAPABILITY_DISABLED", "Learning is not enabled in this Space.", 409)
+    graph = await session.scalar(select(LearningGraph).where(LearningGraph.space_id == space_id))
+    if graph is None:
+        project = await require_entity(session, Project, space.project_id)
+        graph = LearningGraph(space_id=space_id, workspace_id=project.workspace_id,
+                              title=project.title, goal="", origin="unknown", active_version_id=None)
+        session.add(graph)
+        await session.flush()
+    return space, graph
+
+
+@router.get("/spaces/{space_id}/graph")
+async def get_graph(space_id: str, session: SessionDep):
+    _space, graph = await _get_graph_for_space(session, space_id)
+    versions = list(await session.scalars(select(LearningGraphVersion).where(
+        LearningGraphVersion.graph_id == graph.id
+    ).order_by(LearningGraphVersion.version.desc())))
+    active = await session.get(LearningGraphVersion, graph.active_version_id) if graph.active_version_id else None
+    return {"graph": serialize(graph),
+            "active_version": await _version_detail(session, active) if active else None,
+            "versions": [await _version_detail(session, version) for version in versions]}
+
+
+@router.get("/graphs/{graph_id}/versions")
+async def graph_versions(graph_id: str, session: SessionDep):
+    await require_entity(session, LearningGraph, graph_id)
+    versions = await session.scalars(select(LearningGraphVersion).where(
+        LearningGraphVersion.graph_id == graph_id
+    ).order_by(LearningGraphVersion.version.desc()))
+    return [await _version_detail(session, version) for version in versions]
+
+
+@router.post("/graphs/{graph_id}/versions", status_code=201)
+async def submit_graph_candidate(graph_id: str, payload: GraphCandidate, session: SessionDep):
+    # Public callers cannot select the trusted background-model branch.
+    return await create_graph_candidate(graph_id, payload, session, source="manual")
+
+
+async def create_graph_candidate(graph_id: str, payload: GraphCandidate, session: SessionDep, *, source: str = "manual"):
+    graph = await require_entity(session, LearningGraph, graph_id)
+    if source == "manual":
+        space = await require_owned_space(session, graph.space_id, active=True)
+    else:
+        # The existing background completion path keeps its original contract.
+        space = await require_entity(session, Space, graph.space_id)
+        await require_entity(session, Project, space.project_id)
+    keys = [node.client_key for node in payload.nodes]
+    if len(set(keys)) != len(keys) or any(edge.kind not in {"contains", "prerequisite"} for edge in payload.edges):
+        raise AppError("GRAPH_INVALID", "Candidate keys and edge types must be valid and unique.", 422)
+    if len({(edge.source_key, edge.target_key, edge.kind) for edge in payload.edges}) != len(payload.edges):
+        raise AppError("GRAPH_INVALID", "Duplicate edges are not allowed.", 422)
+    key_set = set(keys)
+    if any(edge.source_key not in key_set or edge.target_key not in key_set for edge in payload.edges):
+        raise AppError("GRAPH_INVALID", "Edges must reference nodes in the candidate.", 422)
+    for kind in ("contains", "prerequisite"):
+        _check_dag(key_set, payload.edges, kind)
+    if payload.base_version_id:
+        base = await session.get(LearningGraphVersion, payload.base_version_id)
+        if not base or base.graph_id != graph.id or base.status != "confirmed":
+            raise AppError("GRAPH_INVALID", "Base version must be confirmed in this Graph.", 422)
+    supplied_ids = [node.node_id for node in payload.nodes if node.node_id]
+    if len(supplied_ids) != len(set(supplied_ids)):
+        raise AppError("GRAPH_INVALID", "A stable node identity can appear only once.", 422)
     await session.flush()
-    run = await create_run(
-        session, exercise.project_id, "exercise", {"attempt_id": attempt.id, "exercise_id": exercise_id}
-    )
-    attempt.run_id = run.id
+    version_num = int(await session.scalar(select(func.coalesce(func.max(LearningGraphVersion.version), 0)).where(
+        LearningGraphVersion.graph_id == graph.id
+    )) or 0) + 1
+    version = LearningGraphVersion(graph_id=graph.id, version=version_num, status="draft",
+                                   source=source, base_version_id=payload.base_version_id)
+    session.add(version)
+    await session.flush()
+    mapped = {}
+    _user, _workspace = await ensure_identity(session)
+    for position, raw in enumerate(payload.nodes):
+        node = await session.get(LearningNode, raw.node_id) if raw.node_id else None
+        if raw.node_id and (node is None or node.graph_id != graph.id or node.project_id != space.project_id):
+            raise AppError("GRAPH_INVALID", "Node identity must belong to this Graph.", 422)
+        if node is None:
+            node = LearningNode(graph_id=graph.id, project_id=space.project_id)
+            session.add(node)
+            await session.flush()
+            competency_version, revision_num = 1, 1
+            revision = LearningNodeRevision(node_id=node.id, revision=revision_num,
+                competency_version=competency_version, title=raw.title, objective=raw.objective,
+                knowledge_points=raw.knowledge_points)
+            create_revision = True
+        else:
+            previous = await session.scalar(select(LearningNodeRevision).where(
+                LearningNodeRevision.node_id == node.id
+            ).order_by(LearningNodeRevision.revision.desc()))
+            revision_num = (previous.revision if previous else 0) + 1
+            changed_competency = bool(previous and (previous.objective != raw.objective or
+                                previous.knowledge_points != raw.knowledge_points))
+            competency_version = (previous.competency_version + 1 if changed_competency else
+                                 previous.competency_version if previous else 1)
+            if previous and (previous.title, previous.objective, previous.knowledge_points) == (
+                    raw.title, raw.objective, raw.knowledge_points):
+                revision = previous
+                create_revision = False
+            else:
+                revision = LearningNodeRevision(node_id=node.id, revision=revision_num,
+                    competency_version=competency_version, title=raw.title, objective=raw.objective,
+                    knowledge_points=raw.knowledge_points)
+                create_revision = True
+        if create_revision:
+            session.add(revision)
+            await session.flush()
+        mapped[raw.client_key] = node.id
+        session.add(GraphVersionNode(graph_version_id=version.id, node_id=node.id,
+                                     node_revision_id=revision.id, position=position))
+    # Edges have composite FKs to version members, so persist the members first.
+    await session.flush()
+    for edge in payload.edges:
+        session.add(GraphEdge(graph_version_id=version.id, source_node_id=mapped[edge.source_key],
+                              target_node_id=mapped[edge.target_key], kind=edge.kind))
+    if source == "manual":
+        await retain_project_content(session, "graph", graph.id, space.project_id)
     await session.commit()
-    return {"attempt": serialize(attempt), "run": serialize(run)}
+    return await _version_detail(session, version)
 
 
-@router.post("/exercises/{exercise_id}/hint", status_code=201, summary="Queue a progressive hint")
-async def hint(exercise_id: str, payload: HintInput, session: SessionDep) -> dict:
-    from src.runtime.queue import create_run
+@router.post("/graph-versions/{version_id}/decision")
+async def decide_graph(version_id: str, payload: GraphDecision, session: SessionDep):
+    version = await require_entity(session, LearningGraphVersion, version_id)
+    graph = await require_entity(session, LearningGraph, version.graph_id)
+    space = await require_owned_space(session, graph.space_id, active=True)
+    await lock_project(session, space.project_id)
+    await session.refresh(version)
+    await session.refresh(graph)
+    if payload.decision not in {"confirm", "reject"}:
+        raise AppError("INPUT_INVALID", "Decision must be confirm or reject.", 422)
+    if version.status == "confirmed" and graph.active_version_id == version.id and payload.decision == "confirm":
+        if payload.goal and payload.goal.strip() and graph.goal != payload.goal.strip():
+            graph.goal = payload.goal.strip()
+            await session.commit()
+        return await _version_detail(session, version)
+    if version.status == "rejected" and payload.decision == "reject":
+        return await _version_detail(session, version)
+    if version.status != "draft":
+        raise AppError("VERSION_CONFLICT", "This graph version already has a different decision.", 409)
+    if graph.active_version_id != payload.expected_active_version_id or version.base_version_id != graph.active_version_id:
+        raise AppError("VERSION_CONFLICT", "The active graph changed after this candidate was prepared.", 409)
+    if payload.decision == "confirm":
+        graph.active_version_id = version.id
+        if payload.goal and payload.goal.strip():
+            graph.goal = payload.goal.strip()
+        version.status = "confirmed"
+        await retain_project_content(session, "graph", graph.id, space.project_id)
+    else:
+        version.status = "rejected"
+    await session.commit()
+    return await _version_detail(session, version)
 
-    exercise = await require_entity(session, Exercise, exercise_id)
-    run = await create_run(
-        session, exercise.project_id, "hint", {"exercise_id": exercise_id, **payload.model_dump()}
-    )
+
+@router.post("/graphs/{graph_id}/generate", status_code=201)
+async def generate_graph(graph_id: str, payload: GraphGenerate, session: SessionDep):
+    graph = await require_entity(session, LearningGraph, graph_id)
+    space = await require_entity(session, Space, graph.space_id)
+    if payload.base_version_id != graph.active_version_id:
+        raise AppError("VERSION_CONFLICT", "Refresh the active graph before generating a candidate.", 409)
+    focus = None
+    if payload.session_id:
+        focus = {"kind": "space", "space_id": space.id}
+    snapshot = await freeze_context(session, space.project_id, space.id, payload.session_id, focus, source="graph_generation")
+    agent = await resolve_agent(session, "tutor")
+    run = await create_run(session, space.project_id, "graph_generate", {
+        "graph_id": graph.id, "goal": payload.goal, "base_version_id": payload.base_version_id,
+        "session_id": payload.session_id,
+    }, session_id=payload.session_id, context_snapshot_id=snapshot.id, agent_definition_id=agent.id)
     await session.commit()
     return serialize(run)
+
+
+@router.get("/nodes/{node_id}/mastery")
+async def get_mastery(node_id: str, node_revision_id: str, session: SessionDep, scope: str | None = None):
+    node = await require_entity(session, LearningNode, node_id)
+    revision = await session.get(LearningNodeRevision, node_revision_id)
+    if not revision or revision.node_id != node_id:
+        raise AppError("NOT_FOUND", "Node revision was not found.", 404)
+    user, workspace = await ensure_identity(session)
+    scope_key = await resolve_mastery_scope(session, workspace, node, scope)
+    state = await session.scalar(select(MasteryState).where(MasteryState.user_id == user.id,
+        MasteryState.project_id == node.project_id, MasteryState.node_id == node.id,
+        MasteryState.competency_version == revision.competency_version,
+        MasteryState.scope_key == scope_key))
+    assessments = await session.scalars(select(Assessment).where(
+        Assessment.project_id == node.project_id, Assessment.node_id == node.id,
+        Assessment.node_revision_id == revision.id).order_by(Assessment.created_at.desc()))
+    proposals = await session.scalars(select(MasteryProposal).where(
+        MasteryProposal.node_id == node.id, MasteryProposal.competency_version == revision.competency_version,
+        MasteryProposal.status == "pending"))
+    return {"state": {"level": state.level if state else "unknown", "revision": state.revision if state else 0,
+                       "competency_version": revision.competency_version},
+            "scope": scope_key,
+            "node_revision": {"id": revision.id, "title": revision.title, "objective": revision.objective,
+                              "knowledge_points": revision.knowledge_points,
+                              "competency_version": revision.competency_version},
+            "assessments": [serialize(x) for x in assessments], "proposals": [serialize(x) for x in proposals]}
+
+
+@router.patch("/nodes/{node_id}/mastery")
+async def report_mastery(node_id: str, payload: SelfReport, session: SessionDep):
+    node = await require_entity(session, LearningNode, node_id)
+    revision = await session.get(LearningNodeRevision, payload.node_revision_id)
+    if not revision or revision.node_id != node_id or payload.level not in LEVELS:
+        raise AppError("INPUT_INVALID", "Mastery level or node revision is invalid.", 422)
+    await lock_project(session, node.project_id)
+    user, workspace = await ensure_identity(session)
+    scope_key = await resolve_mastery_scope(session, workspace, node, payload.scope)
+    state = await session.scalar(select(MasteryState).where(MasteryState.user_id == user.id,
+        MasteryState.project_id == node.project_id, MasteryState.node_id == node.id,
+        MasteryState.competency_version == revision.competency_version,
+        MasteryState.scope_key == scope_key))
+    actual = state.revision if state else 0
+    if actual != payload.expected_revision:
+        raise AppError("MASTERY_CONFLICT", "Mastery changed in another view.", 409)
+    assessment = Assessment(project_id=node.project_id, node_id=node.id, node_revision_id=revision.id,
+        session_id=None, attempt_id=None, context_snapshot_id=None, kind="self_report",
+        findings={"level": payload.level, "notes": payload.notes, "source": "user_self_report",
+                  "scope": scope_key},
+        source_run_id=None, confirmed_by_user=True, confirmation_revision=1,
+        confirmed_at=datetime.now(timezone.utc).isoformat())
+    session.add(assessment)
+    if state:
+        state.level, state.revision, state.source = payload.level, state.revision + 1, "self_report"
+        state.confirmed_at = assessment.confirmed_at
+    else:
+        state = MasteryState(user_id=user.id, project_id=node.project_id, node_id=node.id,
+            competency_version=revision.competency_version, scope_key=scope_key, level=payload.level,
+            revision=1, source="self_report", confirmed_at=assessment.confirmed_at)
+        session.add(state)
+    await session.commit()
+    return await get_mastery(node_id, revision.id, session, scope_key)
+
+
+@router.post("/nodes/{node_id}/assessments", status_code=201)
+async def assess_node(node_id: str, payload: AssessmentRequest, session: SessionDep):
+    node = await require_entity(session, LearningNode, node_id)
+    revision = await session.get(LearningNodeRevision, payload.node_revision_id)
+    theme = await session.get(Session, payload.session_id)
+    if not revision or revision.node_id != node.id or not theme or theme.project_id != node.project_id:
+        raise AppError("CONTEXT_UNAVAILABLE", "Assessment context is unavailable.", 404)
+    attempts = list(await session.scalars(select(PracticeAttempt).where(
+        PracticeAttempt.id.in_(payload.attempt_ids), PracticeAttempt.status.in_(["succeeded", "failed"])
+    ))) if payload.attempt_ids else []
+    invalid_attempt = False
+    for attempt in attempts:
+        from src.models import Practice
+
+        practice = await session.get(Practice, attempt.practice_id)
+        invalid_attempt = invalid_attempt or not practice or practice.node_id != node.id
+    if len(attempts) != len(set(payload.attempt_ids)) or invalid_attempt:
+        raise AppError("INPUT_INVALID", "Attempts must belong to the selected learning node.", 422)
+    focus = {"kind": "node", "graph_version_id": (await session.get(LearningGraph, node.graph_id)).active_version_id,
+             "node_id": node.id, "node_revision_id": revision.id}
+    snapshot = await freeze_context(session, node.project_id, theme.space_id, theme.id, focus)
+    agent = await resolve_agent(session, "tutor")
+    run = await create_run(session, node.project_id, "mastery_assess", {
+        "node_id": node.id, "node_revision_id": revision.id, "attempt_ids": payload.attempt_ids,
+    }, session_id=theme.id, context_snapshot_id=snapshot.id, agent_definition_id=agent.id)
+    await session.commit()
+    return serialize(run)
+
+
+@router.get("/assessments")
+async def list_assessments(session: SessionDep, confirmed_only: bool = False):
+    _user, workspace = await ensure_identity(session)
+    query = select(Assessment).join(Project, Project.id == Assessment.project_id).where(
+        Project.workspace_id == workspace.id,
+    ).order_by(Assessment.created_at.desc())
+    if confirmed_only:
+        query = query.where(Assessment.confirmed_by_user.is_(True))
+    rows = list(await session.scalars(query))
+    return [serialize(row) for row in rows]
+
+
+@router.post("/assessments/{assessment_id}/decision")
+async def decide_assessment(assessment_id: str, payload: AssessmentDecision, session: SessionDep):
+    assessment = await require_entity(session, Assessment, assessment_id)
+    await require_owned_project(session, assessment.project_id)
+    if payload.decision not in {"confirm", "revoke"}:
+        raise AppError("INPUT_INVALID", "Decision must be confirm or revoke.", 422)
+    if assessment.confirmation_revision != payload.expected_revision:
+        raise AppError("VERSION_CONFLICT", "Assessment permission changed.", 409)
+    desired = payload.decision == "confirm"
+    if assessment.confirmed_by_user != desired:
+        assessment.confirmed_by_user = desired
+        assessment.confirmation_revision += 1
+        assessment.confirmed_at = datetime.now(timezone.utc).isoformat() if desired else None
+    await session.commit()
+    return serialize(assessment)
+
+
+@router.post("/mastery-proposals/{proposal_id}/decision")
+async def decide_mastery(proposal_id: str, payload: MasteryDecision, session: SessionDep):
+    proposal = await require_entity(session, MasteryProposal, proposal_id)
+    if payload.decision not in {"confirm", "reject"}:
+        raise AppError("INPUT_INVALID", "Decision must be confirm or reject.", 422)
+    node = await require_entity(session, LearningNode, proposal.node_id)
+    user, workspace = await ensure_identity(session)
+    scope_key = await resolve_mastery_scope(session, workspace, node, payload.scope)
+    state = await session.scalar(select(MasteryState).where(MasteryState.user_id == user.id,
+        MasteryState.project_id == node.project_id, MasteryState.node_id == node.id,
+        MasteryState.competency_version == proposal.competency_version,
+        MasteryState.scope_key == scope_key))
+    actual = state.revision if state else 0
+    desired = "confirmed" if payload.decision == "confirm" else "rejected"
+    if proposal.status == desired:
+        return serialize(proposal)
+    if proposal.status != "pending" or actual != payload.expected_revision or actual != proposal.base_mastery_revision:
+        raise AppError("MASTERY_CONFLICT", "The evidence or mastery state changed after this proposal.", 409)
+    assessment = await require_entity(session, Assessment, proposal.assessment_id)
+    await lock_project(session, node.project_id)
+    if desired == "confirmed":
+        assessment.confirmed_by_user = True
+        assessment.confirmation_revision += 1
+        assessment.confirmed_at = datetime.now(timezone.utc).isoformat()
+        if state:
+            state.level, state.source, state.revision = proposal.suggested_level, "tutor_assessment", state.revision + 1
+            state.confirmed_at = assessment.confirmed_at
+        else:
+            state = MasteryState(user_id=user.id, project_id=node.project_id, node_id=node.id,
+                competency_version=proposal.competency_version, scope_key=scope_key,
+                level=proposal.suggested_level, revision=1, source="tutor_assessment",
+                confirmed_at=assessment.confirmed_at)
+            session.add(state)
+    proposal.status = desired
+    await session.commit()
+    return serialize(proposal)

@@ -33,6 +33,7 @@ __pycache__/
 .pytest_cache/
 .pytest-*/
 .ruff_cache/
+.task-temp/
 .coverage
 .coverage.*
 htmlcov/

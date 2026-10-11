@@ -42,11 +42,21 @@ def shell_environment(source: dict[str, str] | None = None) -> dict[str, str]:
         "NUMBER_OF_PROCESSORS",
         "LANG",
         "LC_ALL",
+        "USERPROFILE",
+        "LOCALAPPDATA",
+        "APPDATA",
+        "SYSTEMDRIVE",
+        "PROGRAMFILES",
+        "PROGRAMFILES(X86)",
+        "PROGRAMW6432",
+        "PROGRAMDATA",
+        "TEMP",
+        "TMP",
     }
     return {key: value for key, value in source.items() if key.upper() in allowed}
 
 
-def permissions_profile(workspace: Path, *, writable: bool = True) -> dict:
+def permissions_profile(workspace: Path, *, writable: bool = True, network_enabled: bool = False) -> dict:
     roots = {
         ":minimal": "read",
         str(Path(sys.base_prefix).resolve()): "read",
@@ -57,8 +67,18 @@ def permissions_profile(workspace: Path, *, writable: bool = True) -> dict:
         windir = Path(os.environ.get("SYSTEMROOT", "C:/Windows"))
         roots[str(windir / "System32")] = "read"
         roots[str(windir / "WinSxS")] = "read"
+    # PowerShell 7 can live in Codex's runtime bundle outside System32.
+    # Its executable and .NET assemblies are prerequisites, not user data.
+    shell = shutil.which("pwsh")
+    if shell:
+        shell_root = Path(shell).resolve().parent
+        if shell_root != Path(shell_root.anchor):
+            roots[str(shell_root)] = "read"
     roots[str(workspace.resolve())] = "write" if writable else "read"
-    return {"filesystem": roots, "network": {"enabled": False, "allow_local_binding": False}}
+    return {
+        "filesystem": roots,
+        "network": {"enabled": network_enabled, "allow_local_binding": network_enabled},
+    }
 
 
 def toml_value(value) -> str:
@@ -69,6 +89,13 @@ def toml_value(value) -> str:
     return json.dumps(value)
 
 
+def powershell_workspace(workspace: Path) -> str:
+    # A drive rooted directly at the task avoids PowerShell enumerating hidden
+    # ancestor directories while resolving the initial Windows working location.
+    root = "'" + str(workspace.resolve()).replace("'", "''") + "'"
+    return f"New-PSDrive -Name LOSTask -PSProvider FileSystem -Root {root} | Out-Null; Set-Location LOSTask:\\; "
+
+
 class CodexClient:
     def __init__(
         self,
@@ -77,6 +104,7 @@ class CodexClient:
         credential: str = "",
         workspace: Path | None = None,
         writable: bool = True,
+        network_enabled: bool = False,
         configuration=None,
     ):
         self.settings = configuration or settings
@@ -84,6 +112,7 @@ class CodexClient:
         self.credential = credential
         self.workspace = (workspace or self.control_dir / "empty-workspace").resolve()
         self.writable = writable
+        self.network_enabled = network_enabled
         self.permission_profile = "learning_os"
         self.process = None
         self.pending: dict[str, asyncio.Future] = {}
@@ -111,20 +140,22 @@ class CodexClient:
             "shell_environment_policy.inherit": "none",
             "shell_environment_policy.exclude": ["*KEY*", "*TOKEN*", "*SECRET*", "CODEX_HOME"],
             "shell_environment_policy.set": shell_environment(),
-            "permissions.learning_os": permissions_profile(self.workspace, writable=self.writable),
+            "permissions.learning_os": permissions_profile(
+                self.workspace, writable=self.writable, network_enabled=self.network_enabled
+            ),
             "default_permissions": self.permission_profile,
             "approval_policy": "on-request",
+            "allow_login_shell": False,
             "features.apps": False,
             "features.web_search": False,
             "web_search": "disabled",
-            "agents.enabled": False,
+            "features.multi_agent": False,
             "project_doc_max_bytes": 0,
         }
         if os.name == "nt":
-            # Explicitly activate the restricted-token backend. Windows' disabled default
-            # can otherwise accept permissions and execute the sentinel without isolation.
-            # Strict reads fail closed on unelevated; elevated setup is a separate OS action.
-            overrides["windows.sandbox"] = "unelevated"
+            # Explicit selection fails closed if unavailable. MXC preserves strict
+            # reads without provisioning Windows users or firewall rules.
+            overrides["windows.sandbox"] = self.settings.windows_sandbox
         args = [str(executable_path(self.settings.codex_executable)), "app-server", "--listen", "stdio://"]
         for key, value in overrides.items():
             args.extend(["-c", key + "=" + toml_value(value)])

@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
-import type {
-  Conversation,
-  Mode,
-  NodeContext,
-  Overview,
-  Project,
-  Run,
-  RuntimeStatus,
-} from "./types";
+import { domainApi } from "./domainApi";
+import type { DomainOverview, LearningItem, Space } from "./domainTypes";
+import type { Project, Run, RuntimeStatus } from "./types";
+import { DomainWorkspace } from "./DomainWorkspace";
+import { SharedContentPanel } from "./SharedContentPanel";
+import type { OpenOriginSession } from "./SharedContentPanel";
+import { SpaceCreationPanel } from "./SpaceCreationPanel";
+import { IndependentLearning } from "./Learning";
+import { IndependentWork } from "./Work";
+import { SettingsView } from "./Settings";
+import { RunPanel } from "./RunPanel";
 import {
   Badge,
   Breadcrumbs,
@@ -21,31 +23,8 @@ import {
   humanError,
 } from "./ui";
 import type { Action } from "./ui";
-import { Learning, Memory } from "./Learning";
-import { ConversationView } from "./Conversation";
-import { Materials } from "./Materials";
-import { Work } from "./Work";
-import { SettingsView } from "./Settings";
-import { RunPanel } from "./RunPanel";
 
-type View = Mode | "projects" | "explore" | "settings";
-const sections: Record<Mode, { id: string; label: string }[]> = {
-  learning: [
-    { id: "overview", label: "学习概览" },
-    { id: "roadmap", label: "路线" },
-    { id: "exercises", label: "Python 练习" },
-    { id: "materials", label: "项目阅读" },
-    { id: "memory", label: "记忆" },
-    { id: "conversation", label: "项目讨论" },
-  ],
-  work: [
-    { id: "overview", label: "工作概览" },
-    { id: "proposals", label: "方案" },
-    { id: "tasks", label: "任务与运行" },
-    { id: "conversation", label: "项目讨论" },
-    { id: "memory", label: "记忆" },
-  ],
-};
+type View = "learning" | "work" | "projects" | "explore" | "settings";
 
 export default function App() {
   const [projects, setProjects] = useState<Project[]>([]);
@@ -54,40 +33,77 @@ export default function App() {
   );
   const projectRef = useRef(projectId);
   projectRef.current = projectId;
-  const [overview, setOverview] = useState<Overview>();
+  const [overview, setOverview] = useState<DomainOverview>();
   const [runtime, setRuntime] = useState<RuntimeStatus>();
   const [view, setView] = useState<View>("learning");
-  const [section, setSection] = useState("overview");
-  const [conversationId, setConversationId] = useState("");
-  const [selectedNode, setSelectedNode] = useState<NodeContext>();
-  const [exerciseId, setExerciseId] = useState("");
-  const [exerciseOrigin, setExerciseOrigin] = useState<NodeContext>();
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const [learningContext, setLearningContext] = useState(
+    () => localStorage.getItem("learning-os-learning-context") === "project",
+  );
+  const [learningRefresh, setLearningRefresh] = useState(0);
+  const [learningOpenItemId, setLearningOpenItemId] = useState("");
+  const clearLearningOpenItem = useCallback(
+    () => setLearningOpenItemId(""),
+    [],
+  );
+  const [workOpenItemId, setWorkOpenItemId] = useState("");
+  const clearWorkOpenItem = useCallback(() => setWorkOpenItemId(""), []);
+  const learningLeaveGuard = useRef<() => boolean>(() => true);
+  const independentLearning = view === "learning" && !learningContext;
+  const [workContext, setWorkContext] = useState(false);
+  const [workRefresh, setWorkRefresh] = useState(0);
+  const workLeaveGuard = useRef<() => boolean>(() => true);
+  const independentWork = view === "work" && !workContext;
+  const independentEntry = independentLearning || independentWork;
+  const [selectedSpaceId, setSelectedSpaceId] = useState("");
+  const [originSession, setOriginSession] = useState<{
+    projectId: string;
+    spaceId: string;
+    sessionId: string;
+  }>();
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [creating, setCreating] = useState(false);
+  const [createdProjectId, setCreatedProjectId] = useState("");
+  const [projectsRefresh, setProjectsRefresh] = useState(0);
   const [runId, setRunId] = useState("");
   const [mobileMenu, setMobileMenu] = useState(false);
-  const mode: Mode = view === "work" ? "work" : "learning";
+
+  const inProjectsView = () => viewRef.current === "projects";
   const refresh = useCallback(async () => {
-    const [list, runtimeStatus] = await Promise.all([
-      api.projects(),
-      api.runtime(),
-    ]);
-    setRuntime(runtimeStatus);
-    setProjects(list);
-    const selected =
-      list.find((project) => project.id === projectRef.current) || list[0];
-    if (selected) {
-      if (projectRef.current !== selected.id) setProjectId(selected.id);
-      const data = await api.overview(selected.id);
-      if (projectRef.current === selected.id) setOverview(data);
-    } else {
-      setOverview(undefined);
-      setProjectId("");
+    const projectsRequest = api.projects();
+    if (inProjectsView()) {
+      setProjects(await projectsRequest);
+      return;
     }
+    const runtimeRequest = api.runtime();
+    const list = await projectsRequest;
+    setProjects(list);
+    if (inProjectsView()) {
+      await runtimeRequest.catch(() => undefined);
+      return;
+    }
+    const runtimeStatus = await runtimeRequest;
+    setRuntime(runtimeStatus);
+    const selected =
+      list.find((item) => item.id === projectRef.current) || list[0];
+    if (!selected) {
+      projectRef.current = "";
+      setProjectId("");
+      setOverview(undefined);
+      return;
+    }
+    if (projectRef.current !== selected.id) {
+      projectRef.current = selected.id;
+      setProjectId(selected.id);
+    }
+    const data = await domainApi.overview(selected.id);
+    if (projectRef.current === selected.id) setOverview(data);
   }, []);
+
   const action: Action = useCallback(
     async (operation, success) => {
       setBusy(true);
@@ -107,323 +123,251 @@ export default function App() {
     },
     [refresh],
   );
+
   useEffect(() => {
-    let active = true;
+    let alive = true;
     setLoading(true);
     refresh()
       .catch((failure) => {
-        if (active) setError(humanError(failure));
+        if (alive) setError(humanError(failure));
       })
       .finally(() => {
-        if (active) setLoading(false);
+        if (alive) setLoading(false);
       });
     return () => {
-      active = false;
+      alive = false;
     };
   }, [refresh]);
+
   useEffect(() => {
     localStorage.setItem("learning-os-project", projectId);
-    setConversationId("");
-    setSelectedNode(undefined);
-    setExerciseOrigin(undefined);
-    setExerciseId("");
+    setSelectedSpaceId("");
     setRunId("");
-    if (!projectId) return;
-    let active = true;
+    if (!projectId) {
+      setOverview(undefined);
+      return;
+    }
+    let alive = true;
     setLoading(true);
-    api
+    domainApi
       .overview(projectId)
       .then((data) => {
-        if (active) setOverview(data);
+        if (alive) setOverview(data);
       })
       .catch((failure) => {
-        if (active) setError(humanError(failure));
+        if (alive) setError(humanError(failure));
       })
       .finally(() => {
-        if (active) setLoading(false);
+        if (alive) setLoading(false);
       });
     return () => {
-      active = false;
+      alive = false;
     };
   }, [projectId]);
-  const openRun = (run: Run | string) =>
-    setRunId(typeof run === "string" ? run : run.id);
-  const navigate = (next: View) => {
+
+  const mode = view === "work" ? "work" : "learning";
+  const spaces = overview?.spaces || [];
+  const eligibleSpaces = spaces.filter((space) => {
+    if (
+      originSession?.projectId === projectId &&
+      originSession.spaceId === space.id
+    )
+      return true;
+    if (view === "work") return space.capabilities.includes("work");
+    if (view === "explore") return space.capabilities.includes("reading");
+    return (
+      space.capabilities.includes("learning") ||
+      space.capabilities.includes("reading")
+    );
+  });
+  const selectedSpace =
+    eligibleSpaces.find((space) => space.id === selectedSpaceId) ||
+    eligibleSpaces[0];
+
+  useEffect(() => {
+    if (selectedSpace && selectedSpaceId !== selectedSpace.id)
+      setSelectedSpaceId(selectedSpace.id);
+  }, [selectedSpace, selectedSpaceId]);
+
+  const navigate = (next: View, projectLearning = false) => {
+    if (
+      independentLearning &&
+      (next !== view || projectLearning) &&
+      !learningLeaveGuard.current()
+    )
+      return;
+    if (
+      independentWork &&
+      (next !== view || projectLearning) &&
+      !workLeaveGuard.current()
+    )
+      return;
     setView(next);
-    setSection("overview");
-    setConversationId("");
-    setSelectedNode(undefined);
-    setExerciseOrigin(undefined);
-    setExerciseId("");
+    if (next === "work") setWorkContext(projectLearning);
+    if (next === "learning") {
+      setLearningContext(projectLearning);
+      localStorage.setItem(
+        "learning-os-learning-context",
+        projectLearning ? "project" : "independent",
+      );
+    }
     setMobileMenu(false);
   };
-  const navigateSection = (next: string) => {
-    setSection(next);
-    setSelectedNode(undefined);
-    setExerciseOrigin(undefined);
-    setExerciseId("");
-    setMobileMenu(false);
+
+  const openOrigin: OpenOriginSession = async (
+    originProjectId,
+    originSpaceId,
+    sessionId,
+  ) => {
+    const origin = await domainApi.overview(originProjectId);
+    if (origin.project.status !== "active")
+      throw new Error(
+        "来源项目已暂停或完成，请先恢复项目；此处仍可只读查看历史。",
+      );
+    const originalSpace = origin.spaces.find(
+      (item) => item.id === originSpaceId && item.status === "active",
+    );
+    if (!originalSpace)
+      throw new Error("来源 Space 已不可用，历史内容仍可只读查看。");
+    if (!originalSpace.capabilities.length)
+      throw new Error(
+        "来源 Space 尚未启用交互能力；此处仍可只读查看 Session。",
+      );
+    setOriginSession({
+      projectId: originProjectId,
+      spaceId: originSpaceId,
+      sessionId,
+    });
+    projectRef.current = originProjectId;
+    setProjectId(originProjectId);
+    setOverview(origin);
+    navigate(
+      originalSpace.capabilities.includes("work") &&
+        !originalSpace.capabilities.includes("learning")
+        ? "work"
+        : "learning",
+      true,
+    );
   };
-  const openNode = (context: NodeContext) => {
-    setView("learning");
-    setSection("roadmap");
-    setSelectedNode(context);
-    setConversationId("");
-    setExerciseOrigin(undefined);
-    setExerciseId("");
-    setMobileMenu(false);
-  };
-  const openExercise = (id: string, origin?: NodeContext) => {
-    setView("learning");
-    setSection("exercises");
-    setSelectedNode(undefined);
-    setExerciseOrigin(origin);
-    setExerciseId(id);
-  };
-  const boundRoadmap = overview?.roadmaps.find(
-    (item) => item.id === selectedNode?.roadmap_id,
-  );
-  const boundNode = boundRoadmap?.nodes.find(
-    (item) => item.id === selectedNode?.node_id,
-  );
-  const originRoadmap = overview?.roadmaps.find(
-    (item) => item.id === exerciseOrigin?.roadmap_id,
-  );
-  const originNode = originRoadmap?.nodes.find(
-    (item) => item.id === exerciseOrigin?.node_id,
-  );
-  const activeRoadmap = overview?.roadmaps.find(
-    (item) => item.id === overview.project.active_roadmap_id,
-  );
-  const continueNode =
-    activeRoadmap?.nodes.find(
-      (item) =>
-        overview?.learning_states.find((state) => state.node_id === item.id)
-          ?.status !== "mastered",
-    ) || activeRoadmap?.nodes[0];
-  const conversations: Conversation[] =
-    overview?.conversations.filter(
-      (conversation) => conversation.mode === mode,
-    ) || [];
-  const shared =
-    overview && overview.project.id === projectId
-      ? {
-          overview,
-          action,
-          busy,
-          openRun,
-          runtime,
-          refresh,
-          executionEnabled:
-            runtime?.execution_enabled === true &&
-            runtime?.sandbox_ready === true,
-        }
-      : undefined;
+  useEffect(() => {
+    if (originSession && overview?.project.id === originSession.projectId)
+      setSelectedSpaceId(originSession.spaceId);
+  }, [originSession, overview?.project.id]);
+
   let content;
-  if (view === "settings")
+  if (view === "settings") {
     content = <SettingsView action={action} busy={busy} />;
-  else if (view === "projects")
+  } else if (view === "projects") {
     content = (
       <Projects
         projects={projects}
+        createdProjectId={createdProjectId}
+        refreshKey={projectsRefresh}
         action={action}
         busy={busy}
+        openOrigin={openOrigin}
+        open={(id) => setCreatedProjectId(id)}
         create={() => setCreating(true)}
-        select={(id) => {
-          setProjectId(id);
-          navigate("learning");
+        openLearningItem={(id) => {
+          setLearningOpenItemId(id);
+          navigate("learning", false);
+        }}
+        openWorkItem={(id) => {
+          setWorkOpenItemId(id);
+          navigate("work", false);
         }}
       />
     );
-  else if (view === "explore")
+  } else if (independentLearning) {
     content = (
-      <>
-        <PageIntro eyebrow="EXPLORE / 探索" title="从已有材料出发">
-          把本地项目变成可引用、可讨论的学习材料。
-        </PageIntro>
-        {shared ? (
-          <Materials key={projectId} {...shared} />
-        ) : (
-          <Empty title="先创建一个项目">
-            材料、标注和探索方案都归属到具体项目。
-          </Empty>
-        )}
-      </>
+      <IndependentLearning
+        refreshKey={learningRefresh}
+        leaveGuard={learningLeaveGuard}
+        initialItemId={learningOpenItemId || undefined}
+        onInitialItemHandled={clearLearningOpenItem}
+      />
     );
-  else {
-    const sectionLabel =
-      sections[mode].find((item) => item.id === section)?.label || "项目概览";
-    const heading =
-      boundNode && section === "roadmap"
-        ? boundNode.title
-        : section !== "overview"
-          ? section === "roadmap"
-            ? "学习路线"
-            : sectionLabel
-          : mode === "learning"
-            ? "让理解逐步发生"
-            : "从方案到成果";
+  } else if (independentWork) {
     content = (
-      <>
-        <PageIntro
-          eyebrow={
-            mode === "learning" ? "LEARNING / 理解与练习" : "WORK / 目标与交付"
-          }
-          title={heading}
-          actions={
-            section === "overview" &&
-            overview &&
-            (mode === "learning" && activeRoadmap && continueNode ? (
-              <button
-                className="primary"
-                onClick={() =>
-                  openNode({
-                    kind: "learning_node",
-                    roadmap_id: activeRoadmap.id,
-                    node_id: continueNode.id,
-                  })
-                }
-              >
-                继续学习 <span aria-hidden="true">↗</span>
-              </button>
-            ) : (
-              <button
-                onClick={() =>
-                  navigateSection(mode === "learning" ? "roadmap" : "proposals")
-                }
-              >
-                {mode === "learning" ? "建立学习路线" : "查看工作方案"}{" "}
-                <span aria-hidden="true">↗</span>
-              </button>
-            ))
-          }
-        >
-          {boundNode && boundRoadmap && section === "roadmap"
-            ? `${boundRoadmap.title} · 版本 ${boundRoadmap.version}，在这里理解、讨论并练习。`
-            : mode === "learning"
-              ? "沿着路线学习，在练习和真实项目中检验理解。"
-              : "先明确方案与验收标准，再启动执行并检查成果。"}
-        </PageIntro>
-        {loading ? (
-          <div className="loading" role="status">
-            正在读取本地项目…
-          </div>
-        ) : !shared ? (
-          <Empty
-            title="你的第一个项目，从这里开始"
-            action={
-              <button className="primary" onClick={() => setCreating(true)}>
-                新建项目
-              </button>
-            }
-          >
-            写下一个具体目标，逐步积累路线、代码、方案和理解。
-          </Empty>
-        ) : section === "conversation" ? (
-          <ConversationView
-            key={`${projectId}:${mode}`}
-            {...shared}
-            mode={mode}
-            conversationId={conversationId}
-            selectConversation={setConversationId}
-          />
-        ) : section === "memory" ? (
-          <Memory key={projectId} {...shared} />
-        ) : section === "materials" ? (
-          <Materials key={projectId} {...shared} />
-        ) : mode === "learning" ? (
-          <Learning
-            key={projectId}
-            {...shared}
-            section={section}
-            navigate={navigateSection}
-            selectedNode={selectedNode}
-            openNode={openNode}
-            exerciseId={exerciseId}
-            exerciseOrigin={exerciseOrigin}
-            selectExercise={(id) => {
-              setExerciseId(id);
-              if (
-                shared.overview.exercises.find((item) => item.id === id)
-                  ?.node_id !== exerciseOrigin?.node_id
-              )
-                setExerciseOrigin(undefined);
-            }}
-            openExercise={openExercise}
-            conversationId={conversationId}
-            selectConversation={setConversationId}
-          />
-        ) : (
-          <Work
-            key={projectId}
-            {...shared}
-            section={section}
-            navigate={navigateSection}
-          />
-        )}
-      </>
+      <IndependentWork
+        refreshKey={workRefresh}
+        leaveGuard={workLeaveGuard}
+        initialItemId={workOpenItemId || undefined}
+        onInitialItemHandled={clearWorkOpenItem}
+      />
+    );
+  } else if (overview && selectedSpace) {
+    content = (
+      <DomainWorkspace
+        key={`${projectId}:${selectedSpace.id}`}
+        project={overview.project}
+        overview={overview}
+        space={selectedSpace}
+        mode={mode}
+        startTab={
+          originSession?.spaceId === selectedSpace.id
+            ? "session"
+            : view === "explore"
+              ? "reading"
+              : undefined
+        }
+        initialSessionId={
+          originSession?.spaceId === selectedSpace.id
+            ? originSession.sessionId
+            : undefined
+        }
+        action={action}
+        busy={busy}
+        runtime={runtime}
+        openRun={(run: Run | string) =>
+          setRunId(typeof run === "string" ? run : run.id)
+        }
+        refresh={refresh}
+      />
+    );
+  } else if (view === "explore") {
+    content = (
+      <PageIntro eyebrow="EXPLORE / 探索" title="从已有材料出发">
+        先创建项目，再选择一个启用了阅读能力的 Space。
+      </PageIntro>
+    );
+  } else {
+    content = (
+      <PageIntro eyebrow="LEARNING / 项目空间" title="让能力逐步形成">
+        每个项目可包含不同职责的 Space。选择左侧 Space，继续当前 Session
+        或查看能力地图。
+      </PageIntro>
     );
   }
-  const spaceLabel = {
-    learning: "Learning",
-    work: "Work",
-    projects: "项目",
-    explore: "Explore",
-    settings: "设置与用量",
-  }[view];
-  const crumbs: { label: string; action?: () => void; ariaLabel?: string }[] = [
-    {
-      label: spaceLabel,
-      action: () => navigate(view),
-      ariaLabel: `返回 ${spaceLabel} 首页`,
-    },
-  ];
-  let back: { label: string; action: () => void } | undefined;
-  if ((view === "learning" || view === "work") && overview) {
-    crumbs.push({
-      label: overview.project.title,
-      action: () => navigateSection("overview"),
-      ariaLabel: "返回当前项目概览",
-    });
-    if (section === "exercises" && exerciseOrigin && originNode) {
-      crumbs.push({
-        label: "学习路线",
-        action: () => navigateSection("roadmap"),
-        ariaLabel: "返回学习路线",
-      });
-      crumbs.push({
-        label: originNode.title,
-        action: () => openNode(exerciseOrigin),
-        ariaLabel: "返回来源学习节点",
-      });
-      crumbs.push({
-        label:
-          overview.exercises.find((item) => item.id === exerciseId)?.title ||
-          "Python 练习",
-      });
-      back = { label: "返回学习节点", action: () => openNode(exerciseOrigin) };
-    } else if (section !== "overview") {
-      crumbs.push({
-        label:
-          section === "roadmap"
-            ? "学习路线"
-            : sections[mode].find((item) => item.id === section)?.label ||
-              section,
-        action: () => navigateSection(section),
-        ariaLabel: "返回学习路线",
-      });
-      if (selectedNode && section === "roadmap")
-        crumbs.push({ label: boundNode?.title || "学习节点" });
-      back = {
-        label: selectedNode
-          ? "返回学习路线"
-          : mode === "learning"
-            ? "返回学习概览"
-            : "返回工作概览",
-        action: () => navigateSection(selectedNode ? "roadmap" : "overview"),
-      };
-    }
-  }
+
+  const crumbs =
+    view === "settings"
+      ? [{ label: "设置与用量" }]
+      : view === "projects"
+        ? [{ label: "项目" }]
+        : [
+            {
+              label:
+                view === "work"
+                  ? "Work"
+                  : view === "explore"
+                    ? "Explore"
+                    : "Learning",
+            },
+            ...(!independentEntry && overview
+              ? [{ label: overview.project.title }]
+              : []),
+            ...(!independentEntry && selectedSpace
+              ? [{ label: selectedSpace.name }]
+              : []),
+          ];
+  const back =
+    view === "settings" || view === "projects" || independentEntry
+      ? undefined
+      : selectedSpace
+        ? { label: "返回项目 Space", action: () => navigate("projects") }
+        : undefined;
+
   return (
     <div className="app-shell">
       <a className="skip-link" href="#main-content">
@@ -459,88 +403,76 @@ export default function App() {
             </button>
           ))}
         </nav>
-        <div className="sidebar-project">
-          <div className="sidebar-label">
-            <span>当前项目</span>
-            <button
-              className="small-text"
-              aria-label="新建项目"
-              onClick={() => setCreating(true)}
+        {view !== "projects" && (
+          <div className="sidebar-project">
+            <div className="sidebar-label">
+              <span>当前项目</span>
+              <button
+                className="small-text"
+                aria-label="新建项目"
+                onClick={() => setCreating(true)}
+              >
+                ＋
+              </button>
+            </div>
+            <label className="sr-only" htmlFor="project-select">
+              选择项目
+            </label>
+            <select
+              id="project-select"
+              value={projectId}
+              onChange={(event) => setProjectId(event.target.value)}
             >
-              ＋
-            </button>
-          </div>
-          <label className="sr-only" htmlFor="project-select">
-            选择项目
-          </label>
-          <select
-            id="project-select"
-            value={projectId}
-            onChange={(event) => setProjectId(event.target.value)}
-          >
-            {!projects.length && <option value="">还没有项目</option>}
-            {projects.map((project) => (
-              <option key={project.id} value={project.id}>
-                {project.title}
-              </option>
-            ))}
-          </select>
-          {(view === "learning" || view === "work") && (
-            <nav aria-label="项目分区" className="section-nav">
-              {sections[mode].map((item) => (
-                <button
-                  key={item.id}
-                  className={section === item.id ? "active" : ""}
-                  onClick={() => navigateSection(item.id)}
-                >
-                  {item.label}
-                  <span>
-                    {item.id === "roadmap"
-                      ? overview?.roadmaps.length || ""
-                      : item.id === "exercises"
-                        ? overview?.exercises.length || ""
-                        : item.id === "tasks"
-                          ? overview?.tasks.length || ""
-                          : item.id === "memory"
-                            ? overview?.memory_candidates.filter(
-                                (candidate) => candidate.status === "pending",
-                              ).length || ""
-                            : ""}
-                  </span>
-                </button>
+              {!projects.length && !loading && (
+                <option value="">还没有项目</option>
+              )}
+              {projects.map((project) => (
+                <option key={project.id} value={project.id}>
+                  {project.title}
+                </option>
               ))}
-            </nav>
-          )}
-        </div>
-        {(view === "learning" || view === "work") && (
-          <div className="sidebar-conversations">
-            <div className="sidebar-label">讨论记录</div>
-            {conversations.length ? (
-              conversations.map((conversation) => (
-                <button
-                  key={conversation.id}
-                  className={
-                    conversationId === conversation.id &&
-                    (section === "conversation" || !!selectedNode)
-                      ? "active"
-                      : ""
-                  }
-                  onClick={() => {
-                    if (conversation.context?.kind === "learning_node") {
-                      openNode(conversation.context);
-                      setConversationId(conversation.id);
-                      return;
-                    }
-                    setConversationId(conversation.id);
-                    navigateSection("conversation");
-                  }}
-                >
-                  <span aria-hidden="true">◦</span>
-                  {conversation.title}
-                </button>
-              ))
-            ) : (
-              <p>节点与项目讨论会保存在这里。</p>
+            </select>
+            {(view === "learning" || view === "work" || view === "explore") && (
+              <nav aria-label="项目 Space" className="section-nav">
+                <div className="sidebar-label">Space</div>
+                {eligibleSpaces.map((space) => (
+                  <button
+                    key={space.id}
+                    className={selectedSpace?.id === space.id ? "active" : ""}
+                    onClick={() => {
+                      if (independentLearning && !learningLeaveGuard.current())
+                        return;
+                      if (independentWork && !workLeaveGuard.current()) return;
+                      setSelectedSpaceId(space.id);
+                      if (view === "work") setWorkContext(true);
+                      if (view === "learning") {
+                        setLearningContext(true);
+                        localStorage.setItem(
+                          "learning-os-learning-context",
+                          "project",
+                        );
+                      }
+                    }}
+                  >
+                    <span>{space.name}</span>
+                    <small>
+                      {space.capabilities
+                        .map((item) =>
+                          item === "learning"
+                            ? "学习"
+                            : item === "reading"
+                              ? "阅读"
+                              : "Work",
+                        )
+                        .join(" · ")}
+                    </small>
+                  </button>
+                ))}
+                {!eligibleSpaces.length &&
+                  overview?.project.id === projectId && (
+                    <p className="muted">此项目还没有适用于当前视图的 Space。</p>
+                  )}
+              </nav>
             )}
           </div>
         )}
@@ -569,9 +501,15 @@ export default function App() {
           </button>
           <div className="project-heading">
             <span className="topbar-path">
-              工作空间<span aria-hidden="true"> / </span>
+              个人工作区<span aria-hidden="true"> / </span>
             </span>
-            {overview ? (
+            {view === "projects" ? (
+              <h2>Projects</h2>
+            ) : independentLearning ? (
+              <h2>我的学习</h2>
+            ) : independentWork ? (
+              <h2>我的任务</h2>
+            ) : overview ? (
               <>
                 <h2>{overview.project.title}</h2>
                 <Badge status={overview.project.stage} />
@@ -583,20 +521,29 @@ export default function App() {
           <button
             className="quiet"
             onClick={() => {
+              if (independentLearning) {
+                setLearningRefresh((value) => value + 1);
+                return;
+              }
+              if (independentWork) {
+                setWorkRefresh((value) => value + 1);
+                return;
+              }
+              if (view === "projects") setProjectsRefresh((value) => value + 1);
               setError("");
               setLoading(true);
               refresh()
                 .catch((failure) => setError(humanError(failure)))
                 .finally(() => setLoading(false));
             }}
-            disabled={busy || loading}
+            disabled={!independentEntry && (busy || loading)}
           >
             刷新
           </button>
         </header>
         <main id="main-content" tabIndex={-1}>
           <Breadcrumbs items={crumbs} back={back} />
-          {error && (
+          {error && !independentEntry && (
             <div className="alert error" role="alert">
               <span>{error}</span>
               <button onClick={() => setError("")} aria-label="关闭错误信息">
@@ -604,7 +551,7 @@ export default function App() {
               </button>
             </div>
           )}
-          {notice && (
+          {notice && !independentEntry && (
             <div className="alert success" role="status">
               <span>{notice}</span>
               <button onClick={() => setNotice("")} aria-label="关闭通知">
@@ -612,10 +559,16 @@ export default function App() {
               </button>
             </div>
           )}
-          {content}
+          {loading && !overview && !independentEntry && view !== "projects" ? (
+            <div className="loading" role="status">
+              正在读取项目对象…
+            </div>
+          ) : (
+            content
+          )}
         </main>
         <footer className="workspace-footer">
-          每一步都有记录。路线需确认，成果需验收。
+          Session 保存上下文。路线由你确认，成果由你验收。
         </footer>
       </div>
       {creating && (
@@ -623,14 +576,18 @@ export default function App() {
           busy={busy}
           close={() => setCreating(false)}
           create={async (title, goal) => {
-            const project = await action(
+            const created = await action(
               () => api.createProject(title, goal),
               "项目已创建",
             );
-            if (project) {
-              setProjectId(project.id);
+            if (created) {
               setCreating(false);
-              navigate("learning");
+              if (viewRef.current === "projects") {
+                setCreatedProjectId(created.id);
+              } else {
+                setProjectId(created.id);
+                navigate("learning", true);
+              }
             }
           }}
         />
@@ -660,7 +617,7 @@ function CreateProject({
   const [goal, setGoal] = useState("");
   return (
     <Modal title="新建项目" close={close}>
-      <p className="muted">用一个明确的项目承载学习和工作。</p>
+      <p className="muted">用一个明确的目标建立长期工作空间。</p>
       <form
         onSubmit={(event) => {
           event.preventDefault();
@@ -674,7 +631,7 @@ function CreateProject({
             maxLength={200}
             value={title}
             onChange={(event) => setTitle(event.target.value)}
-            placeholder="例如：Python 数据处理"
+            placeholder="例如：Python Agent 学习"
           />
         </Field>
         <Field label="学习或工作目标">
@@ -683,7 +640,7 @@ function CreateProject({
             rows={4}
             value={goal}
             onChange={(event) => setGoal(event.target.value)}
-            placeholder="希望理解什么，或最终交付什么？"
+            placeholder="希望形成什么能力，或最终交付什么？"
           />
         </Field>
         <div className="form-actions">
@@ -701,33 +658,368 @@ function CreateProject({
     </Modal>
   );
 }
+
 function Projects({
   projects,
+  createdProjectId,
+  refreshKey,
+  open,
+  create,
+  openLearningItem,
+  openWorkItem,
   action,
   busy,
-  create,
-  select,
+  openOrigin,
 }: {
   projects: Project[];
+  createdProjectId: string;
+  refreshKey: number;
+  open: (id: string) => void;
+  create: () => void;
+  openLearningItem: (id: string) => void;
+  openWorkItem: (id: string) => void;
   action: Action;
   busy: boolean;
-  create: () => void;
-  select: (id: string) => void;
+  openOrigin: OpenOriginSession;
 }) {
-  const [editing, setEditing] = useState<Project>();
+  const [selectedProjectId, setSelectedProjectId] = useState(
+    () => localStorage.getItem("learning-os-project-structure") || "",
+  );
+  const [selectedSpaceId, setSelectedSpaceId] = useState(
+    () => localStorage.getItem("learning-os-space-structure") || "",
+  );
+  const [spaces, setSpaces] = useState<Space[]>([]);
+  const [loadingSpaces, setLoadingSpaces] = useState(false);
+  const [spacesError, setSpacesError] = useState("");
+  const [creatingSpace, setCreatingSpace] = useState(false);
+  const [savingSpace, setSavingSpace] = useState(false);
+  const [spaceError, setSpaceError] = useState("");
+  const [associatedItems, setAssociatedItems] = useState<LearningItem[]>([]);
+  const [associatedTasks, setAssociatedTasks] = useState<
+    DomainOverview["task_items"]
+  >([]);
+  const [associationsLoading, setAssociationsLoading] = useState(false);
+  const [associationsError, setAssociationsError] = useState("");
+  const [contentRefresh, setContentRefresh] = useState(0);
+  const selectedProject = projects.find(
+    (project) => project.id === selectedProjectId,
+  );
+  const selectedSpace = spaces.find((space) => space.id === selectedSpaceId);
+
+  useEffect(() => {
+    let active = true;
+    setAssociatedItems([]);
+    setAssociatedTasks([]);
+    setAssociationsError("");
+    if (!selectedProject) return;
+    setAssociationsLoading(true);
+    const request = selectedSpace
+      ? domainApi.spaceOverview(selectedSpace.id)
+      : domainApi.overview(selectedProject.id);
+    request
+      .then((data) => {
+        if (!active) return;
+        setAssociatedItems(data.learning_items);
+        setAssociatedTasks(data.task_items);
+      })
+      .catch((failure) => {
+        if (active) setAssociationsError(humanError(failure));
+      })
+      .finally(() => {
+        if (active) setAssociationsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [refreshKey, contentRefresh, selectedProject?.id, selectedSpace?.id]);
+
+  const loadSpaces = useCallback(async (projectId: string) => {
+    setLoadingSpaces(true);
+    setSpacesError("");
+    try {
+      const result = await domainApi.spaces(projectId);
+      setSpaces(result);
+    } catch (failure) {
+      setSpacesError(humanError(failure));
+    } finally {
+      setLoadingSpaces(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (createdProjectId) {
+      setSelectedProjectId(createdProjectId);
+      setSelectedSpaceId("");
+      localStorage.setItem("learning-os-project-structure", createdProjectId);
+      localStorage.removeItem("learning-os-space-structure");
+    }
+  }, [createdProjectId]);
+
+  useEffect(() => {
+    if (!selectedProject) {
+      setSpaces([]);
+      return;
+    }
+    localStorage.setItem("learning-os-project-structure", selectedProject.id);
+    void loadSpaces(selectedProject.id);
+  }, [loadSpaces, refreshKey, selectedProject]);
+
+  useEffect(() => {
+    if (
+      selectedSpaceId &&
+      !spaces.some((space) => space.id === selectedSpaceId)
+    ) {
+      setSelectedSpaceId("");
+      localStorage.removeItem("learning-os-space-structure");
+    }
+  }, [selectedSpaceId, spaces]);
+
+  const selectProject = (projectId: string) => {
+    setSelectedProjectId(projectId);
+    setSelectedSpaceId("");
+    localStorage.setItem("learning-os-project-structure", projectId);
+    localStorage.removeItem("learning-os-space-structure");
+  };
+
+  const selectSpace = (spaceId: string) => {
+    setSelectedSpaceId(spaceId);
+    localStorage.setItem("learning-os-space-structure", spaceId);
+  };
+
+  const createSpace = async (name: string, capabilities: string[]) => {
+    if (!selectedProject) return;
+    setSavingSpace(true);
+    setSpaceError("");
+    try {
+      const created = await domainApi.createSpace(selectedProject.id, {
+        name,
+        preset: "custom",
+        capabilities,
+      });
+      setSpaces((current) => [...current, created]);
+      setCreatingSpace(false);
+    } catch (failure) {
+      setSpaceError(humanError(failure));
+    } finally {
+      setSavingSpace(false);
+    }
+  };
+
   return (
     <>
       <PageIntro
         eyebrow="PROJECTS / 长期积累"
-        title="每个目标，一个项目"
+        title={
+          selectedSpace
+            ? "空间结构"
+            : selectedProject
+              ? "项目结构"
+              : "每个目标，一个项目"
+        }
         actions={
-          <button className="primary" onClick={create}>
-            新建项目
-          </button>
+          selectedSpace ? (
+            <button onClick={() => selectSpace("")}>返回项目结构</button>
+          ) : selectedProject ? (
+            <>
+              <button onClick={() => selectProject("")}>返回项目列表</button>
+              <button
+                className="primary"
+                onClick={() => setCreatingSpace(true)}
+              >
+                新建 Space
+              </button>
+            </>
+          ) : (
+            <button className="primary" onClick={create}>
+              新建项目
+            </button>
+          )
         }
       >
-        项目阶段记录进展；Learning 和 Work 随时切换。
+        {selectedSpace
+          ? `${selectedProject?.title} / ${selectedSpace.name}`
+          : selectedProject
+            ? selectedProject.goal || "查看并管理此项目下的 Space。"
+            : "项目用于组织复杂目标；Learning 与 Work 也可以独立使用。"}
       </PageIntro>
+      {spacesError && (
+        <div className="alert error" role="alert">
+          {spacesError}
+        </div>
+      )}
+      {spaceError && (
+        <div className="alert error" role="alert">
+          {spaceError}
+        </div>
+      )}
+      {selectedProject && !selectedSpace && (
+        <Panel
+          title="Project Space"
+          actions={
+            <button
+              className="quiet"
+              onClick={() => void loadSpaces(selectedProject.id)}
+              disabled={loadingSpaces || savingSpace}
+            >
+              刷新结构
+            </button>
+          }
+        >
+          {loadingSpaces ? (
+            <div className="loading" role="status">
+              正在读取 Space…
+            </div>
+          ) : spaces.length ? (
+            <div className="project-grid">
+              {spaces.map((space) => (
+                <Panel className="space-card" key={space.id}>
+                  <div className="card-meta">
+                    <Badge status={space.status} />
+                    <span>
+                      {space.preset === "custom"
+                        ? "自定义 Space"
+                        : "Project Space"}
+                    </span>
+                  </div>
+                  <h2>{space.name}</h2>
+                  <p>
+                    {space.capabilities.length
+                      ? space.capabilities.map(capabilityLabel).join(" · ")
+                      : "未启用能力"}
+                  </p>
+                  <button
+                    className="primary"
+                    onClick={() => selectSpace(space.id)}
+                  >
+                    进入 Space {space.name}
+                  </button>
+                </Panel>
+              ))}
+            </div>
+          ) : (
+            <Empty title="此项目还没有 Space">
+              可以建立一个空 Space，稍后再决定启用哪些能力。
+            </Empty>
+          )}
+        </Panel>
+      )}
+      {selectedSpace && (
+        <Panel title={selectedSpace.name}>
+          <dl className="structure-details">
+            <div>
+              <dt>所属项目</dt>
+              <dd>{selectedProject?.title}</dd>
+            </div>
+            <div>
+              <dt>能力</dt>
+              <dd>
+                {selectedSpace.capabilities.length
+                  ? selectedSpace.capabilities.map(capabilityLabel).join(" · ")
+                  : "未启用能力"}
+              </dd>
+            </div>
+            <div>
+              <dt>Space ID</dt>
+              <dd>
+                <code>{selectedSpace.id}</code>
+              </dd>
+            </div>
+            <div>
+              <dt>状态</dt>
+              <dd>{selectedSpace.status === "active" ? "可用" : "已归档"}</dd>
+            </div>
+          </dl>
+        </Panel>
+      )}
+      {selectedProject && selectedSpace && (
+        <SpaceCreationPanel
+          key={selectedSpace.id}
+          space={selectedSpace}
+          action={action}
+          busy={busy}
+          refreshKey={contentRefresh}
+          onChanged={() => setContentRefresh((value) => value + 1)}
+          openOrigin={openOrigin}
+        />
+      )}
+      {selectedProject && (
+        <SharedContentPanel
+          key={`${selectedProject.id}:${selectedSpace?.id || "project"}`}
+          project={selectedProject}
+          space={selectedSpace}
+          action={action}
+          busy={busy}
+          refreshKey={contentRefresh + refreshKey}
+          onChanged={() => setContentRefresh((value) => value + 1)}
+          openOrigin={openOrigin}
+        />
+      )}
+      {selectedProject && (
+        <Panel title="关联学习内容">
+          {associationsError ? (
+            <div className="alert error" role="alert">
+              {associationsError}
+            </div>
+          ) : associationsLoading ? (
+            <div className="loading" role="status">
+              正在读取关联学习内容…
+            </div>
+          ) : associatedItems.length ? (
+            <div className="association-list">
+              {associatedItems.map((item) => (
+                <div className="association-row" key={item.id}>
+                  <span>
+                    {item.title}
+                    <small>{item.goal || "尚未填写目标"}</small>
+                  </span>
+                  <button
+                    className="quiet"
+                    aria-label={`在 Learning 中打开 ${item.title}`}
+                    onClick={() => openLearningItem(item.id)}
+                  >
+                    在 Learning 中打开
+                  </button>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="muted">还没有关联学习内容</p>
+          )}
+        </Panel>
+      )}
+      {selectedProject && (
+        <Panel title="关联任务">
+          {associationsError ? (
+            <div className="alert error" role="alert">
+              {associationsError}
+            </div>
+          ) : associationsLoading ? (
+            <div className="loading" role="status">
+              正在读取关联任务…
+            </div>
+          ) : associatedTasks.length ? (
+            <div className="association-list">
+              {associatedTasks.map((task) => (
+                <div className="association-row" key={task.id}>
+                  <span>
+                    {task.title}
+                    <small>{task.instructions || "尚未填写说明"}</small>
+                  </span>
+                  <button
+                    className="quiet"
+                    aria-label={`在 Work 中打开 ${task.title}`}
+                    onClick={() => openWorkItem(task.id)}
+                  >
+                    在 Work 中打开
+                  </button>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="muted">还没有关联任务</p>
+          )}
+        </Panel>
+      )}
       {projects.length ? (
         <div className="project-grid">
           {projects.map((project) => (
@@ -738,14 +1030,15 @@ function Projects({
               </div>
               <h2>{project.title}</h2>
               <p>{project.goal || "尚未填写目标"}</p>
-              <div className="row-actions">
-                <button className="primary" onClick={() => select(project.id)}>
-                  进入项目
-                </button>
-                <button onClick={() => setEditing({ ...project })}>
-                  编辑项目
-                </button>
-              </div>
+              <button
+                className="primary"
+                onClick={() => {
+                  open(project.id);
+                  selectProject(project.id);
+                }}
+              >
+                查看结构
+              </button>
             </Panel>
           ))}
         </div>
@@ -761,83 +1054,83 @@ function Projects({
           从正在学习的问题或计划交付的成果开始。
         </Empty>
       )}
-      {editing && (
-        <Modal title="编辑项目" close={() => setEditing(undefined)}>
-          <form
-            onSubmit={async (event) => {
-              event.preventDefault();
-              const updated = await action(
-                () =>
-                  api.updateProject(editing.id, {
-                    title: editing.title,
-                    goal: editing.goal,
-                    stage: editing.stage,
-                  }),
-                "项目已更新",
-              );
-              if (updated) setEditing(undefined);
-            }}
-          >
-            <Field label="项目名称">
-              <input
-                required
-                value={editing.title}
-                onChange={(event) =>
-                  setEditing({ ...editing, title: event.target.value })
-                }
-              />
-            </Field>
-            <Field label="学习或工作目标">
-              <textarea
-                rows={4}
-                value={editing.goal}
-                onChange={(event) =>
-                  setEditing({ ...editing, goal: event.target.value })
-                }
-              />
-            </Field>
-            <Field label="项目阶段" hint="修改阶段不会启动任务或切换对话模式。">
-              <select
-                value={editing.stage}
-                onChange={(event) =>
-                  setEditing({ ...editing, stage: event.target.value })
-                }
-              >
-                <option value="learning">学习</option>
-                <option value="exploration">探索</option>
-                <option value="prototype">原型</option>
-                <option value="work">工作</option>
-                <option value="completed">完成</option>
-              </select>
-            </Field>
-            <div className="form-actions spread">
-              <button
-                type="button"
-                className="danger"
-                disabled={busy}
-                onClick={async () => {
-                  if (
-                    !window.confirm(
-                      `删除“${editing.title}”及其所有记录？此操作无法撤销。`,
-                    )
-                  )
-                    return;
-                  await action(
-                    () => api.deleteProject(editing.id),
-                    "项目已删除",
-                  );
-                  setEditing(undefined);
-                }}
-              >
-                删除项目
-              </button>
-              <button className="primary" disabled={busy}>
-                保存项目
-              </button>
-            </div>
-          </form>
-        </Modal>
+      {creatingSpace && (
+        <CreateSpace
+          busy={savingSpace}
+          close={() => setCreatingSpace(false)}
+          create={createSpace}
+        />
       )}
     </>
+  );
+}
+
+function capabilityLabel(capability: Space["capabilities"][number]) {
+  return capability === "learning"
+    ? "Learning"
+    : capability === "reading"
+      ? "Reading"
+      : "Work";
+}
+
+function CreateSpace({
+  create,
+  close,
+  busy,
+}: {
+  create: (name: string, capabilities: string[]) => Promise<void>;
+  close: () => void;
+  busy: boolean;
+}) {
+  const [name, setName] = useState("");
+  const [capabilities, setCapabilities] = useState<string[]>([]);
+  const options = ["learning", "reading", "work"] as const;
+  return (
+    <Modal title="新建 Space" close={close}>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          void create(name.trim(), capabilities);
+        }}
+      >
+        <Field label="Space 名称">
+          <input
+            autoFocus
+            required
+            maxLength={200}
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            placeholder="例如：Model Experiment Space"
+          />
+        </Field>
+        <fieldset className="space-capabilities">
+          <legend>启用能力（可选）</legend>
+          {options.map((capability) => (
+            <label className="field" key={capability}>
+              <input
+                type="checkbox"
+                checked={capabilities.includes(capability)}
+                onChange={(event) => {
+                  setCapabilities((current) =>
+                    event.target.checked
+                      ? [...current, capability]
+                      : current.filter((value) => value !== capability),
+                  );
+                }}
+              />
+              <span>{capabilityLabel(capability)}</span>
+            </label>
+          ))}
+        </fieldset>
+        <div className="form-actions">
+          <button type="button" onClick={close}>
+            取消
+          </button>
+          <button className="primary" disabled={busy || !name.trim()}>
+            {busy ? "创建中…" : "创建 Space"}
+          </button>
+        </div>
+      </form>
+    </Modal>
   );
 }

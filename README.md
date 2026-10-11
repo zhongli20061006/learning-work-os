@@ -14,11 +14,15 @@ Set-Location 'E:\learning work'
 .\scripts\start.ps1
 ```
 
-打开 <http://127.0.0.1:8000>。`Ctrl+C` 停止 API 和 Worker。Python 3.11–3.13、Node 20.19+/22.12+、uv 和 Codex CLI 是本机前置依赖；安装脚本使用 `D:\pip_tmp` 保存依赖缓存。
+启动脚本会打开浏览器，通过本机私有入口建立连接；之后可直接访问 <http://127.0.0.1:8000>。已有服务运行时，执行 `.\scripts\open.ps1` 或打开 `data\control\open-learning-os-8000.html`。`Ctrl+C` 停止 API 和 Worker。Python 3.11–3.13、Node 20.19+/22.12+、uv 和 Codex CLI 是本机前置依赖；安装脚本使用 `D:\pip_tmp` 保存依赖缓存。
 
 首次使用，在「设置与用量」输入 DeepSeek API Key；Windows 下使用 DPAPI 保存到应用控制目录。也可复制 `.env.example` 为 `.env` 并设置 `LEARNING_OS_DEEPSEEK_API_KEY`。已存在的 `DEEPSEEK_API_KEY` 环境变量也可使用。浏览器只接收脱敏值。环境变量优先于界面保存的密钥。
 
-在「设置与用量」运行沙箱验证。仅在工作区读写、越界读写拒绝和网络拒绝全部通过时，Python 练习与 Codex 任务才能执行。验证失败时界面保留学习、对话、路线、记忆与源码阅读，并展示失败原因。程序不会自行设置 Windows 沙箱用户或放宽权限。本工作站 unelevated Codex 无法限制工作区外的读取，故上述真实探测失败，代码执行会保持禁用，直到原生沙箱能够通过探测。
+在「设置与用量」运行沙箱验证。Windows 默认采用 Codex MXC，分别验证离线与联网执行：任务目录可读写、目录外用户文件不可读写；离线模式拒绝连接，联网模式验证本地服务及 HTTPS。离线检查通过即可运行普通练习；联网检查通过后才能运行勾选联网的任务。验证绑定当前执行器和文件策略，有效期 24 小时；验证失败时保留学习和阅读功能并展示原因。程序不会自动设置 Windows 沙箱用户或修改用户的 Codex 配置。
+
+Python 练习默认离线，可勾选「允许此练习联网」练习 HTTP/API；Work 任务默认允许联网，可取消勾选。选择随 Run 保存，已授权的网络请求不重复询问；网络授权不扩大文件权限，原项目仍须验收后才应用修改。
+
+管理接口使用与模型凭据分离的本机访问凭据，存于执行任务无法读取的控制目录。公开页面不分发此凭据；联网任务无法通过应用 API 读取项目、导入宿主目录、修改预算或自行验收。启动入口通过 URL fragment 交给浏览器并立即清除，后续 API/SSE 请求自动带上凭据。
 
 ## 使用闭环
 
@@ -38,9 +42,10 @@ Set-Location 'E:\learning work'
 .\scripts\check.ps1
 .\backend\.venv\Scripts\python.exe scripts\verify_runtime.py --model
 .\backend\.venv\Scripts\python.exe scripts\verify_runtime.py --sandbox
+.\backend\.venv\Scripts\python.exe scripts\verify_execution.py
 ```
 
-最后两条会实际调用外部模型或本机 Codex。模型验证会使用配置的密钥并产生少量 API 用量。浏览器集成测试在 API 与 Worker 已启动时运行：
+`--model` 验证会使用配置的密钥并产生少量 API 用量。沙箱探测与练习验收使用本机 Codex，不调用模型；`verify_execution.py` 需要 API 和 Worker 已启动，覆盖正常运行、真实失败、联网、超时和取消。加上 `--coding` 会使用现有模型预算，在临时项目验证代码修改、测试和验收应用。浏览器集成测试在 API 与 Worker 已启动时运行：
 
 ```powershell
 Set-Location 'E:\learning work\web'
@@ -49,10 +54,10 @@ npm run test:e2e
 
 若 Playwright 对应 Chromium 未安装，先运行 `npx playwright install chromium`；也可用 `PLAYWRIGHT_CHROMIUM_EXECUTABLE` 指定已安装的兼容 Chromium 可执行文件。
 
-前端开发运行 `npm run dev`，Vite 在 5173 端口代理到本机 8000。修改前端后重新 `npm run build`，再启动正式入口。API 文档位于 <http://127.0.0.1:8000/docs>。
+前端开发运行 `npm run dev`，Vite 在 5173 端口代理到本机 8000；从项目根运行 `.\backend\.venv\Scripts\python.exe scripts\open_app.py --port 5173` 建立开发页面的本机连接。修改前端后重新 `npm run build`，再启动正式入口。API 文档位于 <http://127.0.0.1:8000/docs>；直接调用管理接口需读取本机私有凭据并设置 `X-Learning-OS-Control`，不要将凭据写入代码、URL 查询参数或任务上下文。
 
 实际检查结果记录在 `docs/VERIFICATION.md`。若此前删除项目遗留孤立的私有调用正文和快照，先运行 `./backend/.venv/Scripts/python.exe scripts/prune_orphaned_data.py` 预览；附加 `--apply` 后才执行清理，用量及日期价格记录会保留。
 
-产品范围见 `docs/PRODUCT.md`，工程架构见 `docs/ARCHITECTURE.md`，接口见 `docs/API_CONTRACT.md`，实施计划见 `docs/DEVELOPMENT_PLAN.md`。
+项目开发约束及 Codex 指令入口见 [项目宪法](AGENTS.md)。产品范围见 `docs/PRODUCT.md`，工程架构见 `docs/ARCHITECTURE.md`，接口见 `docs/API_CONTRACT.md`，实施计划见 `docs/DEVELOPMENT_PLAN.md`。
 
 首版实现编程学习与 Collaborative Work。英语、语音、完整科研阅读、知识图谱、更多 Provider／执行器、多用户和付费订阅属于后续版本。原生沙箱约束文件与网络，不提供容器级 CPU／内存隔离。

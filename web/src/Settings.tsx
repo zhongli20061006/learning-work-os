@@ -414,6 +414,9 @@ function RuntimeSummary({ runtime }: { runtime: RuntimeStatus }) {
     runtime.sandbox_ready === true ||
     runtime.execution_enabled === true ||
     runtime.ready === true;
+  const networkVerified =
+    runtime.network_execution_enabled === true ||
+    runtime.network_ready === true;
   const reason =
     typeof runtime.error === "string"
       ? runtime.error
@@ -427,6 +430,12 @@ function RuntimeSummary({ runtime }: { runtime: RuntimeStatus }) {
   return (
     <div className={`runtime-summary ${verified ? "verified" : ""}`}>
       <strong>{verified ? "原生沙箱检测已通过" : "执行环境尚未验证"}</strong>
+      {verified && (
+        <p>
+          普通练习可运行；
+          {networkVerified ? "联网任务可运行。" : "联网任务尚未通过检测。"}
+        </p>
+      )}
       <p>{reason || "查看环境详情，了解 Codex 可用性和沙箱检测结果。"}</p>
     </div>
   );

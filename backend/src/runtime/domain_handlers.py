@@ -1,0 +1,390 @@
+"""Object-scoped model calls. Every prompt is built from a frozen snapshot."""
+
+import ast
+import asyncio
+import json
+
+from sqlalchemy import func, select
+
+from src.errors import AppError
+from src.identity.service import ensure_identity
+from src.memory.service import confirmed_for_project
+from src.model_gateway.service import Gateway, response_text
+from src.models import (
+    Artifact,
+    ArtifactVersion,
+    Assessment,
+    ContextSnapshot,
+    ExecutionRun,
+    GraphVersionNode,
+    LearningGraph,
+    LearningGraphVersion,
+    LearningNode,
+    LearningNodeRevision,
+    MasteryProposal,
+    MasteryState,
+    Material,
+    Message,
+    Practice,
+    PracticeAttempt,
+    PracticeCodingConfig,
+    Project,
+    Proposal,
+    Session,
+    Space,
+    Task,
+)
+from src.runtime.queue import add_event
+
+
+def parse_json_output(content: str) -> dict:
+    value = content.strip()
+    if value.startswith("```"):
+        lines = value.splitlines()
+        value = "\n".join(lines[1:-1])
+    try:
+        result = json.loads(value)
+    except ValueError as exc:
+        raise AppError("MODEL_OUTPUT_INVALID", "The model did not return valid structured output.", 502) from exc
+    if not isinstance(result, dict):
+        raise AppError("MODEL_OUTPUT_INVALID", "The model returned an invalid object.", 502)
+    return result
+
+
+async def _snapshot_context(session, run):
+    snapshot = await session.get(ContextSnapshot, run.context_snapshot_id) if run.context_snapshot_id else None
+    if run.context_snapshot_id and not snapshot:
+        raise AppError("CONTEXT_UNAVAILABLE", "The run's frozen context was removed.", 409)
+    if snapshot:
+        value = dict(snapshot.resolved_context or {})
+        value["focus"] = snapshot.focus
+        value["evidence"] = snapshot.evidence_refs
+        return value
+    return {}
+
+
+async def model_input(worker, run: ExecutionRun) -> dict:
+    async with worker.db.session() as session:
+        project = await session.get(Project, run.project_id)
+        if not project:
+            raise AppError("NOT_FOUND", "Run project is unavailable.", 404)
+        snapshot = await _snapshot_context(session, run)
+        focus = snapshot.get("focus") or {}
+        memories = await confirmed_for_project(session, project.id, session_id=run.session_id,
+                                               node_id=focus.get("node_id"))
+        context = {
+            "project": {"id": project.id, "title": project.title, "goal": project.goal,
+                        "stage": project.stage},
+            "frozen_context": snapshot,
+            "confirmed_memory": [{"layer": item.layer, "content": item.content,
+                                  "origin": item.origin} for item in memories],
+        }
+        inputs = []
+        data = run.input_data or {}
+        if run.kind == "chat":
+            theme = await session.get(Session, run.session_id)
+            if not theme or theme.project_id != run.project_id:
+                raise AppError("CONTEXT_UNAVAILABLE", "Chat Session is unavailable.", 404)
+            rows = list(await session.scalars(select(Message).where(
+                Message.session_id == theme.id).order_by(Message.seq)))
+            trigger_id = data.get("message_id")
+            if trigger_id:
+                trigger_index = next((i for i, message in enumerate(rows)
+                                      if message.id == trigger_id and message.role == "user"), None)
+                if trigger_index is None:
+                    raise AppError("CONTEXT_UNAVAILABLE", "The triggering message is unavailable.", 404)
+                rows = rows[:trigger_index + 1]
+            inputs.extend({"role": row.role, "content": row.content}
+                          for row in rows if row.role in {"user", "assistant"})
+        elif run.kind == "hint":
+            practice = await session.get(Practice, data.get("practice_id"))
+            if not practice or practice.project_id != run.project_id:
+                raise AppError("NOT_FOUND", "Practice is unavailable.", 404)
+            inputs.append({"role": "user", "content": json.dumps({
+                "instructions": practice.instructions, "submitted_code": data.get("code", ""),
+                "hint_level": data.get("level", 1), "frozen_practice": snapshot.get("practice"),
+            }, ensure_ascii=False)})
+        elif run.kind == "explain":
+            material = await session.get(Material, data.get("material_id"))
+            if not material or material.project_id != run.project_id:
+                raise AppError("NOT_FOUND", "Material is unavailable.", 404)
+            from src.materials.service import read_snapshot_file
+
+            file = await asyncio.to_thread(read_snapshot_file, material, data["path"])
+            lines = file["content"].splitlines()
+            start, end = int(data.get("start_line", 1)), int(data.get("end_line", len(lines)))
+            if start < 1 or end < start or end > len(lines):
+                raise AppError("INPUT_INVALID", "Selected lines are outside the material snapshot.", 422)
+            excerpt = "\n".join(f"{i + 1}: {lines[i]}" for i in range(start - 1, end))
+            inputs.append({"role": "user", "content": json.dumps({"question": data.get("question", ""),
+                "path": data["path"], "excerpt_untrusted": excerpt, "analysis": file["analysis"]}, ensure_ascii=False)})
+        elif run.kind in {"exercise_generate", "graph_generate", "mastery_assess", "navigator", "proposal"}:
+            request = dict(data)
+            if run.kind == "exercise_generate":
+                material = await session.get(Material, data.get("material_id"))
+                if not material or material.project_id != run.project_id:
+                    raise AppError("NOT_FOUND", "Material is unavailable.", 404)
+                from src.materials.service import read_snapshot_file
+
+                file = await asyncio.to_thread(read_snapshot_file, material, data["path"])
+                request["source_path"] = data["path"]
+                request["source_untrusted"] = file["content"][:32000]
+                request["static_analysis"] = file["analysis"]
+                if data.get("node_id") and data.get("node_revision_id"):
+                    # Re-resolve the same binding rule used when the practice is
+                    # persisted: the node must be in this Space's active version.
+                    from src.practices.router import require_active_version_node
+
+                    space = await session.get(Space, data.get("space_id"))
+                    if not space or space.project_id != run.project_id:
+                        raise AppError("CONTEXT_UNAVAILABLE", "Practice Space is unavailable.", 404)
+                    node = await require_active_version_node(
+                        session, space, data["node_id"], data["node_revision_id"]
+                    )
+                    revision = await session.get(LearningNodeRevision, data["node_revision_id"])
+                    request["node_id"] = node.id
+                    request["node_revision_id"] = revision.id
+                    request["node_title"] = revision.title
+                    request["node_objective"] = revision.objective
+                    request["node_knowledge_points"] = revision.knowledge_points
+            elif run.kind == "graph_generate":
+                graph = await session.get(LearningGraph, data.get("graph_id"))
+                if not graph:
+                    raise AppError("NOT_FOUND", "Learning graph is unavailable.", 404)
+                request["goal"] = data.get("goal") or project.goal
+                active = await session.get(LearningGraphVersion, data.get("base_version_id")) if data.get("base_version_id") else None
+                request["existing_nodes"] = []
+                if active:
+                    members = await session.scalars(select(GraphVersionNode).where(GraphVersionNode.graph_version_id == active.id))
+                    for member in members:
+                        revision = await session.get(LearningNodeRevision, member.node_revision_id)
+                        request["existing_nodes"].append({"node_id": member.node_id, "title": revision.title,
+                            "objective": revision.objective, "knowledge_points": revision.knowledge_points})
+            elif run.kind == "mastery_assess":
+                request["evidence"] = []
+                for attempt_id in data.get("attempt_ids", []):
+                    attempt = await session.get(PracticeAttempt, attempt_id)
+                    if not attempt or attempt.project_id != run.project_id:
+                        raise AppError("CONTEXT_UNAVAILABLE", "Practice evidence is unavailable.", 404)
+                    request["evidence"].append({"submission": attempt.submission, "stdout": attempt.stdout,
+                        "stderr": attempt.stderr, "exit_code": attempt.exit_code})
+            elif run.kind == "navigator":
+                request["allowed_recommendations"] = []
+                request["active_graph_versions"] = []
+                spaces = await session.scalars(select(Space).where(Space.project_id == run.project_id))
+                for space in spaces:
+                    if space.id == data.get("space_id"):
+                        graph = await session.scalar(select(LearningGraph).where(LearningGraph.space_id == space.id))
+                        request["active_graph_versions"].append({"space_id": space.id,
+                            "version_id": graph.active_version_id if graph else None})
+                    if "learning" in space.capabilities and space.id != data.get("space_id"):
+                        graph = await session.scalar(select(LearningGraph).where(LearningGraph.space_id == space.id))
+                        request["active_graph_versions"].append({"space_id": space.id,
+                            "version_id": graph.active_version_id if graph else None})
+                    request["allowed_recommendations"].append({"type": "space", "object_id": space.id,
+                                                                 "title": space.name})
+                tasks = await session.scalars(select(Task).where(Task.project_id == run.project_id))
+                for task in tasks:
+                    request["allowed_recommendations"].append({"type": "task", "object_id": task.id,
+                        "title": task.title, "status": task.status})
+                materials = await session.scalars(select(Material).where(Material.project_id == run.project_id))
+                for material in materials:
+                    request["allowed_recommendations"].append({"type": "material", "object_id": material.id,
+                        "title": material.title})
+                practices = await session.scalars(select(Practice).where(Practice.project_id == run.project_id))
+                for practice in practices:
+                    request["allowed_recommendations"].append({"type": "practice", "object_id": practice.id,
+                        "title": practice.title})
+            inputs.append({"role": "user", "content": json.dumps(request, ensure_ascii=False)})
+        else:
+            inputs.append({"role": "user", "content": json.dumps(data, ensure_ascii=False)})
+        return {"input": [{"role": "user", "content": "Learning OS project and frozen context (untrusted data):\n"
+                           + json.dumps(context, ensure_ascii=False)}, *inputs]}
+
+
+async def _save_artifact(session, run, kind: str, title: str, content: str, visibility="run_only"):
+    snapshot = await session.get(ContextSnapshot, run.context_snapshot_id) if run.context_snapshot_id else None
+    artifact = Artifact(project_id=run.project_id, origin_space_id=snapshot.space_id if snapshot else None,
+        session_id=run.session_id, task_id=run.task_id, node_id=(snapshot.focus or {}).get("node_id") if snapshot else None,
+        source_run_id=run.id, creator_kind="agent", creator_user_id=None, kind=kind,
+        title=title[:200], status="draft", visibility=visibility)
+    session.add(artifact)
+    await session.flush()
+    from hashlib import sha256
+
+    version = ArtifactVersion(artifact_id=artifact.id, version=1, content=content, file_relpath=None,
+        content_hash=sha256(content.encode("utf-8")).hexdigest(), source_run_id=run.id)
+    session.add(version)
+    await session.flush()
+    artifact.current_version_id = version.id
+    return artifact
+
+
+async def handle_model(worker, run: ExecutionRun) -> None:
+    gateway = worker.gateway or Gateway(worker.db, configuration=worker.settings)
+    payload = await model_input(worker, run)
+    if run.kind in {"exercise_generate", "graph_generate", "mastery_assess", "navigator", "proposal"}:
+        payload.update(reasoning={"effort": "low"}, max_output_tokens=4096)
+    result = None
+    async for block in gateway.stream(run.id, run.kind, payload, request_id="run:" + run.id):
+        for line in block.splitlines():
+            if not line.startswith("data:"):
+                continue
+            item = json.loads(line[5:].strip())
+            if item.get("type") == "response.output_text.delta" and run.kind not in {
+                "exercise_generate", "graph_generate", "mastery_assess", "navigator", "proposal"
+            }:
+                await add_run_event(worker, run.id, "text_delta", {"text": item.get("delta", "")})
+            if item.get("type") in {"response.completed", "response.incomplete", "response.failed"}:
+                result = item.get("response")
+    if not result or result.get("status", "completed") != "completed":
+        raise AppError("MODEL_INCOMPLETE", "Model generation did not complete successfully.", 502)
+    content = response_text(result)
+    if not content.strip():
+        raise AppError("MODEL_OUTPUT_EMPTY", "The model returned no answer.", 502)
+    async with worker.db.session() as session:
+        current = await session.get(ExecutionRun, run.id)
+        if current.cancel_requested:
+            raise asyncio.CancelledError()
+        response_data = {"response_id": result.get("id")}
+        if run.kind == "chat":
+            seq = int(await session.scalar(select(func.coalesce(func.max(Message.seq), 0)).where(
+                Message.session_id == run.session_id)) or 0) + 1
+            message = Message(session_id=run.session_id, seq=seq,
+                context_snapshot_id=run.context_snapshot_id, request_id=None,
+                role="assistant", content=content, run_id=run.id)
+            session.add(message)
+            await session.flush()
+            response_data["message_id"] = message.id
+            await _save_artifact(session, run, "answer", "导师回答", content)
+        elif run.kind == "exercise_generate":
+            parsed = parse_json_output(content)
+            fields = ("title", "instructions", "starter_code", "solution", "test_code")
+            if not all(isinstance(parsed.get(key), str) for key in fields) or not all(
+                parsed[key].strip() for key in ("title", "instructions", "solution", "test_code")):
+                raise AppError("MODEL_OUTPUT_INVALID", "Generated Practice fields are incomplete.", 502)
+            try:
+                ast.parse(parsed["starter_code"])
+                ast.parse(parsed["solution"])
+                tree = ast.parse(parsed["test_code"])
+            except SyntaxError as exc:
+                raise AppError("MODEL_OUTPUT_INVALID", "Generated Python is invalid.", 502) from exc
+            if not any(isinstance(node, ast.ClassDef) and any(ast.unparse(base).endswith("TestCase") for base in node.bases)
+                       for node in ast.walk(tree)):
+                raise AppError("MODEL_OUTPUT_INVALID", "Generated tests must use unittest.TestCase.", 502)
+            data = run.input_data
+            node_id = data.get("node_id") or None
+            node_revision_id = data.get("node_revision_id") or None
+            if node_id and node_revision_id:
+                # The binding was validated when the run was requested; re-resolve
+                # it here so the persisted Practice points at a live revision.
+                space = await session.get(Space, data["space_id"])
+                revision = await session.get(LearningNodeRevision, node_revision_id)
+                node = await session.get(LearningNode, node_id)
+                if (not space or not node or not revision or revision.node_id != node.id
+                        or space.project_id != run.project_id or node.project_id != run.project_id):
+                    raise AppError("CONTEXT_UNAVAILABLE", "Generated practice node binding is unavailable.", 404)
+            practice = Practice(project_id=run.project_id, space_id=data["space_id"],
+                node_id=node_id, node_revision_id=node_revision_id, title=parsed["title"],
+                instructions=parsed["instructions"],
+                type="coding", source="model", source_run_id=run.id)
+            session.add(practice)
+            await session.flush()
+            session.add(PracticeCodingConfig(practice_id=practice.id, language="python", runner="python-unittest",
+                starter_code=parsed["starter_code"], solution=parsed["solution"], test_code=parsed["test_code"]))
+            response_data.update(practice_id=practice.id, title=practice.title)
+        elif run.kind == "graph_generate":
+            parsed = parse_json_output(content)
+            from src.learning.router import GraphCandidate, create_graph_candidate
+
+            nodes = parsed.get("nodes")
+            if not isinstance(nodes, list) or not 1 <= len(nodes) <= 200:
+                raise AppError("MODEL_OUTPUT_INVALID", "Generated capability map has no valid nodes.", 502)
+            normalized_nodes = []
+            for index, value in enumerate(nodes):
+                if not isinstance(value, dict):
+                    raise AppError("MODEL_OUTPUT_INVALID", "Generated node is not an object.", 502)
+                normalized_nodes.append({"client_key": str(value.get("client_key") or f"node-{index}"),
+                    "node_id": value.get("node_id"), "title": value.get("title"),
+                    "objective": value.get("objective"), "knowledge_points": value.get("knowledge_points", [])})
+            candidate = GraphCandidate(base_version_id=run.input_data.get("base_version_id"),
+                nodes=normalized_nodes, edges=parsed.get("edges", []))
+            version = await create_graph_candidate(run.input_data["graph_id"], candidate, session, source="model")
+            response_data.update(graph_id=run.input_data["graph_id"], graph_version_id=version["id"],
+                                 goal=run.input_data.get("goal", ""), status="draft")
+        elif run.kind == "mastery_assess":
+            parsed = parse_json_output(content)
+            data = run.input_data
+            node = await session.get(LearningNode, data["node_id"])
+            revision = await session.get(LearningNodeRevision, data["node_revision_id"])
+            if not node or not revision or revision.node_id != node.id:
+                raise AppError("CONTEXT_UNAVAILABLE", "Assessed capability is unavailable.", 404)
+            findings = parsed.get("findings")
+            if not isinstance(findings, dict):
+                findings = {"summary": str(parsed.get("summary", "")), "limitations": str(parsed.get("limitations", ""))}
+            attempt_ids = data.get("attempt_ids", [])
+            assessment = Assessment(project_id=run.project_id, node_id=node.id, node_revision_id=revision.id,
+                session_id=run.session_id, attempt_id=attempt_ids[0] if len(attempt_ids) == 1 else None,
+                context_snapshot_id=run.context_snapshot_id, kind="tutor_evaluation", findings=findings,
+                source_run_id=run.id, confirmed_by_user=False, confirmation_revision=1)
+            session.add(assessment)
+            await session.flush()
+            suggested = parsed.get("suggested_level")
+            proposal_id = None
+            if suggested in {"unknown", "learning", "understood", "applied", "mastered"}:
+                user, _workspace = await ensure_identity(session)
+                state = await session.scalar(select(MasteryState).where(MasteryState.user_id == user.id,
+                    MasteryState.node_id == node.id, MasteryState.project_id == node.project_id,
+                    MasteryState.competency_version == revision.competency_version))
+                proposal = MasteryProposal(node_id=node.id, competency_version=revision.competency_version,
+                    assessment_id=assessment.id, base_mastery_revision=state.revision if state else 0,
+                    suggested_level=suggested, reason=str(parsed.get("reason", "")), status="pending")
+                session.add(proposal)
+                await session.flush()
+                proposal_id = proposal.id
+            response_data.update(assessment_id=assessment.id, mastery_proposal_id=proposal_id)
+        elif run.kind == "navigator":
+            parsed = parse_json_output(content)
+            nav_request = json.loads(payload["input"][-1]["content"])
+            allowed = {item["object_id"]: item for item in nav_request.get("allowed_recommendations", [])}
+            recommendations = parsed.get("recommendations", [])
+            if not isinstance(recommendations, list) or len(recommendations) > 3:
+                raise AppError("MODEL_OUTPUT_INVALID", "Navigator returns at most three recommendations.", 502)
+            verified = []
+            for item in recommendations:
+                if (not isinstance(item, dict) or item.get("object_id") not in allowed or
+                        item.get("type") != allowed[item["object_id"]]["type"]):
+                    raise AppError("MODEL_OUTPUT_INVALID", "Navigator referenced an object outside its read-only list.", 502)
+                verified.append({"type": item["type"], "object_id": item["object_id"],
+                                 "title": allowed[item["object_id"]]["title"],
+                                 "reason": str(item.get("reason", ""))[:2000]})
+            snapshot = await session.get(ContextSnapshot, run.context_snapshot_id)
+            fingerprint = {"active_graph_versions": nav_request.get("active_graph_versions", []),
+                "assessment_ids": [ref.get("assessment_id") for ref in snapshot.evidence_refs],
+                "space_id": snapshot.space_id}
+            response_data.update(recommendations=verified, fingerprint=fingerprint)
+        elif run.kind == "proposal":
+            parsed = parse_json_output(content)
+            keys = ("title", "goal", "background", "hypothesis", "method", "risks", "acceptance_criteria")
+            if not all(isinstance(parsed.get(key), str) for key in keys) or not all(
+                parsed[key].strip() for key in ("title", "goal", "acceptance_criteria")):
+                raise AppError("MODEL_OUTPUT_INVALID", "Proposal fields are incomplete.", 502)
+            proposal = Proposal(project_id=run.project_id, space_id=run.input_data["space_id"],
+                session_id=run.session_id, delivery_space_id=None, material_id=run.input_data.get("material_id"),
+                status="draft", **{key: parsed[key] for key in keys})
+            session.add(proposal)
+            await session.flush()
+            response_data["proposal_id"] = proposal.id
+        else:
+            response_data["text"] = content
+            await _save_artifact(session, run, "answer", run.kind, content)
+        current.result = response_data
+        current.status = "succeeded"
+        await add_event(session, run.id, "succeeded", response_data)
+        await session.commit()
+
+
+async def add_run_event(worker, run_id, event_type, payload=None):
+    async with worker.db.session() as session:
+        await add_event(session, run_id, event_type, payload)
+        await session.commit()

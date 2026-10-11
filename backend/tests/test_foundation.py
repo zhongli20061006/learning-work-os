@@ -14,8 +14,11 @@ def test_project_and_candidate_persist_across_engine_restart(tmp_path):
         path = tmp_path / "learning.db"
         db = Database(f"sqlite+aiosqlite:///{path.as_posix()}")
         await db.create_tables()
+        from src.identity.service import ensure_identity
+
         async with db.session() as session:
-            project = Project(title="AI Agent", goal="学会使用工具")
+            _user, workspace = await ensure_identity(session)
+            project = Project(workspace_id=workspace.id, title="AI Agent", goal="学会使用工具")
             session.add(project)
             await session.flush()
             project_id = project.id
@@ -41,8 +44,11 @@ def test_database_prevents_overlapping_project_writers(tmp_path):
     async def scenario():
         db = Database(f"sqlite+aiosqlite:///{(tmp_path / 'writers.db').as_posix()}")
         await db.create_tables()
+        from src.identity.service import ensure_identity
+
         async with db.session() as session:
-            project = Project(title="Writer boundary", goal="")
+            _user, workspace = await ensure_identity(session)
+            project = Project(workspace_id=workspace.id, title="Writer boundary", goal="")
             session.add(project)
             await session.flush()
             project_id = project.id
