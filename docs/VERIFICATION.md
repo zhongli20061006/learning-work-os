@@ -1,5 +1,181 @@
 # Learning OS 验证与验收记录
 
+## W1 安装前置排查（2026-10-13；等待普通启动对照）
+
+用户对上一轮 W1 方案明确回复“OK，开始吧”，授权 W1；W2/W3、宿主 elevated、
+系统/发行版设置或正式切换没有获准。当前进展见
+[活动计划 W1 记录](superpowers/plans/2026-10-09-v0.3-domain-upgrade.md)。
+
+1. **完成内容**：已建立可复现的项目 Python→WSL 只读脚本，并定位到当前诊断工具环境中
+   Python 与 PowerShell 的原生 token 标记差异；普通启动尚未对照，未宣布根因全部查明。
+2. **修改范围**：本记录、活动计划及忽略目录 `data/control/sandbox-wsl-w1-20261013`；
+   未改业务模块/启动器，未安装 Linux Codex、添加服务或切换执行器。
+3. **检查结果**：项目 Python 是普通安装的 3.11.4 / 64 位，GetCurrentPackageFullName
+   返回 15700（没有包身份）。筛选环境、句柄处理不改变拒绝访问；`host_launch.py direct`
+   外层退出 1；一次隐藏 Start-Process 对照也退出 1。内部 WSL 都返回
+   4294967295 / Wsl/E_ACCESSDENIED，双向通信前置未通过、未运行。
+   `token-comparison.json` 实际显示 Python TokenIsSandboxed=1、PowerShell=0，
+   两者 restricted=0/AppContainer=0/elevated=1。这纠正了“非受限且管理员就等于无沙箱”的
+   不充分判断，不能由此推定正式 Worker 同样失败。脚本 syntax/记录/保护检查另有本轮证据；
+   没有业务实现变化，不重跑业务回归。
+4. **需要的用户操作**：在普通 PowerShell（非 Codex 内终端）执行以下一条只读命令：
+
+   ```powershell
+   & 'E:\learning work\backend\.venv\Scripts\python.exe' -I -B 'E:\learning work\data\control\sandbox-wsl-w1-20261013\host_launch.py' external
+   ```
+
+   预期结果保存到该目录 external.json；只需反馈已运行，无需提供日志或凭据。
+   必须由本 agent 读取内部 exit_code/token/严格 nonce 结果，不能由外层命令成功替代。
+5. **已知问题**：当前工具环境的启动门未通过，普通环境及全部 Linux Codex 边界未验证。
+   [类似用户报告](https://github.com/openai/codex/issues/21470) 支持调查方向，不是本机已确诊
+   原因；[Microsoft token API](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ne-winnt-token_information_class)
+   是接口依据。本轮未变更 token 或采用绕过系统限制的启动方式。
+6. **风险与回退**：目前没有安装/模型/任务/正式数据增量；本轮 baseline 保留文档原状及
+   日常文件/WSL 配置保护信息。撤销仅限精确文档增量和本批新增诊断项，不覆盖业务数据。
+7. **当前状态**：**WAITING_FOR_EXTERNAL_LAUNCH_EVIDENCE**；W1 已批准、尚未完成。
+   安装/原生隔离验证等待必要外部证据，W2/W3 未开始；正式执行继续停用。
+
+## WSL 候选评估（2026-10-13；接入未批准）
+
+用户要求“可以考虑 wsl 方案，电脑上也有”。本轮授权为读取现有环境和准备方案，
+不是安装、执行器切换、网络暴露或正式 Run 授权。具体候选、批次及停止门见
+[活动计划末尾](superpowers/plans/2026-10-09-v0.3-domain-upgrade.md)。
+
+1. **完成内容**：确认本机 WSL 2.7.11.0、Ubuntu WSL2；通过 PowerShell 启动 Ubuntu
+   读取公开环境信息。Ubuntu 26.04 LTS 中已有 bubblewrap 0.11.1、Node 22.23.2、
+   Python 3.14.4；PATH 未发现 Linux Codex 或 pwsh。bubblewrap 的合成命名空间启动退出 0。
+   官方同版本 `rust-v0.162.0-alpha.17.2` Linux x64 musl 包存在，压缩包 111,435,698 字节，
+   发布元信息的 SHA-256 为 `e537d5467761567f355f515187a6258c0e4c9d4039fbd23b7cff8c4048f2cdd1`；
+   只读取元信息，未下载、安装或运行 Linux Codex。基础可用不等于接入完成。
+2. **修改范围**：本记录、活动计划，以及忽略目录
+   `data/control/sandbox-wsl-assessment-20261013` 中的评估/官方包元信息、文档保护基线和哈希。
+   未修改业务源码、正式库、日常 Codex 配置/登录/程序、Ubuntu 配置或全局 WSL 设置。
+   Ubuntu 从 Stopped 启动供检查；没有结束它的共享服务、执行 `wsl --shutdown` 或触碰 Docker。
+3. **本轮检查**：`wsl --version`、直接 PowerShell 的 `wsl --list --verbose` 和
+   `wsl -d Ubuntu --exec /usr/bin/id` 均退出 0；Linux 只读 Python 盘点退出 0；
+   `/usr/bin/bwrap --unshare-all ... /usr/bin/true` 的内部/外部退出均 0。
+   项目 `.venv` Python 的 `subprocess.run` 启动 WSL 列表/身份检查实际返回
+   **4294967295，Wsl/E_ACCESSDENIED**；使用绝对 wsl.exe、CREATE_NO_WINDOW 或空 stdin
+   仍失败。Python 当前令牌 elevated=true、restricted=false、AppContainer=false，
+   因此不能简单归为“没有管理员权限”；原因及正式 Worker 环境尚未验证。
+   最初盘点包装器还因 Windows GBK 输出替换字符失败（外层退出 1）；随后诊断输出改为 ASCII JSON，
+   没有修改产品处理逻辑。模型/业务 Run/安装/系统沙箱初始化均 0；无业务变更，未重跑业务套件。
+4. **用户核对指南**：阅读活动计划的 WSL 前置门、首批范围与回退条款；本轮不需操作业务数据。
+   日常 Codex 三个文件哈希与此前保护基线相同，只证明文件未变，不证明全部日常功能已验收。
+5. **已知问题**：Python→WSL 启动链阻断接入；Linux Codex 原生边界未测。
+   当前 Ubuntu 挂载 Windows 盘且 Windows 程序互操作开启；不能把 WSL 本身当作私有文件隔离。
+   WSL 使用 NAT，当前 Windows Gateway 的 127.0.0.1 地址不能直接照搬；未尝试访问正式 Gateway
+   或管理 API。Linux Python 与 Windows 解释器版本、路径、大小写及依赖可能不同，需另验证。
+6. **风险与回退**：本轮只有证据和文档增量，无安装/业务数据增量；文档原状在本轮 baseline。
+   只撤销本轮精确增量，不覆盖之前提案或未跟踪 `learning work/`。后续候选只允许任务专用目录，
+   不改 .wslconfig、Ubuntu 的 /etc/wsl.conf、默认用户、sudo、Windows 账户/ACL/防火墙；
+   需要这些更改时另报方案。不能承诺共享 WSL 的资源和网络对日常工具绝无影响。
+7. **当前状态**：评估 **WAITING_FOR_USER_ACCEPTANCE**；WSL 安装/接入批次未批准。
+   A 的 elevated 就绪阻断和 R 未批准状态保留，B/C 未开始；正式执行继续停用。
+
+参考：[OpenAI WSL](https://learn.chatgpt.com/docs/windows/wsl)、
+[Linux 沙箱前提](https://learn.chatgpt.com/docs/sandboxing)、
+[Codex App Server](https://learn.chatgpt.com/docs/app-server)、
+[Microsoft WSL 设置作用域](https://learn.microsoft.com/en-us/windows/wsl/wsl-config)、
+[WSL NAT 与 localhost](https://learn.microsoft.com/en-us/windows/wsl/networking)、
+[同版本官方安装包](https://github.com/openai/codex/releases/tag/rust-v0.162.0-alpha.17.2)。
+
+## updateRequired 只读定位（2026-10-13；处理方案待批准）
+
+用户引用 A 报告中的“先定位具体更新内容，再提出环境处理与回退方案”，要求“那先做这一步吧”。
+本轮只做定位与方案，不初始化、不解密旧账户凭据、不做登录校验，不改变机器权限或正式执行。
+
+1. **完成内容**：取得官方 `rust-v0.162.0-alpha.17.2` 标签，commit
+   `f04373e4fb0767b92277665293da747bcc0cb27c`，与本机 CLI 版本一致。
+   [readiness 源码](https://github.com/openai/codex/blob/f04373e4fb0767b92277665293da747bcc0cb27c/codex-rs/app-server/src/request_processors/windows_sandbox_processor.rs#L317)
+   显示 elevated 初始化不完整时返回 updateRequired；
+   [初始化检查](https://github.com/openai/codex/blob/f04373e4fb0767b92277665293da747bcc0cb27c/codex-rs/windows-sandbox-rs/src/identity.rs#L79)
+   先核对当前 CODEX_HOME 的版本 5 marker，再核对账户凭据等。本项目独立 HOME 两者均缺失，
+   **marker 缺失已足够解释状态**。该返回值不要求升级 Windows 或 CLI；后续执行兼容性仍未验证。
+2. **修改范围**：本记录、活动计划，以及 `data/control/sandbox-update-readonly-20261013`
+   内的 `confirm_diagnosis.py`、8 个主要官方源文件/辅助参考、机器公开元信息和诊断结果。
+   未修改业务源码、正式 DB、.env、日常配置/登录/共用程序，未初始化系统，未提交/发布。
+3. **本轮验证**：根目录 `.\backend\.venv\Scripts\python.exe -B
+   data/control/sandbox-update-readonly-20261013/confirm_diagnosis.py` **退出 0**，结果如下。
+
+   | 检查 | 实测 | 证明及限制 |
+   | --- | --- | --- |
+   | 官方源码来源 | 8 个文件 Git blob SHA-1 与版本标签树一致 | 同版本源码分支；非其它用户 issue 的推断 |
+   | 实际候选配置/RPC | elevated，规则严格匹配，readiness=updateRequired | 本轮重新复核；只读 RPC，无 command/exec |
+   | 独立 HOME 工件 | marker 和 sandbox_users.json 均不存在 | 初始化完整性首项失败；没有伪造标记 |
+   | 日常 marker/旧错误 | 2026-09-30 的空标记与防火墙拒绝访问 | 历史遗留，不作为本轮新失败 |
+   | 机器环境 | 25H2 / 26200.9457；两账户 enabled，服务 running；检查进程有管理员令牌，Firewall LocalPolicyModifyState=0 | 不证明实际 setup 或私有拒读已通过 |
+   | 日常 config/auth/codex.exe 哈希 | 三者与本轮开始一致 | 保护文件核对，不证明全部日常交互 |
+   | setup/model/command；解密/登录次数 | 全部 0 | 未发生这些动作，不产生模型费用 |
+   | 私有拒读、其它原生边界、密码恢复 | 未运行/未验证 | 不将源码支持或配置识别写成执行通过 |
+
+   原 raw 源码 URL 因路径移动/访问返回 404，未当作有效引用；通过官方版本标签树和 Git blob API
+   获取并校验实际文件。没有业务实现变化，pytest/Ruff/前端构建/E2E 未重跑。
+4. **用户验收指南**：读取[活动计划的新定位与 R 方案](superpowers/plans/2026-10-09-v0.3-domain-upgrade.md)，
+   重点核对初始化目标、机器级账户影响、恢复能力不足即停止和授权范围；不需要操作正式数据，
+   不发送凭据。诊断结果为 `diagnosis.json`，机器元信息为 `host-facts.json`。
+5. **已知问题**：补初始化会涉及机器级共享账户；
+   [账户配置源码](https://github.com/openai/codex/blob/f04373e4fb0767b92277665293da747bcc0cb27c/codex-rs/windows-sandbox-rs/src/setup_provisioning/sandbox_users.rs#L66)
+   的更新路径会生成新密码并更新既有账户。独立 HOME 不能隔离这一系统后果。旧加密账户凭据文件
+   存在，但未读取正文、解密或验证是否匹配当前密码；恢复有效性未知，不能直接承诺可无损初始化。
+   当前编码 Run 各自使用独立 CODEX_HOME；初始化本轮诊断目录不等于完成生产接入。
+   B 仍需单独处理初始化责任与 Run 隔离，不能每个 Run 自动重设机器账户。
+6. **风险与回退**：本轮仅只读检查与证据写入；文档 baseline 已保留，无系统/DB 回退需求。
+   推荐 R 先做受保护备份及旧 Windows 账户凭据恢复检查，任何前置失败不初始化；通过且用户
+   明确批准后，再用官方 CLI 初始化独立 HOME 并续做 A 合成边界。ACL/防火墙按具体项恢复，
+   密码必须用事前验证有效的旧值恢复，不能靠复制配置文件回退。完整范围、命令与边界在活动计划，
+   R 仍待批准，不把当前进程拥有管理员权限当成操作授权。
+7. **当前状态**：本轮只读定位 **WAITING_FOR_USER_ACCEPTANCE**；A 仍
+   **BLOCKED_AT_READINESS**。R 未执行，B/C 未开始，真实执行入口没有放行。
+
+## 沙箱权限对齐 A：只读就绪检查阻断（2026-10-13）
+
+用户先要求放宽至普通 Codex 的开发文件权限，随后明确要求继续保护 Learning OS 的数据库、
+模型密钥和浏览器管理凭据，并回复“OK，开始吧”批准[活动计划 A 批次](superpowers/plans/2026-10-09-v0.3-domain-upgrade.md)。
+本轮仅允许合成文件与独立环境验证，不授权机器级初始化、业务接入或正式执行放行。
+
+1. **本批实际内容**：当前 CLI 为 `0.162.0-alpha.17.2`。独立 App Server 的有效设置选择
+   `elevated`，识别广泛只读、任务目录写入与私有路径 deny，配置值匹配，profile allowed=true。
+   `windowsSandbox/readiness` 返回 **updateRequired**，未达到执行前置条件。本轮没有发送
+   command/exec，没有读取真实私有文件来测试，也没有系统 setup 或模型请求。
+2. **修改范围**：仅本记录、活动计划及忽略目录 `data/control/sandbox-align-20261013` 内的
+   `inspect_elevated.py`、合成哨兵、独立 CODEX_HOME 与诊断结果。业务代码/正式 DB/.env/日常
+   Codex 配置及登录/共用程序未修改，没有重启正式服务或执行 Git 提交/发布。
+3. **本轮验证**：根目录运行 `.\backend\.venv\Scripts\python.exe -B
+   data\control\sandbox-align-20261013\inspect_elevated.py`，首次外层沙箱内 **退出 1**，
+   子进程 `3221225794`（0xC0000142，DLL 初始化失败）。经执行审批在外层沙箱之外运行仅含
+   只读 RPC 的同一脚本后能启动；诊断比较曾受可选 null 字段影响，按实际语义修正并保留失败记录。
+   最终 **退出 0**，实际结果如下；该退出码不代表原生边界通过。
+
+   | 检查 | 本轮实测 | 证据范围 |
+   | --- | --- | --- |
+   | config/read 与 profile/list | elevated；有效规则匹配；allowed=true | 只证明配置识别，未证明隔离执行 |
+   | windowsSandbox/readiness | updateRequired | 执行前置条件未满足；未确定具体更新内容 |
+   | command/exec / setup / model 调用数 | 0 / 0 / 0 | 未进行任务执行、系统初始化或付费模型验证 |
+   | 日常 config.toml、auth.json、codex.exe 前后哈希 | 全部相同 | 文件保护核对；不替代日常 Codex 全部产品实测 |
+   | 普通读取、私有拒读、越界拒写、L0、网络、超时/终止、输出上限 | 未运行 | 因 readiness 门禁停止，全部未验证 |
+   | pytest/Ruff/前端构建/E2E | 未运行 | 业务实现未变化，不用无关绿套件替代原生证据 |
+
+4. **用户核对指南**：读取本节及 `inspection.json`，预期 `status=blocked_at_readiness`、
+   `readiness.status=updateRequired`、`protected_files_unchanged=true`，三类调用数均 0。
+   本批不需要启动应用或操作正式数据；Python/Coder/Apply 没有放行，其它功能验收独立继续。
+   若日常登录/配置异常或执行入口意外放行，反馈入口与错误，不发送凭据。
+5. **已知阻断**：elevated 未就绪，A 未达到可接入验收标准。协议仅给状态枚举，没有说明需更新
+   的具体配置/组件；没有据此认定 Windows 需要升级或管理员初始化一定有效。现有日常
+   `.sandbox/setup_error.json` 的防火墙拒绝访问是历史记录，不是本轮系统操作或根因证明。
+6. **风险与回退**：本批 App Server 已关闭，正式数据及日常文件保持原状；只读 RPC 检查未修改
+   系统账户、ACL 或防火墙。更新前文档保存在本轮 `baseline`；回退仅核对本批文档增量，不动
+   既有提案、未跟踪目录、业务和费用增量。诊断与证据保留在忽略目录，没有数据库回退需求。
+   后续须先定位具体更新与恢复边界，再提出环境处理方案；机器级变更和 B/C 仍未批准。
+7. **当前状态**：**BLOCKED_AT_READINESS**，本批未达验收标准；按计划停止，不进入后续接入，
+   不将只读检查成功写成沙箱恢复、隔离有效或用户产品验收通过。
+
+证据：`inspection.json`、`candidate-profile.json`、`protected-before.json`、`protected-after.json`、
+`inspection-outer-sandbox-failed.json`、`inspection-profile-format.json`、`inspection-first-readiness.json`。
+只读官方核对：[Windows sandbox](https://learn.chatgpt.com/docs/windows/windows-sandbox)、
+[App Server](https://learn.chatgpt.com/docs/app-server)。官方说明 elevated 初始化需要管理员批准，
+但本机 updateRequired 的具体更新与撤销范围未由这些资料确定。
+
 ## 正式验收进程启动（2026-10-13；等待用户实际验收）
 
 用户明确要求“把全功能可用的进程拉起来，我先验收其它功能”。本次授权覆盖正式本机 API/Worker 的补丁加载、前端构建同步和打开验收入口；继续保留 Python/Coder/Apply 的沙箱门禁，不调用正式 probe，不扩展到下一开发阶段、付费模型测试、Git 提交或公开发布。

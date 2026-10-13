@@ -300,3 +300,80 @@ def test_entirely_skipped_suite_does_not_pass():
 
     output = 'LEARNING_OS_TEST_REPORT:n:{"discovered":1,"tests_run":1,"success":true,"failures":0,"errors":0,"skipped":1}'
     assert completed_test_report({"exit_code": 0, "stdout": output, "stderr": ""}, "n")["status"] == "failed"
+
+
+def test_truncated_structured_output_keeps_the_complete_prefix():
+    """A provider response cut off at max_output_tokens still carries usable content.
+
+    The status is `incomplete` with `incomplete_details.reason = max_output_tokens`
+    (DeepSeek Responses API contract). Discarding the whole response made ability-map
+    generation fail with a generic error and no candidate, while the complete nodes
+    were already present in the truncated prefix.
+    """
+    from src.runtime.domain_handlers import recover_truncated_structured_output
+
+    content = (
+        '{"goal":"g","nodes":['
+        '{"client_key":"a","title":"A","objective":"oa"},'
+        '{"client_key":"b","title":"B","objective":"ob"},'
+        '{"client_key":"c","title":"C","objec'
+    )
+    response = {
+        "id": "r-1",
+        "status": "incomplete",
+        "incomplete_details": {"reason": "max_output_tokens"},
+        "output": [{"type": "message", "content": [{"type": "output_text", "text": content}]}],
+    }
+    recovered = recover_truncated_structured_output(response, limit=4096)
+    assert recovered["goal"] == "g"
+    assert [node["client_key"] for node in recovered["nodes"]] == ["a", "b"]
+    assert recovered["_truncated"] is True
+
+
+def test_truncated_output_without_usable_content_reports_the_limit():
+    """When nothing parseable survives, the error must name the real cause."""
+    from src.errors import AppError
+    from src.runtime.domain_handlers import recover_truncated_structured_output
+
+    response = {
+        "id": "r-2",
+        "status": "incomplete",
+        "incomplete_details": {"reason": "max_output_tokens"},
+        "output": [{"type": "message", "content": [{"type": "output_text", "text": '{"goal":"g","nodes":[{"tit'}]}],
+    }
+    with pytest.raises(AppError) as error:
+        recover_truncated_structured_output(response, limit=4096)
+    assert error.value.code == "MODEL_OUTPUT_TRUNCATED"
+    assert "4096" in error.value.message
+
+
+def test_content_filtered_response_is_not_reported_as_truncation():
+    """`incomplete` for a content filter is a different cause and must stay distinct."""
+    from src.errors import AppError
+    from src.runtime.domain_handlers import recover_truncated_structured_output
+
+    response = {
+        "id": "r-3",
+        "status": "incomplete",
+        "incomplete_details": {"reason": "content_filter"},
+        "output": [{"type": "message", "content": [{"type": "output_text", "text": '{"goal":"g","nodes":[]}'}]}],
+    }
+    with pytest.raises(AppError) as error:
+        recover_truncated_structured_output(response, limit=4096)
+    assert error.value.code == "MODEL_OUTPUT_INCOMPLETE"
+    assert error.value.code != "MODEL_OUTPUT_TRUNCATED"
+
+
+def test_graph_generate_salvages_a_truncated_candidate_and_reports_it():
+    """Wiring check: the ability-map branch must use the recovery helper.
+
+    Kept at source level so the behaviour above stays covered by the deterministic
+    tests without driving a full provider stream.
+    """
+    import inspect
+
+    from src.runtime import domain_handlers
+
+    source = inspect.getsource(domain_handlers.handle_model)
+    graph_branch = source.split('elif run.kind == "graph_generate":', 1)[1].split("elif run.kind ==", 1)[0]
+    assert "recover_truncated_structured_output" in graph_branch

@@ -55,6 +55,153 @@ def parse_json_output(content: str) -> dict:
     return result
 
 
+def _unwrap_fenced_json(content: str) -> str:
+    value = content.strip()
+    if value.startswith("```"):
+        lines = value.splitlines()
+        value = "\n".join(lines[1:-1])
+    return value
+
+
+def _has_empty_list(value) -> bool:
+    """True when recovery emptied a list entirely.
+
+    An ability map whose `nodes` array lost every item is not a usable result; the
+    caller must be told the output was truncated instead of receiving an empty map.
+    """
+    if isinstance(value, list):
+        return not value or any(_has_empty_list(item) for item in value)
+    if isinstance(value, dict):
+        return any(_has_empty_list(item) for item in value.values())
+    return False
+
+
+def _array_keys(value: str) -> list[dict]:
+    """Locate `"key": [` sites in the text so recovery can anchor on a real array."""
+    sites: list[dict] = []
+    in_string = False
+    escaped = False
+    key_start = -1
+    for index, character in enumerate(value):
+        if in_string:
+            if escaped:
+                escaped = False
+            elif character == "\\":
+                escaped = True
+            elif character == '"':
+                in_string = False
+                if key_start >= 0:
+                    colon = value.find(":", index + 1)
+                    bracket = value.find("[", index + 1)
+                    if colon >= 0 and bracket > colon:
+                        sites.append({"key": value[key_start:index], "start": bracket})
+                    key_start = -1
+            continue
+        if character == '"':
+            in_string = True
+            key_start = index + 1
+    return sites
+
+
+def _last_complete_item_end(value: str, array_start: int) -> int | None:
+    """Offset just past the last complete `{...}` item inside an array body."""
+    depth = 0
+    item_start = -1
+    in_string = False
+    escaped = False
+    last_end: int | None = None
+    for index in range(array_start + 1, len(value)):
+        character = value[index]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif character == "\\":
+                escaped = True
+            elif character == '"':
+                in_string = False
+            continue
+        if character == '"':
+            in_string = True
+        elif character in "{[":
+            depth += 1
+            if depth == 1 and character == "{":
+                item_start = index
+        elif character in "}]":
+            if depth == 0:
+                break
+            depth -= 1
+            if depth == 0 and item_start >= 0:
+                last_end = index + 1
+                item_start = -1
+    return last_end
+
+
+def _unwind_truncated_json(value: str) -> dict:
+    """Rebuild a truncated JSON object from the items the model actually finished.
+
+    The tail of a truncated reply is untrustworthy, so the text before the last
+    complete list item is taken verbatim and the open structures are closed. Items the
+    model never finished are therefore dropped rather than invented.
+    """
+    for site in _array_keys(value):
+        item_end = _last_complete_item_end(value, site["start"])
+        if item_end is None:
+            continue
+        try:
+            parsed = json.loads(value[:item_end] + "]}")
+        except ValueError:
+            continue
+        if isinstance(parsed, dict) and not _has_empty_list(parsed):
+            return parsed
+    raise AppError("MODEL_OUTPUT_INVALID", "The truncated output could not be recovered.", 502)
+
+
+def recover_truncated_structured_output(response: dict, *, limit: int) -> dict:
+    """Turn a truncated provider response into either data or an actionable error.
+
+    `incomplete` with `incomplete_details.reason == "max_output_tokens"` means the
+    model hit the output ceiling, which by contract covers visible output *and*
+    reasoning tokens. The complete prefix often still holds usable structure, so it
+    is recovered rather than discarded; when nothing is usable the error names the
+    real cause and the limit instead of a generic failure.
+    """
+    content = response_text(response)
+    details = response.get("incomplete_details") or {}
+    reason = details.get("reason")
+    if reason == "content_filter":
+        raise AppError(
+            "MODEL_OUTPUT_INCOMPLETE",
+            "The model stopped because of a content filter. Adjust the request and try again.",
+            502,
+        )
+    if not content.strip():
+        raise AppError(
+            "MODEL_OUTPUT_TRUNCATED",
+            f"The model reached the {limit}-token output limit before producing content. "
+            "Raise the output limit or narrow the request, then try again.",
+            502,
+        )
+    value = _unwrap_fenced_json(content)
+    try:
+        parsed = json.loads(value)
+    except ValueError:
+        try:
+            parsed = _unwind_truncated_json(value)
+        except AppError as exc:
+            # The output was cut and no complete structure survives: the real cause
+            # is the output limit, so report that instead of a generic parse error.
+            raise AppError(
+                "MODEL_OUTPUT_TRUNCATED",
+                f"The model reached the {limit}-token output limit and the truncated reply "
+                "could not be recovered. Raise the output limit or narrow the request, then try again.",
+                502,
+            ) from exc
+    if not isinstance(parsed, dict):
+        raise AppError("MODEL_OUTPUT_INVALID", "The model returned an invalid object.", 502)
+    parsed["_truncated"] = True
+    return parsed
+
+
 async def _snapshot_context(session, run):
     snapshot = await session.get(ContextSnapshot, run.context_snapshot_id) if run.context_snapshot_id else None
     if run.context_snapshot_id and not snapshot:
@@ -276,10 +423,22 @@ async def handle_model(worker, run: ExecutionRun) -> None:
                 await add_run_event(worker, run.id, "text_delta", {"text": item.get("delta", "")})
             if item.get("type") in {"response.completed", "response.incomplete", "response.failed"}:
                 result = item.get("response")
-    if not result or result.get("status", "completed") != "completed":
+    if not result:
         raise AppError("MODEL_INCOMPLETE", "Model generation did not complete successfully.", 502)
+    status = result.get("status", "completed")
+    structured_incomplete = False
+    if status != "completed":
+        if status != "incomplete" or run.kind not in {
+            "exercise_generate", "graph_generate", "mastery_assess", "navigator", "proposal"
+        }:
+            raise AppError("MODEL_INCOMPLETE", "Model generation did not complete successfully.", 502)
+        # Truncated structured output still carries the complete prefix; decide
+        # between recovering it and reporting the real cause below.
+        structured_incomplete = True
     content = response_text(result)
     if not content.strip():
+        if structured_incomplete:
+            recover_truncated_structured_output(result, limit=payload.get("max_output_tokens", 0))
         raise AppError("MODEL_OUTPUT_EMPTY", "The model returned no answer.", 502)
     async with worker.db.session() as session:
         current = await session.get(ExecutionRun, run.id)
@@ -334,9 +493,15 @@ async def handle_model(worker, run: ExecutionRun) -> None:
                 starter_code=parsed["starter_code"], solution=parsed["solution"], test_code=parsed["test_code"]))
             response_data.update(practice_id=practice.id, title=practice.title)
         elif run.kind == "graph_generate":
-            parsed = redact_secrets(parse_json_output(content))
+            if structured_incomplete:
+                parsed = recover_truncated_structured_output(
+                    result, limit=payload.get("max_output_tokens", 0)
+                )
+                parsed.pop("_truncated", None)
+            else:
+                parsed = parse_json_output(content)
+            parsed = redact_secrets(parsed)
             from src.learning.router import GraphCandidate, create_graph_candidate
-
             nodes = parsed.get("nodes")
             if not isinstance(nodes, list) or not 1 <= len(nodes) <= 200:
                 raise AppError("MODEL_OUTPUT_INVALID", "Generated capability map has no valid nodes.", 502)
