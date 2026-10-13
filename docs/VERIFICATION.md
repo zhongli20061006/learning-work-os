@@ -1,5 +1,100 @@
 # Learning OS 验证与验收记录
 
+## 正式验收进程启动（2026-10-13；等待用户实际验收）
+
+用户明确要求“把全功能可用的进程拉起来，我先验收其它功能”。本次授权覆盖正式本机 API/Worker 的补丁加载、前端构建同步和打开验收入口；继续保留 Python/Coder/Apply 的沙箱门禁，不调用正式 probe，不扩展到下一开发阶段、付费模型测试、Git 提交或公开发布。
+
+1. **完成内容**：使用既有 `scripts/serve.py` 启动正式 API 与独立 Worker，提供本轮修复后的后端和新前端构建。正式入口为 `http://127.0.0.1:8000`，保留原有 5 个 Project 及其历史；8013 无模型/Worker 的示例实例另行保留。通过 `scripts/open_app.py --port 8000` 打开私有正式入口，凭据未打印或放入查询串。
+2. **修改范围**：没有新增业务实现或数据库迁移。重新构建前端并将构建文件同步到 `web/dist`，保留旧资源；按核对过的项目进程身份停止空闲的旧 API/Worker，使用隐藏窗口启动既有 supervisor。同步 README、七份相关真源说明与活动计划的当前运行事实。证据与保护备份在 `data/control/user-acceptance-20261013`。
+3. **实际验证**：`npm run build -- --outDir <本轮目录>/web-build` **退出 0**，包含 TypeScript 编译和 Vite 构建；JS 751.25 kB、CSS 70.46 kB，大 chunk 提示保留。health=200/v0.3.0；runtime、settings、projects、learning-items、work-items 与首页均 200。Worker alive，模型凭据 configured=true，`execution_enabled=false`、`network_execution_enabled=false`。只读 Chromium 1223 检查 Learning、Work、项目、设置四入口全部通过，JavaScript 错误 0、HTTP 失败 0、写请求 0。首次浏览器检查误用导航标签作为设置页标题，定位实际标题后通过；没有修改产品或弱化断言。原库与启动前一致性备份的 **54 张非 runtime_state 表逐行一致**，revision=0014、integrity=ok、FK 0；运行状态表按正常启动刷新。启动与检查没有模型调用，未重新执行完整 pytest/E2E，因为源码没有新增实现变化。
+4. **用户验收指南**：浏览器已打开，后续可用[私有正式入口](../data/control/open-learning-os-8000.html)或根目录 `.\scripts\open.ps1` 重开。依次检查 Learning 的独立保存/重开及项目内节点、Tutor 历史；Work 的手工任务与 Work Space；项目/Space 导航、材料读取和标注；Session 历史与生命周期提示；设置/用量及 Run 历史。AI 请求仅在你显式提交后按现有配置和预算执行。验收已保存内容的修改、归档和删除会影响正式数据，请选择你用于验收的对象；失败时反馈入口、操作和界面错误，不发送密钥。
+5. **已知边界**：真实 Python/Coder/Apply 仍受原生执行器不可用阻断，不能宣称全功能真实执行可用。凭据已配置和 Worker 在线不证明供应商凭据有效或教学质量通过；本次没有代用户运行真实模型请求。跨关联 Project 完整掌握矩阵、跨上下文续聊、永久 GC 等未交付项保持原范围，不因服务启动变成已实现。
+6. **风险与回退**：启动前无活动 Run、无待恢复应用 journal；先用 SQLite backup 取得一致性库并核验完整性/外键，另备份材料、应用目录、旧前端与修改前文档。备份 `before/learning.db` SHA256 为 `4d01ee1a1987274dbcb64d32d26b06a2b3312853ebf8f8c01cf31b6764d80fc4`。用户开始验收后可能新增业务和费用记录，不能直接覆盖回该旧备份；遇到问题先保留增量，只针对确实需要的代码/构建差异处理。没有改动日常 Codex 配置、系统权限或安装程序，未暂存/提交/推送/标签/发布。
+7. **当前状态**：`WAITING_FOR_USER_ACCEPTANCE`（其它已实现功能）。真实原生执行恢复仍为 BLOCKED。等待用户实际使用反馈，不自动进入下一阶段。
+
+实际日志：`build.txt`、`preflight.json`、`api-smoke.json`、`browser-smoke.json`、`data-after-start.json`、`service-out.txt`／`service-error.txt`。服务由本轮后台 supervisor 保持运行；其启动 PID 为 47848，首次就绪 Worker PID 为 42844，PID 只是当时证据，不当作永久运行事实。
+
+## Codex 接入隔离复核（2026-10-13；恢复阻断）
+
+用户授权优先处理 Learning OS 项目内的 Codex 接入兼容问题，保护日常 Codex 的配置、登录状态和安装程序；未授权机器级初始化、系统权限修改、共用程序升级或正式执行放行。本次使用独立 `CODEX_HOME`、合成哨兵和任务专用临时目录，直接复用当前 `CodexClient`，没有付费模型调用。
+
+| 本轮检查 | 实际结果 | 证据边界 |
+| --- | --- | --- |
+| 本机可执行文件与协议导出 | `0.162.0-alpha.17.2`；`app-server generate-json-schema --experimental` 退出 0 | 只读使用现有程序，协议写入隔离目录 |
+| 实际客户端 `config/read`、`permissionProfile/list` | `learning_os` 被识别，filesystem 与 network 配置完整，stderr 无对应警告 | 生产参数构造没有复现旧诊断脚本的 profile 错误；不证明原生隔离有效 |
+| `windowsSandbox/readiness` | `status=ready` | 该结果不能代替 MXC 命令执行与边界探测 |
+| MXC `command/exec`，保留／移除 `outputBytesCap` | 两者均报 `native MXC is unavailable on this executor` | 删除输出参数未证明能解决当前阻断；不推断 elevated 对该字段的支持 |
+| 相同可执行文件、相同 profile 的 CLI，显式 `windows.sandbox=mxc` | 退出 1，同样报执行器不可用 | 失败不限于 app-server；旧未显式选择 MXC 的成功命令不能证明 MXC 可用 |
+| 当前 `_probe_profile(..., network_enabled=False)` | `ready=false`、`checks={}`，同样报执行器不可用 | 未运行到文件与网络边界检查；不称越界检查已完成或失败 |
+| backend：`python -m pytest tests/test_sandbox_network.py tests/test_runtime_handlers.py -q --basetemp <隔离目录>/pytest` | **20 passed / 3.44s，退出 0** | 环境过滤、网络授权、过期／分模式 readiness、无沙箱拒绝执行及现有运行处理回归；不证明真实执行恢复 |
+| 日常 Codex 的 `config.toml`、`auth.json`、共用 `codex.exe` 前后 SHA256 | 三者均一致 | 本轮未改动这些文件；日常 Codex 的全部交互功能未做产品实测 |
+| 正式 `GET /runtime/status`，只读 | `sandbox_ready=false`、`execution_enabled=false`、`network_execution_enabled=false`、Worker alive | 未调用正式 probe；未重启服务或修改正式业务数据 |
+
+**旧判断纠正**：2026-10-12 的 `diagnose_s6_mxc.py` 将路径直接放入 `permissions.learning_os`，漏了 `filesystem` 层；不能把它产生的警告归因于生产 `permissions_profile()`。当前配置实际支持 `mxc`／`elevated`，也不是不可配置的硬编码选择。通用 readiness 的 `notConfigured`／`ready` 不能单独解释 MXC 能力；更底层不可用原因仍未定位。官方说明 MXC 不要求管理员初始化，显式 MXC 在能力不可用时失败；本轮不把这种失败转换成系统配置授权。参考 [Windows sandbox](https://learn.chatgpt.com/docs/windows/windows-sandbox)、[Permissions](https://learn.chatgpt.com/docs/permissions)、[App Server](https://learn.chatgpt.com/docs/app-server)。
+
+**完成与修改范围**：完成实际参数、协议、独立 CLI 和原生离线探测的隔离复核，更新本记录与活动计划，保留诊断证据；没有修改业务实现、模型、迁移或测试断言。后端全套、前端构建和浏览器套件本次未重跑，因为业务代码与前端没有变化；此前结果按其日期保留。
+
+**用户核对路径**：可继续打开日常 Codex 检查登录、已有聊天与正常文件操作；Learning OS 设置应继续显示执行停用。Python 练习、Coder 和 Apply 尚不能进行真实产品验收。出现登录状态变化、普通 Codex 异常或 Learning OS 意外放行时，反馈入口和错误文本；勿发送凭据。
+
+**风险与回退**：当前授权范围内尚未找到经证据证明有效的项目接入修复，不能宣称恢复。进一步安装／系统处理的范围及回退方案尚未明确，不自动实施；也未证明所有项目内办法均不可能有效。本轮仅两份既有文档变更，原文本已保存在 `data/control/sandbox-compat-20261013/baseline`，回退须逐段核对新增编辑；不需要数据库回退，不覆盖已有脏工作树。
+
+**当前状态**：`BLOCKED`（真实原生执行恢复）。v0.3 三缺陷修复原有 `READY_FOR_USER_ACCEPTANCE` 状态不因此变成全面产品验收。证据目录为 `data/control/sandbox-compat-20261013`，包括 `rpc-before.json`、`rpc-confirmation.json`、`cli-mxc.json`、`targeted.txt`、`protection-final.json`；诊断使用的脚本和导出 Schema 均保留在忽略目录。没有提交、推送、标签或发布。
+
+## v0.3 缺陷修复最终验证（2026-10-12；待用户产品验收）
+
+本节为三项缺陷修复的最终证据。下方按日期保留旧批次验证，“正式库未切换”和 WAITING 等历史描述不代表当前状态。原大版本审查已定位为 [review.md](../data/control/audit-v03-20261012/review.md)；本轮证据保存在 `data/control/v03-repair-20261012`，不是新产品真源。
+
+| 本轮命令/检查 | 最终实际结果 | 证明范围 |
+| --- | --- | --- |
+| backend：生命周期/runtime 全套及两条既有 Gateway 掩码用例（完整命令见本轮 validation-commands.txt） | **86 passed / 35.53s，退出 0** | 84 项生命周期/Worker 用例及2条相邻存储格式合同；原始/共享、来源、并发、摘要和故障 |
+| backend：`python -m pytest -q --tb=short -p no:cacheprovider --basetemp <隔离目录>/cases` | **260 passed / 119.04s，退出 0** | 最后一次业务代码修改后的完整后端回归；比输入审查 202 项增加 58 项 |
+| backend：`python -m ruff check src tests migrations` | **All checks passed，退出 0** | 源码、测试及迁移静态检查 |
+| web：`npm run typecheck` | **退出 0** | TypeScript |
+| web：`npm run build -- --outDir <本轮目录>/web-build-final` | **退出 0**，JS 751.25 kB / gzip 225.81 kB | 隔离构建，未覆盖 web/dist；大 chunk 提示保留 |
+| web：`npm run test:e2e -- --workers=1` | **30 passed / 1.3m，退出 0** | 最终代码的隔离 API、浏览器回归；真实执行/回答仍未验证 |
+| 正式库/服务只读核对 | **0014，integrity ok，FK 0；health 200 / 0.3.0；Worker alive；execution_enabled=false** | 正式切换现状，不能证明旧进程已加载本轮补丁 |
+| 新隔离验收 API :8013 | **health/runtime 200；Worker false；execution_enabled=false；active/archived messages 200，redacted 410；正文从 overview 撤下** | 新代码实际进程、独立示例库，无 UsageRecord、无付费调用 |
+
+最终日志：`handoff/targeted.txt`、`handoff/backend.txt`、`static-final.txt`、`completion-frontend/typecheck.txt`、`completion-frontend/build.txt`、`handoff-e2e.txt`、`final-readonly.json`。中途235/252/257项通过属于较早代码，completion/backend.txt曾有2条Gateway格式断言失败；已按原合同修正并保持原断言，最后全套260项通过。本机沙箱内Python `_ctypes` DLL、Node spawn EPERM 已按执行审批改在沙箱外运行，不改全局设置或安全断言；Task/AppError夹具错误先校正后重新RED，不算漏洞证据。
+
+### 根因、修复与因果测试
+
+1. **生命周期 P1**：共享读取检查了台账，原始 Router、聚合及 Context/Run 边界缺少同一规则。新增 `lifecycle/access.py`，按对象和动作判定；接入 materials/sessions/learning/work/projects/spaces、共享、上下文、队列和运行入口。项目写锁串行化 Annotation 与关闭，关闭确认重读 Session、Run/Approval 依赖。来源保护覆盖源 Session、历史源 Run/快照、冻结 Evidence、派生 Artifact/Proposal/Task 和掌握建议，保留归档 Origin 的独立使用与冻结快照。定向 RED 曾明确复现 17 个入口失败，复核补充的 13/2/3/5 个有效失败随后 GREEN。
+2. **Worker 脱敏 P1**：RunEvent 脱敏没有覆盖 `str(exc)` 持久化。Worker先脱敏再截断，保留异常类；redactor补齐Authorization/JSON、短值、特殊字符和带空格引用值，按既有合同整段遮盖敏感赋值。API再次处理不改变已脱敏诊断。数据库、GET Run、事件/SSE、结构化错误与历史DB不改写共**9项合成故障回归通过**；短值3项、诊断稳定性7项的RED与Gateway旧格式失败均保留。
+3. **最终删除 P2**：finalize_delete 预览却按 request_delete 确认。state.py 匹配目标 operation，graph.py 将 lifecycle state/revision 纳入摘要。Project/Space 的 archived → deleted_pending → deleted、错误 operation、依赖变化、revision 冲突、活动阻断和 deleted 不可复活共 **10 项回归通过**；未关闭摘要检查。
+
+### 生命周期检查范围与边界
+
+- Material：原文件列表/正文、标注读写、解释、两类练习生成、Context 冻结、Task 源材料、共享及 Project/Space 当前聚合。
+- Session：列表、详情、消息/草稿读写、resume/patch/证据选择、共享消息/快照、Run/成果/事件读取、SSE 与取消控制；活动 Session/四类活动 Run 阻止关闭。
+- Evidence：评价列表/决策、Session/Navigator 选择、模型输入、掌握历史/建议、跨项目冻结引用与缺少直接 Session 外键的历史 Origin。revoked 历史仍可读，新的使用阻止。
+- Artifact/Proposal/Task：当前聚合、共享与版本入口、新版本/新关联、方案编辑/确认、Task 读取/排队，以及实际服务端结果 ID 指向的 Proposal 来源链。withdrawn 保留原版本审计。
+- 检查的是持久化可信来源关系，不是任意文本去重或全库正文搜索。未验证真实模型返回、Python/Coder/Apply、物理 GC、外部导出/备份清除；没有增加生命周期管理 UI。无 source_run/快照/服务端结果关系的历史手工复制文本无法自动推断来源，不宣称已消除所有可能的文本副本。
+
+### 账本、仓库与风险
+
+正式库对象数量与审查一致：5 Project、10 Space、5 Session、11 Message、1 Task、1 Material、8 Artifact、12 Run、37 UsageRecord；活动 Run 0。settled **351,849 tokens**，budget.used 同值、reserved 0；37 条费用未知。本轮只读，没有业务数据修复或迁移。
+
+S6-C 隔离账本仍为 settled **6,739 tokens**（3 条），超过历史授权 6,000 **739**；另有 1 条未知用量 reserved **6,995 tokens**，budget.used/reserved 与其一致，4 条费用均未知。活动 Run 0 不证明供应商无费用。历史授权上限在验证脚本中主要事后核对，Gateway 有 per-run/day 的事前预留门，但没有将此次 6,000 的整个验证工作流上限作为同一硬约束。最小后续建议：在发送前把工作流剩余额度与未决预留一并交给统一预算门，限制 max_output；未知用量经供应商证据核定，不释放为零。本轮只报告，不扩展预算实现。
+
+主 Git 根为 `E:/learning work`，HEAD **3500e3f**；当前 **61 个跟踪文件变化、26 个未跟踪源码文件、暂存 0**。清单为 `git-manifest.txt`。README 与包元数据/锁文件的本项目版本同步为0.3.0，依赖不变。新增两条忽略规则只屏蔽 `/backend/data/` 与 `/backend/pytest-of-*/` 本机测试产物；未删除任何文件，0013/0014 迁移、lifecycle 模块、security.py、测试和 S5/S6 脚本仍待审查纳入。既有删除/修改保留，不能把整个 diff 当成本轮变更。保护基线 f986980 是 S6-0 快照，不是最终验收检查点；本轮36份精确基线备份保存在 baseline，不自动提交。
+
+此前正式 Run.error 的凭据形状只读抽查匹配数为 0；这不证明任意格式的历史秘密都不存在。新 API 保护历史响应，正式历史行保留；如后续发现真实持久化秘密，需另外批准轮换与数据处理。正式 :8000 仍是修复前进程，本轮没有重启它；不要从它验证补丁生效。隔离 :8013 使用新代码，密钥为空、没有 Worker、Provider 指向不可用本机地址；预置问答明确标注“验收示例”。
+
+### 用户验收、回退与停止
+
+打开[本轮私有隔离入口](../data/control/v03-repair-20261012/acceptance-data/control/open-learning-os-8013.html)，进入 **127.0.0.1:8013**。若实例已停止，在项目根运行 `backend\.venv\Scripts\python.exe data\control\v03-repair-20261012\acceptance_server.py`，再打开上述文件；不要重复 --prepare 覆盖验收数据。生命周期缺陷由隔离 API 测试验证，用户不用删除正式历史来证明修复。
+
+1. Learning 打开“隔离验收：独立学习”，修改/保存、返回列表、刷新重开；应保留内容且无需 Project/Runtime。
+2. Work 打开“隔离验收：手工任务”，保存并更改进度；应保留且不创建执行 Run。
+3. Projects 打开“v0.3 修复验收（隔离示例）”，查看来源学习区/交付区、Material example.py 和用户笔记；原有导航、代码/Markdown 展示应正常。
+4. 重开“可继续的历史示例”和“已归档的只读历史”，预置消息应在原 Session；归档继续/修改应明确提示只读，已隐藏正文不应出现在当前列表/共享正文。示例回答没有真实模型调用。
+5. 在 Work Space 审阅“可编辑方案”，可编辑或明确确认创建交付 Task；真实运行应保留沙箱禁用提示，审阅/Apply 门不被自动跳过。该实例没有 Worker；不用于真实 Tutor/Navigator/模型生成验收。
+
+反馈请包含入口、具体操作、预期/实际结果与报错文案。真实模型、沙箱、外部发布仍未验证/未授权。回退仅比较 baseline 与本轮精确文件差异，先保留新增用户编辑、验收库和账务；不整仓 reset、不以旧数据库覆盖增量。正式恢复流程继续使用 S6 的一致性备份与增量保护规则，本轮无需数据库回退。
+
+**当前状态：READY_FOR_USER_ACCEPTANCE。** 待最终用户实际产品验收；不执行下一阶段、正式补丁加载、Git 提交/推送/标签或发布。
+
 ## 跨 Workspace 授权缺口修复（2026-10-11，Lead 亲自复跑验证）
 
 用户 2026-10-11 授权修复 AI 链路审计中的 1 号阻断项（动作授权缺口）。范围为**纯授权校验与负向测试**，不含任何 AI 链路功能，也不改变同 Workspace 的既有行为。
@@ -35,8 +130,8 @@
 | 分级提示 / 查看答案 | hints → hint → Gateway；solution 是显式 GET 存储答案，没有模型 Run | 提示入队、答案隔离有回归；真实提示未验证，查看答案不列为 AI 调用 |
 | AI 掌握度评价 / 确认 | POST nodes/{id}/assessments → mastery_assess → Assessment/pending MasteryProposal → 用户确认 | 有已完成 attempt 时 API 201，隔离 Worker.execute 在 provider 前 AttributeError→failed；当前 UI 没有评价/证据/掌握候选确认入口，完整流程不可用 |
 | Navigator | POST projects/{id}/navigator → navigator → 验证最多 3 个允许引用 → 建议列表 | 路由/handler/展示存在；UI 固定 assessment_ids=[] 且无选择控件，本轮未验证真实模型结果，不宣布正常 |
-| AI Proposal | POST proposals/generate → proposal → draft → 用户确认 Task | 入队/手工 Proposal 确认有回归；当前可达 DomainWorkspace 无 AI Proposal 生成入口，旧 Work.tsx 表单未由 App 渲染 |
-| Codex Task 执行 / 验收 | Proposal Task runs → coding → 沙箱/隔离副本/Codex/Run Bearer 网关 → awaiting_review → 用户 Apply | 基本入队/审阅应用/冲突与隔离拒绝有模拟回归；当前 Worker/沙箱未就绪，真实 Codex 没有运行 |
+| AI Proposal | POST proposals/generate → proposal → draft → 用户确认 Task | 审计时缺少可达生成入口；R4 已补 Work 表单并以浏览器验证只排队、打开 Run 详情。真实 Provider 生成与 Proposal 持久化未验证 |
+| Codex Task 执行 / 验收 | Proposal Task runs → coding → 沙箱/隔离副本/Codex/Run Bearer 网关 → awaiting_review → 用户 Apply | R4 已补 Work 必经对象的 Workspace 校验、Run/成果重开入口和 RunPanel 人工审阅勾选；浏览器用隔离回放验证 UI。真实 Coder、原生沙箱、测试报告生成及真实 Apply 未验证；当前 app-server 执行器返回 MXC 不可用 |
 | 独立 Learning / Work 与共享只读 | 独立入口仅基础内容/任务生命周期；共享 Session 只读，显式返回有效来源才继续 | 这是已确认产品边界，不归类为 AI 回归；不擅自扩展独立 Tutor、manual Task 执行或跨 Context 续聊 |
 
 所有当前 Run kind 均有 handlers.py 的分派，未发现“已入队但没有 handler”。AgentDefinition 的策略字段目前主要记录角色/版本，实际规则由固定代码与 Gateway PURPOSE_RULES 执行，不把 AgentDefinition 存在当成完整策略管线。
@@ -51,7 +146,7 @@ DeepSeek 当前官方 [Responses API](https://api-docs.deepseek.com/api/create-r
 4. **P2 / 选入证据未进入聊天。** sessions/router.py:221–235 写 SessionEvidence；发送 :175 不读取或传 assessment_ids。本轮 selected_rows=1，chat Snapshot.evidence_refs=[]。模型输入只读这些 refs，用户选入记录没有进入该次对话。
 5. **P2 / 生成练习上下文和能力条件错接。** DomainWorkspace.tsx:1287 把 active Session ID 当 domainApi.ts:330 的 node_revision_id；practices/router.py:146 的自由 dict 不读取此字段或 session_id。Combined Space 请求201，但 Run.session_id=null、input 无 node revision；Reading-only Space 请求409，前端仍显示按钮。实际 /practices/generate 路由存在，不将路径404误报为问题。
 6. **P2 / 发送后草稿未清。** 发送 API 成功后服务器 message_composer draft.content 仍非空、revision=1；DomainWorkspace.tsx:439 只清本地 composer 并置 draftDirty=false，:218–235 每1.8秒重读会回填旧草稿。服务器残留已复现，页面回填是源码因果证据，未新增浏览器录屏。
-7. **P2 / 前端 AI 流程缺口。** 当前 UI 不调用 domainApi.assess/assessmentDecision/masteryDecision/sessionEvidence、不展示 pending 评价与掌握候选；Navigator 没有证据选择、AI Proposal 没有可达按钮；材料解释的直接 async 不进入现有错误提示。都是静态核实的入口/交互缺口，不能要求用户用 API 代替已承诺的产品路径。Session role 只按包含 work 就选 Coder，与组合 Space 普通聊天 Tutor 合同有差距，尚未验证模型行为后果。
+7. **P2 / 其他前端 AI 流程缺口。** 当前 UI 仍不调用 domainApi.assess/assessmentDecision/masteryDecision/sessionEvidence、不展示 pending 评价与掌握候选；Navigator 没有证据选择；材料解释的直接 async 不进入现有错误提示。AI Proposal 可达入口已由 R4 增加，但真实生成未验证。R2 已将 learning+work 组合 Space 普通聊天选择为 Tutor；真实模型行为后果仍未验证。不能要求用户用 API 代替已承诺的产品路径。
 
 ### 新鲜验证、范围与保护
 
@@ -410,3 +505,94 @@ Pop-Location
 - **构建诊断与配置：** 默认 Rollup tree-shaking 在 React 19 `react-dom/client` CommonJS 图上重现 Node heap OOM；Markdown 单入口和 App 单入口构建通过，ReactDOM 单入口在默认 tree-shaking 下 OOM，而 `treeshake: false` 完整构建在 1.12 秒完成。`web/vite.config.ts` 现关闭 Rollup tree-shaking、保留生产压缩。该权衡需在升级 Vite/Rollup 后重新评估；当前 bundle 的 gzipped 体积已记录，不能将它描述为无代价优化。
 - **回归修复：** Space 概览现在通过公开 Practice 序列化返回 language、runner 和 starter code，同时不暴露答案/测试源码；工作区父级刷新不再清除当前 Session；阶段浏览器断言改为使用创建响应中的项目 ID，再读详情验证阶段未变。
 - **阶段边界：** 这些结果只证明当前源码与隔离测试环境。当前本机服务未重启，正式库仍为 `20261009_0003`；本轮没有执行 v0.3 数据库切换。D2 的新版 Work Run 端到端及用户验收仍待完成，D5 不得据此推进。
+
+## S2-R R-2 / R-3 合并实施验证（2026-10-11）
+
+本节是技术回归证据，不是用户产品验收。用户已授权 R-2 与 R-3 合并实施并一起验收；用户验收仍待进行。R-3 的真实练习运行受到原生沙箱 readiness 阻断。
+
+- **R-2 后端**：最小用例曾因消息 DTO 不接受 `expected_draft_revision` 复现 422；上下文用例曾观察到 general mastery 被读入节点 Project 快照。修复后草稿 CAS／证据冻结／Project scope／组合 Space Tutor 角色定向回归通过；最终额外复核 **2 passed**。全量后端 `pytest -q`：**181 passed / 78.17s**；Ruff `check src tests migrations`：All checks passed。TEMP/TMP 指向仓库内任务目录 `backend/data/control/s2r-r23-pytest-temp-20261011`。
+- **R-2 / R-3 浏览器**：`npm run test:e2e -- contextual-learning.spec.ts --workers=1`，Chromium 1223，最终 **8 passed / 31.7s**。覆盖节点草稿发送／重开／冲突保留、用户消息历史、Markdown 安全渲染、事件故障下的手动重连 UI、排队 Run 取消、Practice 草稿刷新恢复、原 Attempt 的 Run 详情重开。事件断线是浏览器注入 503；Attempt 为 queued；均不证明真实 Tutor SSE 或真实执行。
+- **前端**：`npm run typecheck` 通过。隔离构建写到 `data/control/s2r-r23-web-build-20261011`，JS 742.60 kB（gzip 223.66 kB）、CSS 69.99 kB（gzip 17.67 kB）；未覆盖 `web/dist`。Playwright 测试使用 `PLAYWRIGHT_CHROMIUM_EXECUTABLE=C:/Users/g/AppData/Local/ms-playwright/chromium-1223/chrome-win64/chrome.exe`。
+- **R-3 原生离线探测**：在 [隔离证据目录](../data/control/s2r-r23-native-20261011/offline-probe-summary.json) 的独立 SQLite 与 scratch 下，通过 `_probe_profile(..., network_enabled=False)` 调用本机 Codex CLI。CLI 版本为 `0.162.0-alpha.17.2`；探测返回 `ready=false`、`checks={}`、错误存在但无法安全归类，退出码 1。因离线沙箱探测未 ready，没有进入 Worker/Python unittest 阶段，也没有产生 Attempt／测试报告。在线网络 profile 未运行；真实模型调用为 0；未调用系统沙箱初始化。
+- **数据／服务边界**：正式 `data/learning.db` 仅核对文件大小与时间戳，没有连接或迁移；当前用户演示服务未启动、停止或更新。测试工具启动的是独立临时 Playwright API/UI 服务和隔离 SQLite。未提交、暂存或执行 Git 写操作。新增临时目录按用户指示保留，待后续批量清理。
+
+当前结论：R-2 技术交付待用户产品验收。R-3 的 fail-closed、代码草稿和 Run 历史入口已由隔离测试验证；真实 Python 沙箱运行没有验证，不能称 R-3 完成。状态：`WAITING_FOR_USER_ACCEPTANCE`；环境级沙箱修复须另获明确授权。
+
+## S2-R R-4 Work 实施验证（2026-10-11；等待产品验收）
+
+用户授权在 R-2/R-3 自动化回归后继续 R-4；这不是 R-2/R-3 或 R-4 的产品验收。R-4 验证结果如下：
+
+- **Work UI / 材料输入**：`DomainWorkspace.tsx` 可从学习/阅读来源 Space、材料和目标显式排队 AI Proposal；RunPanel 显示 queued 状态。模型输入从当前 Project 所选 Material 的不可变快照读取文件，稳定排序后合计最多 32,000 字符；逐文件通过 SHA256 校验，标为不可信并记录截断。Proposal 卡片呈现来源和方案正文，确认后创建 Task。Coder Task 运行详情沿用同一个 Run 和 Artifact 读取路径；卡片不再直接 Apply，RunPanel 只有在差异/测试报告可见且“已检查”勾选后启用应用。执行禁用时展示沙箱 readiness 提示。
+- **授权**：`test_work_execution_and_review_routes_reject_foreign_workspace_without_side_effects` 的 RED 显示 `POST /projects/{foreign}/proposals` 与 `POST /projects/{foreign}/artifacts` 都返回 201；补齐校验后矩阵 **1 passed**。覆盖 Work Proposal 创建/生成/编辑/确认、manual 与 Proposal Task 读取/运行、Run 读取/取消/事件/成果、Approval 决策、Artifact 创建/列表/版本读写；断言未新增 ContextSnapshot、Usage、Task、Run、Artifact 或 ArtifactVersion。其他 Workspace 统一 404。
+- **回归**：Proposal 材料输入用例先因缺少 `source_material` RED，修复后 **1 passed**，覆盖快照正文、32,000 字符上限和截断标记，不调用模型。最终后端全量 `..venv\Scripts\python.exe -m pytest -q` **183 passed / 78.17s**；`..venv\Scripts\python.exe -m ruff check src tests migrations` All checks passed。最后一次 `npm run typecheck` 通过。最终 UI 文案后的 Chromium 1223 定向回归 **3 passed / 16.4s**（原有材料标注→手工 Proposal/Task，AI Proposal 仅入队，Coder 详情及审阅门回放）。隔离构建 `data/control/s2r-r4-web-build-20261011` 通过（最终 JS 745.28 kB / gzip 224.33 kB；CSS 69.99 kB / gzip 17.67 kB），未覆盖 `web/dist`。测试只证明隔离 API/ORM 和 UI 状态，不证明模型结果、真实 Coder 或用户体验验收。
+- **R-3/R-4 沙箱边界**：离线 `_probe_profile` 的 app-server 执行失败原因为 `native MXC is unavailable on this executor`；Codex CLI 单命令 MXC 检查 `echo MXC_OK` 退出码 0，不能代替 app-server readiness。Worker Python 练习与 Coder 均未运行；未测网络 profile，模型调用为 0。未改 Codex/Windows 全局状态。
+- **数据与服务**：`data/learning.db` 仍为 4,124,672 bytes，SHA256 `E3EE18D5B6CB7C943EC1821CD76B481866778E37BC0B22A9EF1B8C11408378AB`；只读校验，未连接或迁移。用户当前演示未被更新或停止；构建、pytest、Playwright API/UI 均在隔离目录/临时服务执行。`git diff --check` 退出 0，未做 Git 写操作。
+
+R-4 的 AI Proposal 可达入口、Workspace 授权门和人工审阅 UI 已实施；真实 Proposal/Coder 及 Apply 仍未验证。R-3 真实练习也未完成。因此 R-4 代码技术交付等待用户产品验收，S2-R 的实际学习/工作任务标准暂未因测试通过而宣称达成。状态：`WAITING_FOR_USER_ACCEPTANCE`。
+
+## S3 安全门实施验证（2026-10-11；等待统一产品验收）
+
+用户明确授权将 S3-A 至 S3-E 合并实施并统一验收。本节记录技术事实，不把自动化测试或真实服务检查写成产品验收。
+
+- **已实施范围**：项目、Space、材料、练习、记忆和 Navigator 的读写动作统一先校验当前 Workspace；越 Workspace 统一返回 404，授权失败前不创建快照、Run、Task、成果或用量。模型 Gateway 与浏览器 capability、Run Bearer 仍分离；持久化的请求、响应、Run 事件、模型产物和诊断错误使用脱敏副本；发往供应商的内存输入不被静默改写。供应商请求体与响应体各有 2,000,000 字节上限；既有单 Run／每日预算和未知用量保留规则未放宽。
+- **授权矩阵证据**：新增跨 Workspace 负向矩阵先复现项目列表泄露（RED），修复后定向安全与脱敏／限额用例 **4 passed**；最终后端全量 `TEMP`/`TMP` 指向仓库内临时目录，`pytest -q` **187 passed / 95.45s**，Ruff `check src tests` **All checks passed**。
+- **前端回归**：`npm run typecheck` 通过；隔离构建写入 `data/control/s3-web-build-20261011-v3`，JS 745.28 kB（gzip 224.33 kB）、CSS 69.99 kB（gzip 17.67 kB），未覆盖 `web/dist`；Chromium 1223 定向 `workspace.spec.ts contextual-learning.spec.ts --workers=1` **25 passed / 1.3m**，Learning／Work 既有入口仍可用。
+- **原生环境**：获授权运行 `scripts/verify_runtime.py --sandbox`，结果退出码 1，`ready=false`、`network_ready=false`，离线与在线 profile 均报告 `native MXC is unavailable on this executor`。没有修改 Codex/Windows 全局配置；因此 Python 练习和 Coder 仍由执行门禁停用。该结果是环境未就绪，不是代码安全门通过。
+- **真实模型**：首次脚本探测因旧隔离库缺少 `project.workspace_id` 在本地建 Run 前失败，未触达供应商。随后在全新 `data/control/s3-real-model-20261011` 中执行一次固定提示和 `max_output_tokens=128` 的真实 DeepSeek 调用，结果 `completed`，输入 **205**、输出 **2** tokens；隔离库中的 UsageRecord 为 `settled`，成本为 `null`（没有价格配置）。密钥与完整响应未输出。该证据只证明一次受限真实链路与结算，不证明教学质量或大模型长期稳定性。
+- **环境误差**：一次未设置仓库内 `TEMP`/`TMP` 的构建因 `D:\pip_tmp` 不可写失败；按项目约束改用仓库内临时目录后构建通过。`git diff --check` 退出 0（仅换行格式提示）。
+- **边界与未验证项**：供应商侧日志留存无法由本地自动证明；原生 app-server 未 ready，真实 Python/Coder 执行和 Apply 未验证；正式 `data/learning.db` 未连接、未迁移、未覆盖，Git 未暂存或提交。S2-R 的产品验收不因本节测试通过而自动成立。
+
+当前状态：`WAITING_FOR_USER_ACCEPTANCE`。用户可在隔离实例中检查越 Workspace 返回 404、密钥形状在诊断与事件中被脱敏、超限请求在发出前拒绝、沙箱未就绪时执行入口停用，以及一次真实模型调用的用量记录；验收后再分别记录后续授权。
+
+## S4 执行生命周期与成果补偿实施验证（2026-10-11；等待统一产品验收）
+
+用户明确授权“开始 S4，整个 S4 做完我再验收”。本节记录 S4-A 至 S4-D 的合并技术交付；自动化通过不等于用户产品验收，四个子批次仍分别保留证据边界。
+
+1. **已实施范围**：
+   - **S4-A 取消与终态一致性**：排队、等待审批和等待审阅的 Run 可立即进入 `cancelled`；等待审批的待处理审批一并过期。执行中的 Run 仍通过 `cancel_requested` 由 Worker 收敛到 `cancelled`，异常退出且未请求取消的活动 Run 收敛到 `interrupted`。终态 Run 的前端不再显示“等待执行器取消”的误导提示。
+   - **S4-B 成果应用补偿**：应用前写入同目录原子 journal，记录原文件哈希、替换文件哈希和已应用路径；逐文件应用后更新状态。数据库提交失败时仅在能证明未提交时立即回滚；提交结果不明确时保留 journal 交给 Worker 恢复，不猜测数据库状态。
+   - **S4-C 重启恢复**：Worker 启动先扫描 `data_dir/applications` 的 `applying/applied` journal。所有源文件仍为原版或可明确识别的替版时恢复到原版并标记 `rolled_back`，Run 保持人工审阅入口；源文件出现不可归类修改时不覆盖用户文件，journal 标记 `needs_review`，Run 进入 `interrupted` 并记录人工处理原因。
+   - **S4-D 真实进程退出证据**：独立子进程领取 queued Run 后以 `os._exit(17)` 模拟进程崩溃；第二个 Worker 恢复得到 `interrupted`，清除 `worker_id`，事件链为 `queued → running → interrupted`。该证据没有连接正式库、没有调用模型或沙箱。
+2. **修改范围**：
+   - `backend/src/runtime/queue.py`：取消状态矩阵与待审批过期。
+   - `backend/src/runtime/worker.py`：取消/中断终态、应用 journal 启动恢复、人工复核分支。
+   - `backend/src/work/service.py`：应用 journal、逐文件进度、哈希判定、幂等回滚和歧义保护。
+   - `backend/src/work/router.py`：应用后数据库 flush/commit 异常的可证明回滚与提交不确定保留。
+   - `web/src/RunPanel.tsx`：终态取消文案收敛。
+   - `backend/tests/test_runtime.py`：取消、进程恢复、journal 明确回滚与歧义保护回归。
+   - 未改迁移、正式库、LearningNode/Task 归属字段、CHECK、mastery `scope_key` 或 S3 跨 Workspace 授权校验。
+3. **测试结果**：
+   - 后端全量：`TEMP/TMP=E:\learning work\data\control\s4-pytest-temp-20261011 backend\.venv\Scripts\python.exe -m pytest -q`，**192 passed / 98.54s**。
+   - Ruff：`.\.venv\Scripts\python.exe -m ruff check src tests migrations`，**All checks passed**。
+   - 前端：`npm run typecheck`，通过；隔离构建 `npm run build -- --outDir E:\learning work\data\control\s4-web-build-20261011`，通过，JS 745.30 kB（gzip 224.33 kB），CSS 69.99 kB（gzip 17.67 kB），未覆盖 `web/dist`。
+   - 浏览器：Chromium 1223、仓库内临时目录、无真实模型调用；`workspace.spec.ts` **17 passed / 52.5s**，`contextual-learning.spec.ts` **8 passed**。先前一次合并运行出现 5174 `ECONNREFUSED`（5 passed、20 个连接级失败，未出现产品断言失败）；使用新隔离临时目录分拆重跑后两套均通过，因此将前一次记为环境失败，不作为产品失败或通过证据。
+   - 进程退出专项输出：`crash_exit=17`、`recovery_exit=0`、`recovered=1`、`status=interrupted`、`worker_id=null`、事件为 `queued,running,interrupted`。
+   - 定向 journal／取消回归合计 16 passed；未调用真实模型、未执行原生沙箱探测。
+4. **用户验收指南**：
+   - 在隔离 S4 入口创建/查看一个 Run，分别观察排队取消、等待审批取消和运行中请求取消：终态应是 `cancelled`，不再显示等待执行器；审批待办应失效。
+   - 从 Work Run 详情执行一次已审阅应用后重开页面，确认成功提交仍保留成果；若模拟数据库失败，确认源文件自动回滚；若源文件在应用期间被外部编辑，系统应停在人工复核，不覆盖编辑。
+   - 在独立实例停止 Worker/进程后重新启动，确认活动 Run 变为 `interrupted` 或已请求取消的 `cancelled`，且历史事件可重开。验收只应使用隔离库，不要连接 `data/learning.db`。
+   - 该入口不自动运行 Worker、模型或沙箱，便于先核对 UI 与状态文案；真实 Python/Coder/Apply 仍需原生 app-server readiness 后另行验证。
+5. **已知问题与未验证边界**：
+   - 本轮没有真实 Python/Coder 执行、真实成果应用和用户源文件冲突的浏览器产品证据；当前环境的 app-server 原生 MXC 仍未 ready，S3 既有 fail-closed 结果保持有效。
+   - journal 只对“原版/替版”哈希可明确判定的文件自动回滚；任何第三种内容进入 `needs_review`，由人工决定，不自动覆盖。
+   - 正式库仍未连接/迁移，成本与供应商日志仍不在本批验证范围。
+6. **风险与回退**：
+   - 未执行迁移、正式业务库写入、Git 写操作或不可逆源文件覆盖；应用补偿先备份并在歧义时停手。
+   - 回退只能按 S4 精确差异审查 `queue.py`、`worker.py`、`service.py`、`work/router.py`、`RunPanel.tsx` 及测试，保留新增 Run、事件、journal、用量和此前 S2/S3 用户改动；不得整仓回退或以旧库覆盖增量。
+   - 本轮临时目录与隔离证据按用户此前指示保留，后续可批量清理。
+7. **当前状态**：`WAITING_FOR_USER_ACCEPTANCE`。S4-A 至 S4-D 已完成技术实施与隔离验证，等待用户统一产品验收；不自动进入 S5、正式迁移、原生沙箱修复或真实模型调用。
+
+## S4.5-W1～W6 技术验证记录（2026-10-11）
+
+S4.5 调整版已按用户授权连续实施。顶层 Learning/Work 项目选择、Work Context/Work Surface/Discussion、Learning 项目引导与既有 Proposal/Task/Run/Artifact 链路已接入。后端 192 项测试通过，Ruff 通过，前端 typecheck 与隔离构建通过；定向独立入口浏览器回归 2 项通过。未调用真实模型、未运行原生沙箱、未连接正式库。产品可用性、完整文件工作能力与真实执行仍等待人工体验验收。
+
+当前状态：`WAITING_FOR_USER_ACCEPTANCE`。
+
+## S5 生命周期、迁移与恢复记录（2026-10-12）
+
+S5-A～S5-E 已完成技术实施与隔离验证。后端全量 202 passed，S5/迁移专项 70 passed，Ruff、前端 typecheck 与隔离构建通过。新增 Lifecycle Dependency Graph 只读预览、Project/Space 独立生命周期状态、对象级软删除台账、业务不变量快照、迁移/恢复验证脚本。正式库未连接/迁移，未执行真实模型、原生沙箱、永久删除或 S6 切换。
+
+串行 Playwright 全量回归 `npm run test:e2e -- --workers=1`：30 passed；并行执行时出现的共享隔离数据竞争通过串行复跑排除为环境并发因素。
+
+当前状态：`WAITING_FOR_USER_ACCEPTANCE`。

@@ -269,6 +269,52 @@ test("confirmed map node opens node learning with exercises and one node-bound S
   }
 });
 
+test("R1 reports graph generation as queued until a candidate is actually saved", async ({
+  page,
+  request,
+}) => {
+  const created = await request.post("/api/v1/projects", {
+    data: {
+      title: `地图生成状态 ${Date.now()}`,
+      goal: "验证能力地图生成状态",
+    },
+  });
+  expect(created.ok()).toBeTruthy();
+  const project = (await created.json()) as { id: string };
+  try {
+    const overview = (await (await request.get(
+      `/api/v1/projects/${project.id}/overview`,
+    )).json()) as {
+      spaces: { id: string; capabilities: string[] }[];
+    };
+    const learningSpace = overview.spaces.find((item) =>
+      item.capabilities.includes("learning"),
+    );
+    expect(learningSpace).toBeTruthy();
+
+    await openApp(page, project.id);
+    await page.getByRole("button", { name: "能力地图", exact: true }).click();
+    await page.getByLabel("目标能力").fill("能够解释 Python 函数边界");
+    await page.getByRole("button", { name: "生成候选地图", exact: true }).click();
+
+    await expect(page.locator('.alert.success[role="status"]')).toContainText(
+      "候选地图生成已提交，等待执行完成",
+    );
+    await expect(page.getByRole("dialog", { name: "运行详情" })).toContainText(
+      "候选地图生成已排队",
+    );
+    await expect(page.getByText("还没有已确认的能力地图")).toBeVisible();
+
+    const graph = await (
+      await request.get(`/api/v1/spaces/${learningSpace!.id}/graph`)
+    ).json();
+    expect(graph.active_version).toBeNull();
+    expect(graph.versions).toEqual([]);
+  } finally {
+    await request.delete(`/api/v1/projects/${project.id}`);
+  }
+});
+
 test("Session history renders safe Markdown and keeps node contexts separate", async ({
   page,
   request,
@@ -562,6 +608,244 @@ test("创建节点练习 binds the practice to the node the user is learning", a
         .locator(".node-practice")
         .getByRole("button", { name: "节点内函数小练习", exact: true }),
     ).toBeVisible();
+  } finally {
+    await request.delete(`/api/v1/projects/${project.id}`);
+  }
+});
+
+test("节点导师发送后清空已发送草稿，重开仍可继续同一 Session", async ({
+  page,
+  request,
+}) => {
+  const { project, space, version } = await createLearningProject(request);
+  const node = version.nodes[0];
+  try {
+    await openApp(page, project.id);
+    await page.getByRole("button", { name: "能力地图", exact: true }).click();
+    const nodeCard = page
+      .locator(".capability-node")
+      .filter({ hasText: node.title });
+    await nodeCard.getByRole("button", { name: "进入节点学习" }).click();
+
+    const composer = page.getByLabel("给当前导师留言");
+    const question = "返回值为什么会影响调用方的下一步？";
+    await composer.fill(question);
+    await page.route("**/api/v1/runs/*/events**", (route) =>
+      route.fulfill({ status: 503, body: "temporary event interruption" }),
+    );
+    const sendResponse = page.waitForResponse(
+      (response) =>
+        response.url().includes("/api/v1/sessions/") &&
+        response.url().endsWith("/messages") &&
+        response.request().method() === "POST",
+    );
+    await page.getByRole("button", { name: "发送", exact: true }).click();
+    const sent = (await (await sendResponse).json()) as { run: { id: string } };
+    await expect(page.getByRole("dialog", { name: "运行详情" })).toBeVisible();
+    const reconnect = page.getByRole("button", { name: "重连事件" });
+    await expect(reconnect).toBeVisible();
+    await reconnect.click();
+    await expect(reconnect).toBeVisible();
+    await page.getByRole("button", { name: "取消运行" }).click();
+    await expect
+      .poll(async () => {
+        const response = await request.get(`/api/v1/runs/${sent.run.id}`);
+        return ((await response.json()) as { status: string }).status;
+      })
+      .toBe("cancelled");
+
+    const sessionsResponse = await request.get(
+      `/api/v1/spaces/${space.id}/sessions`,
+    );
+    let sessions = (await sessionsResponse.json()) as { id: string }[];
+    await expect
+      .poll(async () => {
+        const response = await request.get(
+          `/api/v1/spaces/${space.id}/sessions`,
+        );
+        sessions = (await response.json()) as { id: string }[];
+        return sessions.length;
+      })
+      .toBe(1);
+    const sessionId = sessions[0].id;
+    const draftUrl =
+      `/api/v1/sessions/${sessionId}/drafts/message_composer/default`;
+    await expect
+      .poll(async () => {
+        const response = await request.get(draftUrl);
+        return ((await response.json()) as { content: string }).content;
+      })
+      .toBe("");
+    const messagesResponse = await request.get(
+      `/api/v1/sessions/${sessionId}/messages`,
+    );
+    expect(await messagesResponse.json()).toEqual(
+      expect.arrayContaining([expect.objectContaining({ role: "user", content: question })]),
+    );
+
+    await page.getByRole("button", { name: "关闭运行详情" }).click();
+    await page.getByRole("button", { name: "返回能力地图" }).click();
+
+    await page.route("**/api/v1/sessions/*/messages", async (route) => {
+      if (route.request().method() !== "GET") return route.continue();
+      const response = await route.fetch();
+      const rows = (await response.json()) as Record<string, unknown>[];
+      rows.push({
+        id: "assistant-markdown-example",
+        session_id: sessionId,
+        seq: 2,
+        role: "assistant",
+        content: "**关键点**\n\n- 先看返回值\n- 再看调用方\n\n`x + y`",
+        created_at: new Date().toISOString(),
+      });
+      await route.fulfill({ response, json: rows });
+    });
+
+    await nodeCard.getByRole("button", { name: "进入节点学习" }).click();
+    await expect(composer).toHaveValue("");
+    const currentDraft = (await (
+      await request.get(draftUrl)
+    ).json()) as { revision: number };
+    const preservedText = "我想保留这条还没有发送的问题。";
+    await composer.fill(preservedText);
+    const externalEdit = await request.put(draftUrl, {
+      data: {
+        content: "另一个视图中的较新草稿",
+        expected_revision: currentDraft.revision,
+      },
+    });
+    expect(externalEdit.ok()).toBeTruthy();
+    await page.getByRole("button", { name: "发送", exact: true }).click();
+    await expect(page.getByRole("alert")).toContainText("Draft changed");
+    await expect(composer).toHaveValue(preservedText);
+    const unchangedMessages = await request.get(
+      `/api/v1/sessions/${sessionId}/messages`,
+    );
+    expect(await unchangedMessages.json()).toHaveLength(1);
+
+    const assistantMessage = page
+      .locator(".message-assistant")
+      .filter({ hasText: "关键点" });
+    await expect(
+      assistantMessage.locator(".domain-message-body strong"),
+    ).toContainText("关键点");
+    await expect(assistantMessage.locator("li")).toHaveCount(2);
+    await expect(assistantMessage.locator("code")).toContainText("x + y");
+  } finally {
+    await request.delete(`/api/v1/projects/${project.id}`);
+  }
+});
+
+test("重开节点练习可查看既有提交记录而不会再次创建运行", async ({
+  page,
+  request,
+}) => {
+  const { project, space, version } = await createLearningProject(request);
+  const node = version.nodes[0];
+  const practiceResponse = await request.post(
+    `/api/v1/spaces/${space.id}/practices`,
+    {
+      data: {
+        type: "coding",
+        title: "可恢复的练习报告",
+        instructions: "实现 add 函数。",
+        node_id: node.node_id,
+        node_revision_id: node.node_revision_id,
+        coding_config: {
+          language: "python",
+          starter_code: "def add(a, b):\n    pass",
+          solution: "def add(a, b):\n    return a + b",
+          test_code:
+            "import unittest\nfrom solution import add\nclass AddTests(unittest.TestCase):\n    def test_add(self): self.assertEqual(add(1, 2), 3)",
+        },
+      },
+    },
+  );
+  expect(practiceResponse.ok()).toBeTruthy();
+  const practice = (await practiceResponse.json()) as { id: string };
+
+  try {
+    await openApp(page, project.id);
+    await page.getByRole("button", { name: "能力地图", exact: true }).click();
+    const nodeCard = page
+      .locator(".capability-node")
+      .filter({ hasText: node.title });
+    await nodeCard.getByRole("button", { name: "进入节点学习" }).click();
+    const sessionsResponse = await request.get(
+      `/api/v1/spaces/${space.id}/sessions`,
+    );
+    let sessions = (await sessionsResponse.json()) as { id: string }[];
+    await expect
+      .poll(async () => {
+        const response = await request.get(
+          `/api/v1/spaces/${space.id}/sessions`,
+        );
+        sessions = (await response.json()) as { id: string }[];
+        return sessions.length;
+      })
+      .toBe(1);
+
+    const createdAttempt = await request.post(
+      `/api/v1/practices/${practice.id}/attempts`,
+      {
+        data: {
+          submission: { language: "python", code: "def add(a, b): return a+b" },
+          session_id: sessions[0].id,
+        },
+      },
+    );
+    expect(createdAttempt.status()).toBe(201);
+    const attempt = (await createdAttempt.json()) as {
+      attempt: { run_id: string };
+    };
+
+    await page.reload();
+    await page.getByRole("button", { name: "能力地图", exact: true }).click();
+    const reopenedNodeCard = page
+      .locator(".capability-node")
+      .filter({ hasText: node.title });
+    await reopenedNodeCard
+      .getByRole("button", { name: "进入节点学习" })
+      .click();
+    await page
+      .locator(".node-practice")
+      .getByRole("button", { name: "可恢复的练习报告" })
+      .click();
+    const editedCode = "def add(a, b):\n    return a + b";
+    const editor = page.getByLabel("Python 代码");
+    await editor.fill(editedCode);
+    await expect
+      .poll(async () => {
+        const response = await request.get(
+          `/api/v1/sessions/${sessions[0].id}/drafts/practice_code/${practice.id}`,
+        );
+        return ((await response.json()) as { content: string }).content;
+      })
+      .toBe(editedCode);
+
+    await page.reload();
+    await page.getByRole("button", { name: "能力地图", exact: true }).click();
+    const reopenedAgain = page
+      .locator(".capability-node")
+      .filter({ hasText: node.title });
+    await reopenedAgain.getByRole("button", { name: "进入节点学习" }).click();
+    await page
+      .locator(".node-practice")
+      .getByRole("button", { name: "可恢复的练习报告" })
+      .click();
+    await expect(page.getByLabel("Python 代码")).toHaveValue(editedCode);
+
+    const history = page.locator(".practice-history");
+    const historyEntry = history.getByRole("button").first();
+    await expect(historyEntry).toContainText("查看报告");
+    await historyEntry.click();
+    await expect(page.getByRole("dialog", { name: "运行详情" })).toBeVisible();
+    expect(attempt.attempt.run_id).toBeTruthy();
+
+    const attemptsResponse = await request.get(
+      `/api/v1/practices/${practice.id}/attempts`,
+    );
+    expect(await attemptsResponse.json()).toHaveLength(1);
   } finally {
     await request.delete(`/api/v1/projects/${project.id}`);
   }

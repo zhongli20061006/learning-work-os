@@ -4,10 +4,12 @@ from sqlalchemy import select
 
 from src.agents.context import freeze_context
 from src.agents.registry import resolve_agent
+from src.content_sharing import require_owned_project
 from src.dependencies import SessionDep
 from src.errors import AppError
-from src.models import Assessment, ExecutionRun, LearningGraph, Project, Space
-from src.projects.service import InputModel, lock_project, require_entity
+from src.lifecycle.access import content_state
+from src.models import Assessment, ExecutionRun, LearningGraph, Space
+from src.projects.service import InputModel, lock_project
 from src.runtime.queue import create_run
 from src.serialization import serialize
 
@@ -22,7 +24,7 @@ class NavigatorRequest(InputModel):
 
 @router.post("/projects/{project_id}/navigator", status_code=201)
 async def request_recommendations(project_id: str, payload: NavigatorRequest, session: SessionDep):
-    await require_entity(session, Project, project_id)
+    await require_owned_project(session, project_id, active=True)
     space = await session.get(Space, payload.space_id) if payload.space_id else None
     if payload.space_id and (not space or space.project_id != project_id or space.status != "active"):
         raise AppError("CONTEXT_UNAVAILABLE", "Navigator Space is unavailable.", 404)
@@ -45,7 +47,7 @@ async def request_recommendations(project_id: str, payload: NavigatorRequest, se
 
 @router.get("/projects/{project_id}/navigator")
 async def latest_recommendations(project_id: str, session: SessionDep):
-    await require_entity(session, Project, project_id)
+    await require_owned_project(session, project_id)
     run = await session.scalar(select(ExecutionRun).where(
         ExecutionRun.project_id == project_id, ExecutionRun.kind == "navigator",
         ExecutionRun.status == "succeeded").order_by(ExecutionRun.updated_at.desc()))
@@ -59,7 +61,7 @@ async def latest_recommendations(project_id: str, session: SessionDep):
             stale = True
     for assessment_id in run.input_data.get("assessment_ids", []):
         assessment = await session.get(Assessment, assessment_id)
-        if not assessment or not assessment.confirmed_by_user:
+        if not assessment or not assessment.confirmed_by_user or await content_state(session, "evidence", assessment_id) != "active":
             stale = True
             break
     return {"run": serialize(run), "recommendations": (run.result or {}).get("recommendations", []),

@@ -7,6 +7,8 @@ web/dist/
 
 # Local application data and credentials
 /data/
+/backend/data/
+/backend/pytest-of-*/
 .env
 .env.*
 !.env.example

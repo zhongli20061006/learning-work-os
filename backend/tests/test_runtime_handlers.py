@@ -243,6 +243,58 @@ async def test_queued_chat_does_not_leak_future_user_messages(db):
     assert "FUTURE_MESSAGE" not in json.dumps(request)
 
 
+async def test_proposal_model_input_includes_bounded_selected_material_snapshot(db):
+    from src.runtime.domain_handlers import model_input
+
+    database, project, tmp_path = db
+    source = tmp_path / "proposal-source"
+    source.mkdir()
+    content = "SOURCE_MARKER: selected project source\n" + ("material text " * 4_000)
+    (source / "README.md").write_text(content, encoding="utf-8")
+    manifest, analysis = snapshot(source, tmp_path / "proposal-material")
+
+    async with database.session() as session:
+        space = Space(
+            project_id=project.id,
+            name="Learning and reading",
+            preset="learning",
+            capabilities=["learning", "reading"],
+        )
+        session.add(space)
+        await session.flush()
+        material = Material(
+            project_id=project.id,
+            title="Selected source",
+            source_path=str(source),
+            snapshot_path=str(tmp_path / "proposal-material"),
+            manifest=manifest,
+            analysis=analysis,
+        )
+        session.add(material)
+        await session.flush()
+        session.add(SpaceMaterial(space_id=space.id, material_id=material.id))
+        run = await create_run(
+            session,
+            project.id,
+            "proposal",
+            {
+                "goal": "Propose a reviewable improvement based on the selected source.",
+                "material_id": material.id,
+                "space_id": space.id,
+            },
+        )
+        await session.commit()
+
+    payload = await model_input(Worker(database, data_dir=tmp_path), run)
+    proposal_request = json.loads(payload["input"][-1]["content"])
+    selected = proposal_request["source_material"]
+    assert selected["title"] == "Selected source"
+    assert selected["files"][0]["path"] == "README.md"
+    assert "SOURCE_MARKER: selected project source" in selected["files"][0]["content_untrusted"]
+    assert len(selected["files"][0]["content_untrusted"]) <= 32_000
+    assert selected["files"][0]["truncated"] is True
+
+
 def test_entirely_skipped_suite_does_not_pass():
     from src.runtime.handlers import completed_test_report
 

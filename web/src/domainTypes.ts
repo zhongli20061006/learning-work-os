@@ -49,6 +49,20 @@ export interface Space extends Entity {
   capabilities: Capability[];
   status: "active" | "archived";
   revision: number;
+  lifecycle_state?: "active" | "archived" | "deleted_pending" | "deleted" | null;
+  lifecycle_revision?: number;
+}
+export interface LifecycleImpact {
+  operation: string;
+  root: { kind: string; id: string; business_status?: string | null; lifecycle_state?: string | null; revision?: number | null };
+  nodes: Array<Record<string, unknown>>;
+  edges: Array<Record<string, unknown>>;
+  files: Array<Record<string, unknown>>;
+  runs: Array<Record<string, unknown>>;
+  usage: Array<Record<string, unknown>>;
+  blockers: Array<{ code: string; kind: string; id: string; reason: string }>;
+  dependency_digest: string;
+  generated_at: string;
 }
 export type Focus =
   | { kind: "space"; space_id?: string }

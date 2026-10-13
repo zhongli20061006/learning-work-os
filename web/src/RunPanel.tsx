@@ -14,6 +14,7 @@ const terminal = [
 ];
 const names: Record<string, string> = {
   chat: "对话",
+  graph_generate: "能力地图生成",
   roadmap: "路线生成",
   hint: "练习提示",
   explain: "代码解释",
@@ -21,6 +22,34 @@ const names: Record<string, string> = {
   exercise: "Python 测试",
   coding: "Codex 执行",
 };
+
+function graphGenerationMessage(run: Run) {
+  if (run.status === "queued") return "候选地图生成已排队，等待 Worker 处理。";
+  if (run.status === "running")
+    return "候选地图正在生成，完成后会保存为待确认版本。";
+  if (run.status === "succeeded")
+    return run.result.graph_version_id
+      ? "候选地图已保存，等待你确认。"
+      : "能力地图生成已完成，但没有保存候选版本。";
+  if (run.status === "failed")
+    return "候选地图生成失败，当前地图保持不变。";
+  if (run.status === "cancelled" || run.status === "interrupted")
+    return "候选地图生成未完成，当前地图保持不变。";
+  return "候选地图正在等待执行器处理。";
+}
+
+function proposalGenerationMessage(run: Run) {
+  if (run.status === "queued") return "AI 方案生成已排队，等待 Worker 处理。";
+  if (run.status === "running") return "AI 正在整理方案，完成后会保存为待审阅草稿。";
+  if (run.status === "succeeded")
+    return run.result.proposal_id
+      ? "候选方案已保存，等待你审阅并明确确认。"
+      : "AI 方案生成已完成，但没有保存 Proposal 草稿。";
+  if (run.status === "failed") return "AI 方案生成失败，没有创建 Task。";
+  if (run.status === "cancelled" || run.status === "interrupted")
+    return "AI 方案生成未完成，没有创建 Task。";
+  return "AI 方案正在等待执行器处理。";
+}
 export function RunPanel({
   runId,
   action,
@@ -193,6 +222,16 @@ export function RunPanel({
                 <span>L{run.permission_level}</span>
                 <span className="mono">{run.id.slice(0, 8)}</span>
               </div>
+              {run.kind === "graph_generate" && (
+                <p className="run-progress" role="status">
+                  {graphGenerationMessage(run)}
+                </p>
+              )}
+              {run.kind === "proposal" && (
+                <p className="run-progress" role="status">
+                  {proposalGenerationMessage(run)}
+                </p>
+              )}
               <p className="fine-print">
                 创建于 {time(run.created_at)} · 最近更新 {time(run.updated_at)}
               </p>
@@ -201,7 +240,7 @@ export function RunPanel({
                   {run.error}
                 </div>
               )}
-              {run.cancel_requested && (
+              {run.cancel_requested && !terminal.includes(run.status) && (
                 <p className="fine-print">
                   取消请求已提交，等待执行器停止并保存状态。
                 </p>

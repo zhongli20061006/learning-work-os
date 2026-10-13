@@ -14,7 +14,7 @@ from sqlalchemy import func, select
 from src.database import Database
 from src.dependencies import get_session
 from src.errors import AppError
-from src.models import ContextSnapshot, ExecutionRun, Session
+from src.models import ContextSnapshot, ExecutionRun, Message, Session
 from src.runtime.domain_handlers import model_input
 
 
@@ -133,6 +133,74 @@ async def test_session_focus_freezes_confirmed_learning_node_and_mastery(context
         assert frozen.resolved_context["node"]["title"] == "Functions"
         assert frozen.resolved_context["mastery"] == {"level": "unknown", "revision": 0}
         assert frozen.resolved_context["graph"]["id"] == graph["id"]
+
+
+async def test_chat_freezes_selected_evidence_project_mastery_and_tutor_role(context_client):
+    from src.identity.service import ensure_identity
+    from src.models import AgentDefinition, Assessment, MasteryState, SessionEvidence, Space
+
+    project, space = await create_project_and_space(context_client)
+    _graph, version, node = await create_node(context_client, space)
+    session_response = await context_client.post(f"/spaces/{space['id']}/sessions", json={
+        "title": "Scoped tutor",
+        "focus": {"kind": "node", "graph_version_id": version["id"],
+                  "node_id": node["node_id"], "node_revision_id": node["node_revision_id"]},
+    })
+    assert session_response.status_code == 201, session_response.text
+    theme = session_response.json()["session"]
+
+    async with context_client.context_db.session() as db_session:
+        user, _workspace = await ensure_identity(db_session)
+        db_session.add_all([
+            MasteryState(project_id=project["id"], user_id=user.id, node_id=node["node_id"],
+                         competency_version=1, scope_key="general", level="mastered", revision=4),
+            MasteryState(project_id=project["id"], user_id=user.id, node_id=node["node_id"],
+                         competency_version=1, scope_key=f"project:{project['id']}", level="learning", revision=2),
+        ])
+        evidence = Assessment(
+            project_id=project["id"], node_id=node["node_id"],
+            node_revision_id=node["node_revision_id"], kind="self_report",
+            findings={"summary": "User selected evidence"}, confirmed_by_user=True,
+            confirmation_revision=3,
+        )
+        db_session.add(evidence)
+        await db_session.flush()
+        db_session.add(SessionEvidence(session_id=theme["id"], assessment_id=evidence.id))
+        (await db_session.get(Session, theme["id"])).revision += 1
+        combined_space = await db_session.get(Space, space["id"])
+        combined_space.capabilities = ["learning", "work"]
+        await db_session.commit()
+        evidence_id = evidence.id
+        theme["revision"] += 1
+
+    sent = await context_client.post(f"/sessions/{theme['id']}/messages", json={
+        "content": "Explain this node", "request_id": "scoped-context-one",
+        "expected_session_revision": theme["revision"],
+    })
+    assert sent.status_code == 201, sent.text
+    async with context_client.context_db.session() as db_session:
+        run = await db_session.get(ExecutionRun, sent.json()["run"]["id"])
+        snapshot = await db_session.get(ContextSnapshot, run.context_snapshot_id)
+        agent = await db_session.get(AgentDefinition, run.agent_definition_id)
+        assert snapshot.resolved_context["mastery"] == {"level": "learning", "revision": 2}
+        assert [item["assessment_id"] for item in snapshot.evidence_refs] == [evidence_id]
+        assert snapshot.evidence_refs[0]["confirmation_revision"] == 3
+        assert agent.role == "tutor"
+        (await db_session.get(Assessment, evidence_id)).confirmed_by_user = False
+        snapshots_before = await db_session.scalar(select(func.count()).select_from(ContextSnapshot))
+        runs_before = await db_session.scalar(select(func.count()).select_from(ExecutionRun))
+        messages_before = await db_session.scalar(select(func.count()).select_from(Message))
+        await db_session.commit()
+
+    refused = await context_client.post(f"/sessions/{theme['id']}/messages", json={
+        "content": "Use the revoked evidence", "request_id": "scoped-context-two",
+        "expected_session_revision": theme["revision"],
+    })
+    assert refused.status_code == 409, refused.text
+    async with context_client.context_db.session() as db_session:
+        assert await db_session.scalar(select(func.count()).select_from(ContextSnapshot)) == snapshots_before
+        assert await db_session.scalar(select(func.count()).select_from(ExecutionRun)) == runs_before
+        assert await db_session.scalar(select(func.count()).select_from(Message)) == messages_before
 
 
 async def test_node_session_focus_switches_between_confirmed_node_revisions(context_client):

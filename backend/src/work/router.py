@@ -12,10 +12,11 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from src.agents.context import freeze_context
 from src.agents.registry import resolve_agent
 from src.config import settings
-from src.content_sharing import require_owned_space
+from src.content_sharing import require_owned_project, require_owned_space
 from src.dependencies import SessionDep
 from src.errors import AppError
 from src.identity.service import ensure_identity
+from src.lifecycle.access import require_content_access, require_run_access
 from src.models import (
     Artifact,
     ArtifactVersion,
@@ -297,6 +298,7 @@ async def _validate_material(session, project_id, material_id):
         material = await require_entity(session, Material, material_id)
         if material.project_id != project_id:
             raise AppError("CONTEXT_UNAVAILABLE", "Material belongs to another project.", 404)
+        await require_content_access(session, "material", material, action="reference")
         return material
     return None
 
@@ -310,7 +312,7 @@ async def _work_space(session, project_id: str, space_id: str):
 
 @router.post("/projects/{project_id}/proposals", status_code=201)
 async def create_proposal(project_id: str, payload: ProposalCreate, session: SessionDep):
-    await require_entity(session, Project, project_id)
+    await require_owned_project(session, project_id, active=True)
     source = await _source_space(session, project_id, payload.space_id)
     if not source:
         raise AppError("NOT_FOUND", "Project has no Space.", 409)
@@ -318,6 +320,8 @@ async def create_proposal(project_id: str, payload: ProposalCreate, session: Ses
     theme = await session.get(Session, payload.session_id) if payload.session_id else None
     if theme and (theme.project_id != project_id or theme.space_id != source.id):
         raise AppError("CONTEXT_UNAVAILABLE", "Proposal Session must remain in its source Space.", 409)
+    if theme:
+        await require_content_access(session, "session", theme, action="reference")
     proposal = Proposal(project_id=project_id, space_id=source.id, session_id=theme.id if theme else None,
         delivery_space_id=None, title=payload.title, goal=payload.goal, background=payload.background,
         hypothesis=payload.hypothesis, method=payload.method, risks=payload.risks,
@@ -329,9 +333,7 @@ async def create_proposal(project_id: str, payload: ProposalCreate, session: Ses
 
 @router.post("/projects/{project_id}/proposals/generate", status_code=201)
 async def generate_proposal(project_id: str, payload: ProposalGenerate, session: SessionDep):
-    from src.models import Project
-
-    project = await require_entity(session, Project, project_id)
+    project = await require_owned_project(session, project_id, active=True)
     source = await _source_space(session, project_id, payload.space_id)
     if not source or not ("learning" in source.capabilities or "reading" in source.capabilities):
         raise AppError("CONTEXT_UNAVAILABLE", "Choose a learning or reading source Space.", 409)
@@ -354,8 +356,10 @@ async def generate_proposal(project_id: str, payload: ProposalGenerate, session:
 @router.patch("/proposals/{proposal_id}")
 async def patch_proposal(proposal_id: str, payload: ProposalPatch, session: SessionDep):
     proposal = await require_entity(session, Proposal, proposal_id)
+    await require_owned_project(session, proposal.project_id, active=True)
     await lock_project(session, proposal.project_id)
     await session.refresh(proposal)
+    await require_content_access(session, "proposal", proposal, action="write")
     if proposal.status != "draft":
         raise AppError("PROPOSAL_LOCKED", "Only draft proposals can be edited.", 409)
     if payload.expected_version is not None and payload.expected_version != proposal.version:
@@ -378,10 +382,12 @@ async def patch_proposal(proposal_id: str, payload: ProposalPatch, session: Sess
 @router.post("/proposals/{proposal_id}/decision")
 async def decide_proposal(proposal_id: str, payload: ProposalDecision, session: SessionDep):
     proposal = await require_entity(session, Proposal, proposal_id)
+    await require_owned_project(session, proposal.project_id, active=True)
     if payload.decision not in {"confirm", "reject"}:
         raise AppError("INPUT_INVALID", "Decision must be confirm or reject.", 422)
     await lock_project(session, proposal.project_id)
     await session.refresh(proposal)
+    await require_content_access(session, "proposal", proposal, action="write")
     existing_task = await session.scalar(select(Task).where(Task.proposal_id == proposal.id))
     if proposal.status == ("confirmed" if payload.decision == "confirm" else "rejected"):
         if proposal.version != payload.expected_version:
@@ -399,6 +405,7 @@ async def decide_proposal(proposal_id: str, payload: ProposalDecision, session: 
         return {"proposal": serialize(proposal), "tasks": []}
     if not payload.delivery_space_id:
         raise AppError("INPUT_INVALID", "Select a delivery Space before confirming this Proposal.", 422)
+    await _validate_material(session, proposal.project_id, proposal.material_id)
     delivery = await _work_space(session, proposal.project_id, payload.delivery_space_id)
     proposal.status, proposal.delivery_space_id = "confirmed", delivery.id
     project = await require_entity(session, Project, proposal.project_id)
@@ -421,6 +428,9 @@ async def get_task(task_id: str, session: SessionDep):
         _user, workspace = await ensure_identity(session)
         task = await _manual_item(session, task_id, workspace.id)
         await session.commit()
+    else:
+        await require_owned_project(session, task.project_id)
+        await require_content_access(session, "task", task)
     return serialize(task)
 
 
@@ -428,9 +438,13 @@ async def get_task(task_id: str, session: SessionDep):
 async def launch_task(task_id: str, payload: LaunchInput, session: SessionDep):
     task = await require_entity(session, Task, task_id)
     if task.creation_kind == "manual":
+        _user, workspace = await ensure_identity(session)
+        await _manual_item(session, task_id, workspace.id)
         raise AppError("MANUAL_TASK_NOT_EXECUTABLE", "Manual tasks are for task management and cannot launch execution.", 409)
+    await require_owned_project(session, task.project_id, active=True)
     await lock_project(session, task.project_id)
     await session.refresh(task)
+    await require_content_access(session, "task", task, action="reference")
     if task.status == "completed":
         raise AppError("TASK_COMPLETE", "This task has been accepted.", 409)
     active = await session.scalar(select(ExecutionRun.id).where(
@@ -456,6 +470,8 @@ async def launch_task(task_id: str, payload: LaunchInput, session: SessionDep):
 @router.post("/runs/{run_id}/accept")
 async def accept_run(run_id: str, payload: AcceptInput, request: Request, session: SessionDep):
     run = await require_entity(session, ExecutionRun, run_id)
+    await require_owned_project(session, run.project_id, active=True)
+    await require_run_access(session, run, action="reference")
     if payload.apply is not True or run.kind != "coding" or not run.task_id:
         raise AppError("INVALID_RUN", "Only a reviewed coding task can be applied.", 409)
     await lock_project(session, run.project_id)
@@ -472,6 +488,13 @@ async def accept_run(run_id: str, payload: AcceptInput, request: Request, sessio
     configuration = getattr(request.app.state, "settings", settings)
     application = await run_in_threadpool(service.prepare_application, run, material, Path(configuration.data_dir))
     await run_in_threadpool(service.apply_application, application)
+
+    async def recover_after_database_error():
+        await session.rollback()
+        persisted = await session.get(ExecutionRun, run.id)
+        if not persisted or persisted.status != "succeeded" or not persisted.result.get("applied"):
+            await run_in_threadpool(application.rollback)
+
     run.result = {**run.result, "applied": True, "accepted_at": utcnow(),
         "applied_files": [change.path for change in application.changes], "backup_path": str(application.backup_dir)}
     run.status, task.status = "succeeded", "completed"
@@ -480,20 +503,30 @@ async def accept_run(run_id: str, payload: AcceptInput, request: Request, sessio
         creator_kind="agent", creator_user_id=None, kind="work_delivery", title=task.title,
         status="accepted", visibility="project")
     session.add(artifact)
-    await session.flush()
+    try:
+        await session.flush()
+    except SQLAlchemyError:
+        await recover_after_database_error()
+        raise
     content = json.dumps({"diff": run.result.get("diff", ""), "tests": run.result.get("test_report", {}),
                           "applied_files": run.result["applied_files"]}, ensure_ascii=False, sort_keys=True)
     version = ArtifactVersion(artifact_id=artifact.id, version=1, content=content,
         file_relpath=None, content_hash=hashlib.sha256(content.encode("utf-8")).hexdigest(), source_run_id=run.id)
     session.add(version)
-    await session.flush()
+    try:
+        await session.flush()
+    except SQLAlchemyError:
+        await recover_after_database_error()
+        raise
     artifact.current_version_id = version.id
     session.add(SpaceArtifact(space_id=task.space_id, artifact_id=artifact.id))
     try:
         await add_event(session, run.id, "accepted", {"applied_files": run.result["applied_files"], "artifact_id": artifact.id})
         await session.commit()
     except SQLAlchemyError:
-        await session.rollback()
-        await run_in_threadpool(application.rollback)
+        # The filesystem journal is the recovery source of truth.  Roll back
+        # immediately only when the database transaction is demonstrably not
+        # committed; an ambiguous commit must be reconciled by Worker startup.
+        await recover_after_database_error()
         raise
     return serialize(run)

@@ -8,9 +8,9 @@ from src.agents.registry import resolve_agent
 from src.content_sharing import require_owned_space, retain_content
 from src.dependencies import SessionDep
 from src.errors import AppError
+from src.lifecycle.access import public_message, require_content_access, visible_content, visible_runs
 from src.models import (
     Assessment,
-    ContextSnapshot,
     ExecutionRun,
     Message,
     Session,
@@ -43,6 +43,7 @@ class MessageCreate(InputModel):
     content: str = Field(min_length=1, max_length=100_000)
     request_id: str = Field(min_length=1, max_length=100)
     expected_session_revision: int = Field(ge=1)
+    expected_draft_revision: int | None = Field(default=None, ge=0)
 
 
 class DraftPut(InputModel):
@@ -60,10 +61,25 @@ class ResumeInput(InputModel):
 
 
 async def _pack_message(session, message: Message):
-    result = serialize(message)
-    snapshot = await session.get(ContextSnapshot, message.context_snapshot_id)
-    result["context_snapshot"] = serialize(snapshot) if snapshot else None
-    return result
+    return await public_message(session, message)
+
+
+async def _message_response(session, item: Message, run: ExecutionRun | None, *, draft_cleared: bool = False):
+    draft = await session.scalar(select(SessionDraft).where(
+        SessionDraft.session_id == item.session_id,
+        SessionDraft.kind == "message_composer",
+        SessionDraft.target_id == "default",
+    ))
+    draft_state = serialize(draft) if draft else {
+        "session_id": item.session_id, "kind": "message_composer",
+        "target_id": "default", "content": "", "revision": 0,
+    }
+    return {
+        "message": await _pack_message(session, item),
+        "run": serialize(run) if run else None,
+        "draft_cleared": draft_cleared,
+        "draft_state": draft_state,
+    }
 
 
 @router.post("/spaces/{space_id}/sessions", status_code=201)
@@ -87,26 +103,28 @@ async def create_session(space_id: str, payload: SessionCreate, session: Session
 async def list_sessions(space_id: str, session: SessionDep):
     await require_owned_space(session, space_id)
     items = await session.scalars(select(Session).where(Session.space_id == space_id).order_by(Session.updated_at.desc()))
-    return [serialize(item) for item in items]
+    return [serialize(item) for item in await visible_content(session, "session", items)]
 
 
 @router.get("/sessions/{session_id}")
 async def get_session(session_id: str, session: SessionDep):
     item = await require_entity(session, Session, session_id)
     await require_owned_space(session, item.space_id)
+    await require_content_access(session, "session", item)
     drafts = await session.scalars(select(SessionDraft).where(SessionDraft.session_id == item.id))
     runs = await session.scalars(select(ExecutionRun).where(ExecutionRun.session_id == item.id).order_by(ExecutionRun.created_at.desc()).limit(20))
     evidence_ids = await session.scalars(select(SessionEvidence.assessment_id).where(SessionEvidence.session_id == item.id))
     evidence = [await session.get(Assessment, aid) for aid in evidence_ids]
     return {"session": serialize(item), "focus": item.current_focus,
-            "drafts": [serialize(x) for x in drafts], "runs": [serialize(x) for x in runs],
-            "evidence": [serialize(x) for x in evidence if x]}
+            "drafts": [serialize(x) for x in drafts], "runs": [serialize(x) for x in await visible_runs(session, runs)],
+            "evidence": [serialize(x) for x in await visible_content(session, "evidence", [row for row in evidence if row])]}
 
 
 @router.post("/sessions/{session_id}/resume")
 async def resume_session(session_id: str, payload: ResumeInput, session: SessionDep):
     item = await require_entity(session, Session, session_id)
     await require_owned_space(session, item.space_id, active=True)
+    await require_content_access(session, "session", item, action="write")
     if item.status == "completed":
         raise AppError("SESSION_COMPLETED", "Completed sessions remain read-only.", 409)
     if item.revision != payload.expected_revision:
@@ -121,6 +139,7 @@ async def resume_session(session_id: str, payload: ResumeInput, session: Session
 async def patch_session(session_id: str, payload: SessionPatch, session: SessionDep):
     item = await require_entity(session, Session, session_id)
     await require_owned_space(session, item.space_id, active=True)
+    await require_content_access(session, "session", item, action="write")
     if item.revision != payload.expected_revision:
         raise AppError("VERSION_CONFLICT", "Session changed in another view.", 409)
     if item.status == "completed":
@@ -145,6 +164,7 @@ async def patch_session(session_id: str, payload: SessionPatch, session: Session
 async def list_messages(session_id: str, session: SessionDep):
     item = await require_entity(session, Session, session_id)
     await require_owned_space(session, item.space_id)
+    await require_content_access(session, "session", item)
     rows = await session.scalars(select(Message).where(Message.session_id == session_id).order_by(Message.seq))
     return [await _pack_message(session, row) for row in rows]
 
@@ -152,19 +172,21 @@ async def list_messages(session_id: str, session: SessionDep):
 @router.post("/sessions/{session_id}/messages", status_code=201)
 async def send_message(session_id: str, payload: MessageCreate, session: SessionDep):
     item = await require_entity(session, Session, session_id)
-    await require_owned_space(session, item.space_id)
+    await require_owned_space(session, item.space_id, active=True)
+    await require_content_access(session, "session", item, action="write")
     existing = await session.scalar(select(Message).where(Message.session_id == item.id, Message.request_id == payload.request_id))
     if existing:
         if existing.content != payload.content or existing.role != "user":
             raise AppError("REQUEST_ID_CONFLICT", "This request id already belongs to different message content.", 409)
         run = await session.scalar(select(ExecutionRun).where(ExecutionRun.id == existing.run_id)) if existing.run_id else None
-        return {"message": await _pack_message(session, existing), "run": serialize(run) if run else None}
+        return await _message_response(session, existing, run)
     if item.status != "active":
         raise AppError("SESSION_NOT_ACTIVE", "Resume this Session before sending a message.", 409)
     if item.revision != payload.expected_session_revision:
         raise AppError("VERSION_CONFLICT", "Session focus changed; refresh it before sending.", 409)
     await lock_project(session, item.project_id)
     await session.refresh(item)
+    await require_content_access(session, "session", item, action="write")
     if item.revision != payload.expected_session_revision:
         raise AppError("VERSION_CONFLICT", "Session focus changed; refresh it before sending.", 409)
     existing = await session.scalar(select(Message).where(Message.session_id == item.id, Message.request_id == payload.request_id))
@@ -172,9 +194,16 @@ async def send_message(session_id: str, payload: MessageCreate, session: Session
         if existing.content != payload.content or existing.role != "user":
             raise AppError("REQUEST_ID_CONFLICT", "This request id already belongs to different message content.", 409)
         run = await session.get(ExecutionRun, existing.run_id) if existing.run_id else None
-        return {"message": await _pack_message(session, existing), "run": serialize(run) if run else None}
-    snapshot = await freeze_context(session, item.project_id, item.space_id, item.id, item.current_focus)
-    role = "coder" if "work" in (await session.get(Space, item.space_id)).capabilities else "tutor"
+        return await _message_response(session, existing, run)
+    evidence_ids = list(await session.scalars(
+        select(SessionEvidence.assessment_id).where(SessionEvidence.session_id == item.id)
+    ))
+    snapshot = await freeze_context(
+        session, item.project_id, item.space_id, item.id, item.current_focus,
+        assessment_ids=evidence_ids,
+    )
+    capabilities = (await session.get(Space, item.space_id)).capabilities
+    role = "coder" if "work" in capabilities and "learning" not in capabilities else "tutor"
     agent = await resolve_agent(session, role)
     seq = int(await session.scalar(select(func.coalesce(func.max(Message.seq), 0)).where(Message.session_id == item.id)) or 0) + 1
     message = Message(session_id=item.id, seq=seq, context_snapshot_id=snapshot.id,
@@ -185,14 +214,34 @@ async def send_message(session_id: str, payload: MessageCreate, session: Session
         "session_id": item.id, "message_id": message.id, "content": payload.content,
     }, session_id=item.id, context_snapshot_id=snapshot.id, agent_definition_id=agent.id)
     message.run_id = run.id
+    draft_cleared = False
+    if payload.expected_draft_revision is not None:
+        draft = await session.scalar(select(SessionDraft).where(
+            SessionDraft.session_id == item.id,
+            SessionDraft.kind == "message_composer",
+            SessionDraft.target_id == "default",
+        ))
+        current_draft_revision = draft.revision if draft else 0
+        if current_draft_revision == payload.expected_draft_revision:
+            if draft:
+                draft.content = ""
+                draft.revision += 1
+            else:
+                draft = SessionDraft(
+                    session_id=item.id, kind="message_composer", target_id="default",
+                    content="", revision=1,
+                )
+                session.add(draft)
+            draft_cleared = True
     await session.commit()
-    return {"message": await _pack_message(session, message), "run": serialize(run)}
+    return await _message_response(session, message, run, draft_cleared=draft_cleared)
 
 
 @router.get("/sessions/{session_id}/drafts/{kind}/{target_id}")
 async def get_draft(session_id: str, kind: str, target_id: str, session: SessionDep):
     theme = await require_entity(session, Session, session_id)
     await require_owned_space(session, theme.space_id)
+    await require_content_access(session, "session", theme)
     item = await session.scalar(select(SessionDraft).where(SessionDraft.session_id == session_id,
                                                            SessionDraft.kind == kind, SessionDraft.target_id == target_id))
     return serialize(item) if item else {"session_id": session_id, "kind": kind, "target_id": target_id, "content": "", "revision": 0}
@@ -201,7 +250,8 @@ async def get_draft(session_id: str, kind: str, target_id: str, session: Session
 @router.put("/sessions/{session_id}/drafts/{kind}/{target_id}")
 async def put_draft(session_id: str, kind: str, target_id: str, payload: DraftPut, session: SessionDep):
     theme = await require_entity(session, Session, session_id)
-    await require_owned_space(session, theme.space_id)
+    await require_owned_space(session, theme.space_id, active=True)
+    await require_content_access(session, "session", theme, action="write")
     if kind not in {"message_composer", "practice_code"}:
         raise AppError("INPUT_INVALID", "Unsupported draft kind.", 422)
     item = await session.scalar(select(SessionDraft).where(SessionDraft.session_id == session_id,
@@ -223,7 +273,8 @@ async def put_draft(session_id: str, kind: str, target_id: str, payload: DraftPu
 @router.patch("/sessions/{session_id}/evidence")
 async def replace_evidence(session_id: str, payload: EvidencePatch, session: SessionDep):
     item = await require_entity(session, Session, session_id)
-    await require_owned_space(session, item.space_id)
+    await require_owned_space(session, item.space_id, active=True)
+    await require_content_access(session, "session", item, action="write")
     if item.revision != payload.expected_revision:
         raise AppError("VERSION_CONFLICT", "Session evidence changed in another view.", 409)
     wanted = list(dict.fromkeys(payload.assessment_ids))

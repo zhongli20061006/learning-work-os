@@ -1,6 +1,6 @@
 # Learning OS v0.3 UX 优化基线
 
-2026-10-10 S1-L 基础功能已获用户验收；用户明确要求继续既定下一批 S1-W。S1-W 独立手工任务基本生命周期已实施并完成相关隔离验证，等待本批用户产品验收。S1-P、AI/执行能力及正式数据切换未授权。产品与身份合同由 [PRODUCT.md](PRODUCT.md)、[DOMAIN_MODEL.md](DOMAIN_MODEL.md) 管理；批次、授权和证据见[活动计划](superpowers/plans/2026-10-09-v0.3-domain-upgrade.md)。下方 P0 案例保留，不代表完整 AI 恢复。
+2026-10-12：S1-L/W/P 基本流程与后续 S2–S6 技术实施已有记录；正式库已切换至 0014。本轮修复不改变导航或新增界面，三入口、Tutor 历史、Work Space 与审阅门经现有 30 项浏览器回归验证，待最终用户产品验收。真实 Python/Coder/Apply 继续禁用；2026-10-13 用户授权启动正式 8000 的最新 API/Worker 以验收其它功能；现有历史保留、模型由用户显式触发，8013 无 Worker/密钥的隔离示例另行保留。产品与身份合同由 [PRODUCT.md](PRODUCT.md)、[DOMAIN_MODEL.md](DOMAIN_MODEL.md) 管理；批次、授权和证据见[活动计划](superpowers/plans/2026-10-09-v0.3-domain-upgrade.md)。历史 P0/S1 记录不能替代当前运行或完整真实执行证据。
 
 ## S1 基本入口体验与验收范围
 
@@ -15,6 +15,12 @@
 基本页面不依赖 Runtime readiness、模型配置或 Project overview 的加载成功；错误各自显示，不伪造保存成功。刷新/隔离重启后只恢复最后已保存数据；冲突保留编辑缓冲，未保存离开明确提示。新流程不放置尚未交付的 AI/执行按钮，也不删除原有入口。
 
 S1-L → S1-W → S1-P 逐批验收，后批需另获批准。S1 不进行关联搬迁/复制、历史 Context 重写、内容/组织删除、正式旧数据转换或 Memory/RAG 设计；长期工作流和原 P0 证据不计作本轮基本入口已恢复。
+
+## S2-R R4：Project Work Space 中的 Proposal 与交付
+
+在启用 Work 的 Project Space 中，用户可以从当前 Project 的学习/阅读 Space 与已导入材料生成 AI Proposal 草稿，也可以继续手工保存草稿。生成只创建 Proposal Run；成功后草稿仍须用户审阅，明确确认并选定 Work 交付 Space 后才创建 Task。Proposal 卡片标出来源 Space 和方案字段，Work 面板同时展示该 Project 的 Proposal，便于从来源 Space 转到交付 Space。
+
+确认后的 Proposal Task 可排队交给 Coder；Run、差异、测试报告与事件历史均可重开。应用成果前必须打开 Run 详情查看差异和测试报告、勾选已审阅，再明确确认应用。源文件变化时后端仍拒绝覆盖。原生沙箱未通过时，Task 执行入口显示停用原因；独立 Work 的 manual Task 仍只管理进度，不会被转换为执行任务。
 
 ### S1-L 当前页面行为
 
@@ -58,3 +64,11 @@ S1-L → S1-W → S1-P 逐批验收，后批需另获批准。S1 不进行关联
 ## 渲染依据
 
 使用 [react-markdown 官方文档](https://github.com/remarkjs/react-markdown)所述的 React 元素渲染与 GFM 插件；公式使用 [remark-math / rehype-katex 官方文档](https://github.com/remarkjs/remark-math)。依赖固定版本并写入 package-lock，KaTeX CSS 与插件使用相同 0.16 系列版本，字体随本地构建提供。
+
+## S4 运行取消与成果应用体验（2026-10-11）
+
+运行面板按实际生命周期显示排队、审批、执行、审阅和终态。排队/审批/审阅中的取消会立即显示已取消；执行中的取消在 Worker 收敛前显示请求状态，收敛后不再保留“等待执行器”的提示。Work 成果应用继续要求打开同一 Run 查看差异和测试报告并勾选审阅；应用阶段发生数据库不确定或源文件歧义时，页面保留历史并引导人工复核，不把部分写入显示为成功。
+
+## S4.5 AI Workspace 交互实现记录
+
+S4.5 将 Learning 与 Work 顶层恢复为上下文优先入口：用户先选择或创建 Project，再进入既有 Space。Work Space 提供 Context、Work Surface、Discussion 三栏，Discussion 承载原 Session 历史；Proposal、Task、Run、Artifact 仍按确认、审批、审阅、Apply 顺序工作。Learning 顶层区分无项目引导和已有项目继续学习，节点内 Tutor、练习与 Session 保持同一节点上下文。沙箱未就绪时继续 fail-closed，真实执行不由 UI 假定成功。

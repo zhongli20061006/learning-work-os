@@ -1,6 +1,6 @@
 [project]
 name = "learning-os"
-version = "0.2.0"
+version = "0.3.0"
 description = "Local learning and delivery workspace"
 requires-python = ">=3.11,<3.14"
 dependencies = [

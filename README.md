@@ -1,8 +1,10 @@
-# Learning OS v0.2
+# Learning OS v0.3
 
 本地个人 AI 学习与工作空间，中文界面，默认使用 DeepSeek。React 前端、FastAPI API、SQLite 持久化和独立 Worker 均在本机运行。
 
-已加入 v0.3 UX P0：面包屑、节点内导师、页面内流式回应和 Markdown/公式。范围及后续掌握度设计见 [UX_V0_3.md](docs/UX_V0_3.md)。
+v0.3 已实施三入口、能力地图/Session、共享与软生命周期，正式库已受控切换到 `20261012_0014_content_lifecycle`。2026-10-12 本轮三个缺陷已修复，后端260项、浏览器30项及静态/构建检查通过，**待最终用户产品验收**。范围与未交付项见 [PRODUCT.md](docs/PRODUCT.md)、[UX_V0_3.md](docs/UX_V0_3.md)，实际证据见 [VERIFICATION.md](docs/VERIFICATION.md)。
+
+2026-10-13 已按用户授权重新构建前端、重启正式 API/Worker，使用[私有正式入口](data/control/open-learning-os-8000.html)（127.0.0.1:8000）验收其它功能，保留原有正式数据。模型凭据已配置，AI 操作由用户显式触发并沿用现有预算；启动与只读检查未触发模型调用。真实 Python/Coder/Apply 仍为 `execution_enabled=false`。8013 的[无模型隔离示例](data/control/v03-repair-20261012/acceptance-data/control/open-learning-os-8013.html)仍保留，勿与正式验收入口混淆。
 
 ## 启动
 

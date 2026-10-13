@@ -13,6 +13,7 @@ import type {
   MasteryLevel,
   MasteryScope,
   Practice,
+  PracticeAttempt,
   SessionDetail,
   SessionMessage,
   Space,
@@ -138,6 +139,7 @@ export function DomainWorkspace({
     }[]
   >([]);
   const [selectedPracticeId, setSelectedPracticeId] = useState("");
+  const [practiceAttempts, setPracticeAttempts] = useState<PracticeAttempt[]>([]);
   const [practiceCode, setPracticeCode] = useState("");
   const [practiceDraftRevision, setPracticeDraftRevision] = useState(0);
   const [practiceDraftDirty, setPracticeDraftDirty] = useState(false);
@@ -166,6 +168,10 @@ export function DomainWorkspace({
   const [proposalGoal, setProposalGoal] = useState("");
   const [proposalCriteria, setProposalCriteria] = useState("");
   const [proposalMaterialId, setProposalMaterialId] = useState("");
+  const [proposalSourceSpaceId, setProposalSourceSpaceId] = useState("");
+  const [proposalGenerationGoal, setProposalGenerationGoal] = useState("");
+  const [proposalGenerationMaterialId, setProposalGenerationMaterialId] =
+    useState("");
   const [deliverySpaceId, setDeliverySpaceId] = useState(space.id);
   const [memoryContent, setMemoryContent] = useState("");
   const [memoryCandidates, setMemoryCandidates] = useState(
@@ -181,15 +187,23 @@ export function DomainWorkspace({
 
   const materials = spaceData?.materials || [];
   const practices = spaceData?.practices || [];
-  const proposals =
-    spaceData?.proposals ||
-    overview.proposals.filter((item) => item.space_id === space.id);
+  const proposals = overview.proposals;
   const tasks =
     spaceData?.tasks ||
     overview.tasks.filter((item) => item.space_id === space.id);
   const workSpaces = overview.spaces.filter(
     (item) => item.capabilities.includes("work") && item.status === "active",
   );
+  const proposalSourceSpaces = overview.spaces.filter(
+    (item) =>
+      item.status === "active" &&
+      (item.capabilities.includes("learning") ||
+        item.capabilities.includes("reading")),
+  );
+  const defaultProposalSourceSpaceId =
+    proposalSourceSpaces.find((item) => item.id === space.id)?.id ||
+    proposalSourceSpaces[0]?.id ||
+    "";
   const activeVersion = graph?.active_version;
   const draftVersions =
     graph?.versions.filter((version) => version.status === "draft") || [];
@@ -209,6 +223,7 @@ export function DomainWorkspace({
     nodeKey &&
       (!nodeLearning || !focusMatchesNode(activeSession?.focus, nodeLearning.version, nodeLearning.node)),
   );
+  const userNavigated = useRef(false);
 
   useEffect(() => {
     setTab(startTab || (mode === "work" ? "work" : "map"));
@@ -461,6 +476,11 @@ export function DomainWorkspace({
     const key = `${version.id}:${node.node_id}`;
     if (bindingNode.current === key) return;
     bindingNode.current = key;
+    // Binding a node takes several round trips (list sessions, create or resume,
+    // load messages). Track whether the user picks a different workspace section
+    // while that is in flight — for example 「创建节点练习」 opens the practice tab.
+    // The late continuation must then leave their choice alone.
+    userNavigated.current = false;
     setNodeKey((current) => current || key);
     try {
       if (!focusMatchesNode(activeSession?.focus, version, node)) {
@@ -491,7 +511,7 @@ export function DomainWorkspace({
           setDraftDirty(false);
         }
       }
-      setTab("map");
+      if (!userNavigated.current) setTab("map");
     } catch (failure) {
       setNodeKey((current) => (current === key ? "" : current));
       setLocalError(humanError(failure));
@@ -502,11 +522,13 @@ export function DomainWorkspace({
 
   const closeNodeLearning = () => {
     bindingNode.current = "";
+    userNavigated.current = true;
     setNodeKey("");
     setTab("map");
   };
 
   const openNodeExercise = (exerciseId: string, node?: GraphNode) => {
+    userNavigated.current = true;
     setNodeKey("");
     setTab("practice");
     setRevealedSolution("");
@@ -529,8 +551,32 @@ export function DomainWorkspace({
     )
       return;
     const content = composer.trim();
+    let expectedDraftRevision = draftRevision;
+    if (draftDirty) {
+      try {
+        const saved = await domainApi.saveDraft(
+          activeSession.session.id,
+          "message_composer",
+          "default",
+          composer,
+          draftRevision,
+        );
+        expectedDraftRevision = saved.revision;
+        setDraftRevision(saved.revision);
+        setDraftDirty(false);
+      } catch (failure) {
+        setLocalError(humanError(failure));
+        return;
+      }
+    }
     const reply = await mutate(
-      () => domainApi.send(activeSession.session, content, crypto.randomUUID()),
+      () =>
+        domainApi.send(
+          activeSession.session,
+          content,
+          crypto.randomUUID(),
+          expectedDraftRevision,
+        ),
       "问题已加入当前 Session",
     );
     if (reply) {
@@ -538,8 +584,8 @@ export function DomainWorkspace({
         ...previous.filter((message) => message.id !== reply.message.id),
         reply.message,
       ]);
-      setComposer("");
-      setDraftRevision(0);
+      setComposer(reply.draft_state.content);
+      setDraftRevision(reply.draft_state.revision);
       setDraftDirty(false);
       openRun(reply.run);
     }
@@ -549,7 +595,11 @@ export function DomainWorkspace({
    * Send one tutor message from the node learning view. The focus is re-checked
    * here so the message always lands in the Session bound to the open node.
    */
-  const sendNodeMessage = async (content: string, requestId: string) => {
+  const sendNodeMessage = async (
+    content: string,
+    requestId: string,
+    expectedDraftRevision: number,
+  ) => {
     if (!nodeLearning || !activeSession) return undefined;
     const { version, node } = nodeLearning;
     if (!focusMatchesNode(activeSession.focus, version, node)) {
@@ -562,6 +612,7 @@ export function DomainWorkspace({
         activeSession.session,
         content,
         requestId,
+        expectedDraftRevision,
       );
       setMessages((previous) => [
         ...previous.filter((message) => message.id !== reply.message.id),
@@ -613,8 +664,42 @@ export function DomainWorkspace({
 
   const selectedPractice =
     practices.find((item) => item.id === selectedPracticeId) || practices[0];
+  useEffect(() => {
+    if (!selectedPractice) {
+      setPracticeAttempts([]);
+      return;
+    }
+    let active = true;
+    void domainApi
+      .attempts(selectedPractice.id)
+      .then((rows) => {
+        if (active) setPracticeAttempts(rows);
+      })
+      .catch((failure) => {
+        if (active) setLocalError(humanError(failure));
+      });
+    return () => {
+      active = false;
+    };
+  }, [selectedPractice?.id, overview.runs]);
   const runPractice = async () => {
     if (!selectedPractice || !executionEnabled) return;
+    if (activeSession && practiceDraftDirty) {
+      try {
+        const saved = await domainApi.saveDraft(
+          activeSession.session.id,
+          "practice_code",
+          selectedPractice.id,
+          practiceCode,
+          practiceDraftRevision,
+        );
+        setPracticeDraftRevision(saved.revision);
+        setPracticeDraftDirty(false);
+      } catch (failure) {
+        setLocalError(humanError(failure));
+        return;
+      }
+    }
     const response = await mutate(
       () =>
         domainApi.attempt(
@@ -624,24 +709,7 @@ export function DomainWorkspace({
         ),
       "练习测试已排队",
     );
-    if (response) {
-      if (activeSession && practiceDraftDirty) {
-        const saved = await domainApi
-          .saveDraft(
-            activeSession.session.id,
-            "practice_code",
-            selectedPractice.id,
-            practiceCode,
-            practiceDraftRevision,
-          )
-          .catch(() => undefined);
-        if (saved) {
-          setPracticeDraftRevision(saved.revision);
-          setPracticeDraftDirty(false);
-        }
-      }
-      openRun(response.run);
-    }
+    if (response) openRun(response.run);
   };
 
   const latestRunForTask = (taskId: string) =>
@@ -689,6 +757,22 @@ export function DomainWorkspace({
       setProposalGoal("");
       setProposalCriteria("");
     }
+  };
+
+  const generateProposal = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const sourceSpaceId = proposalSourceSpaceId || defaultProposalSourceSpaceId;
+    if (!sourceSpaceId || !proposalGenerationMaterialId) return;
+    const started = await mutate(
+      () =>
+        domainApi.generateProposal(project.id, {
+          space_id: sourceSpaceId,
+          material_id: proposalGenerationMaterialId,
+          goal: proposalGenerationGoal.trim(),
+        }),
+      "AI 方案生成已排队",
+    );
+    if (started) openRun(started);
   };
 
   const confirmProposal = async (proposal: DomainProposal) => {
@@ -805,7 +889,7 @@ export function DomainWorkspace({
             练习
           </button>
         )}
-        {readingEnabled && (
+        {readingEnabled && mode === "learning" && (
           <button
             className={tab === "reading" ? "active" : ""}
             onClick={() => setTab("reading")}
@@ -817,7 +901,7 @@ export function DomainWorkspace({
           className={tab === "session" ? "active" : ""}
           onClick={() => setTab("session")}
         >
-          Session 与导师
+          {mode === "work" ? "讨论" : "Session 与导师"}
         </button>
         {mode === "work" && workEnabled && (
           <button
@@ -834,6 +918,24 @@ export function DomainWorkspace({
           记忆与成果
         </button>
       </nav>
+
+      {mode === "work" && (
+        <div className="work-ai-workspace" aria-label="Work AI Workspace">
+          <Panel title="Context">
+            <div className="card-meta"><Badge status="active"/><span>{project.title}</span></div>
+            <p className="muted">{project.goal || "当前项目上下文"}</p>
+            <p className="tiny">Space：{space.name} · 文件、材料、Task、Run 和 Artifact 会在此上下文中保留。</p>
+          </Panel>
+          <Panel title="Work Surface">
+            <p className="muted">在这里提出方案、确认 Task，并通过受控 Run 完成工作。运行详情和应用仍需显式审批。</p>
+            <button className="primary" onClick={() => setTab("work")}>打开方案与交付</button>
+          </Panel>
+          <Panel title="Discussion">
+            <p className="muted">临时技术讨论不会打断主工作流，历史会话保存在当前 Space。</p>
+            <button onClick={() => setTab("session")}>打开讨论</button>
+          </Panel>
+        </div>
+      )}
 
       {tab === "map" && learningEnabled && nodeLearning && (
         <LearningNode
@@ -890,7 +992,7 @@ export function DomainWorkspace({
                         graph.graph.active_version_id,
                         activeSession?.session.id,
                       ),
-                    "已生成待审阅的能力地图",
+                    "候选地图生成已提交，等待执行完成",
                   );
                   if (run) openRun(run);
                 }}
@@ -1259,6 +1361,30 @@ export function DomainWorkspace({
                       <pre>{revealedSolution}</pre>
                     </div>
                   )}
+                  <div className="practice-history">
+                    <h4>这道练习的提交记录</h4>
+                    {practiceAttempts.length ? (
+                      <div className="record-list">
+                        {practiceAttempts.slice().reverse().map((attempt) => (
+                          <button
+                            className="session-link"
+                            key={attempt.id}
+                            onClick={() => openRun(attempt.run_id)}
+                          >
+                            <span>
+                              {attempt.created_at
+                                ? time(attempt.created_at)
+                                : "练习提交"}
+                            </span>
+                            <Badge status={attempt.status} />
+                            <span>查看报告 ↗</span>
+                          </button>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="muted">完成一次运行后，提交和报告会保留在这里。</p>
+                    )}
+                  </div>
                 </div>
               )}
             </Panel>
@@ -1641,11 +1767,12 @@ export function DomainWorkspace({
                   ))}
                   {!messages.length && (
                     <div className="session-empty">
-                      <span className="eyebrow">TUTOR / 当前上下文已绑定</span>
-                      <h3>把问题留在你正在学习的位置</h3>
+                      <span className="eyebrow">{mode === "work" ? "WORK AGENT" : "TUTOR"} / 当前上下文已绑定</span>
+                      <h3>{mode === "work" ? "在讨论区分析当前工作" : "把问题留在你正在学习的位置"}</h3>
                       <p>
-                        导师会结合当前节点、项目材料与已确认记忆。候选路线不会自动生效，AI
-                        也不会替你改变学习方向。
+                        {mode === "work"
+                          ? "工作 Agent 只使用当前 Project / Space 的授权上下文；方案、Task、Run 和成果仍由你确认。"
+                          : "导师会结合当前节点、项目材料与已确认记忆。候选路线不会自动生效，AI 也不会替你改变学习方向。"}
                       </p>
                     </div>
                   )}
@@ -1654,7 +1781,7 @@ export function DomainWorkspace({
                   className="composer-form"
                   onSubmit={(event) => void sendMessage(event)}
                 >
-                  <Field label="给当前导师留言">
+                  <Field label={mode === "work" ? "和 Work Agent 讨论" : "给当前导师留言"}>
                     <textarea
                       rows={3}
                       value={composer}
@@ -1662,7 +1789,7 @@ export function DomainWorkspace({
                         setComposer(event.target.value);
                         setDraftDirty(true);
                       }}
-                      placeholder="描述哪里卡住了。即使只输入“?”，导师也会参考当前能力节点来搭建提示。"
+                      placeholder={mode === "work" ? "描述任务、方案或技术问题；讨论不会自动执行文件修改。" : "描述哪里卡住了。即使只输入“?”，导师也会参考当前能力节点来搭建提示。"}
                     />
                   </Field>
                   <div className="composer-footer">
@@ -1702,6 +1829,74 @@ export function DomainWorkspace({
       {tab === "work" && workEnabled && (
         <div className="domain-columns">
           <div className="domain-main-column">
+            <Panel title="用 AI 起草 Proposal">
+              <p className="fine-print">
+                Tutor 会结合所选来源 Space 与材料整理方案草稿。草稿保存后仍由你审阅；只有明确确认后才会创建 Task。
+              </p>
+              <form
+                className="domain-form"
+                onSubmit={(event) => void generateProposal(event)}
+              >
+                <div className="domain-form-grid">
+                  <Field label="AI 方案来源 Space">
+                    <select
+                      required
+                      value={proposalSourceSpaceId || defaultProposalSourceSpaceId}
+                      onChange={(event) =>
+                        setProposalSourceSpaceId(event.target.value)
+                      }
+                    >
+                      {!proposalSourceSpaces.length && (
+                        <option value="">没有可用的学习或阅读 Space</option>
+                      )}
+                      {proposalSourceSpaces.map((item) => (
+                        <option key={item.id} value={item.id}>
+                          {item.name}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                  <Field label="AI 方案关联材料">
+                    <select
+                      required
+                      value={proposalGenerationMaterialId}
+                      onChange={(event) =>
+                        setProposalGenerationMaterialId(event.target.value)
+                      }
+                    >
+                      <option value="">先选择项目材料</option>
+                      {overview.materials.map((material) => (
+                        <option key={material.id} value={material.id}>
+                          {material.title}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                </div>
+                <Field label="AI 方案目标">
+                  <textarea
+                    required
+                    rows={2}
+                    value={proposalGenerationGoal}
+                    onChange={(event) =>
+                      setProposalGenerationGoal(event.target.value)
+                    }
+                    placeholder="说明希望基于材料解决什么问题"
+                  />
+                </Field>
+                <button
+                  className="primary"
+                  disabled={
+                    busy ||
+                    !defaultProposalSourceSpaceId ||
+                    !proposalGenerationMaterialId ||
+                    !proposalGenerationGoal.trim()
+                  }
+                >
+                  生成 AI 方案草稿
+                </button>
+              </form>
+            </Panel>
             <Panel title="创建 Proposal">
               <form
                 className="domain-form"
@@ -1780,7 +1975,18 @@ export function DomainWorkspace({
                     <h3>{proposal.title}</h3>
                     <Badge status={proposal.status} />
                   </div>
+                  <p className="fine-print">
+                    来源：
+                    {overview.spaces.find((item) => item.id === proposal.space_id)
+                      ?.name || "项目 Space"}
+                  </p>
                   <p>{proposal.goal}</p>
+                  {proposal.background && <p>{proposal.background}</p>}
+                  {proposal.hypothesis && (
+                    <p>假设：{proposal.hypothesis}</p>
+                  )}
+                  {proposal.method && <p>方法：{proposal.method}</p>}
+                  {proposal.risks && <p>风险：{proposal.risks}</p>}
                   <p className="fine-print">
                     验收：{proposal.acceptance_criteria}
                   </p>
@@ -1816,6 +2022,11 @@ export function DomainWorkspace({
               )}
             </Panel>
             <Panel title="Task 执行与验收">
+              {runtime && !executionEnabled && (
+                <p className="alert" role="status">
+                  Codex 尚未通过当前原生沙箱执行验证，执行入口保持停用。你仍可查看任务和重开已有运行记录。
+                </p>
+              )}
               {tasks.map((task) => {
                 const run = latestRunForTask(task.id);
                 return (
@@ -1862,20 +2073,6 @@ export function DomainWorkspace({
                       {run && (
                         <button onClick={() => openRun(run)}>
                           查看运行差异
-                        </button>
-                      )}
-                      {run?.status === "awaiting_review" && (
-                        <button
-                          className="primary"
-                          disabled={busy}
-                          onClick={() =>
-                            void mutate(
-                              () => domainApi.acceptRun(run.id),
-                              "成果已验收并应用",
-                            )
-                          }
-                        >
-                          验收并应用
                         </button>
                       )}
                     </div>

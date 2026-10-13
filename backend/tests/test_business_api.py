@@ -97,6 +97,85 @@ async def test_project_overview_and_default_spaces_expose_domain_objects(busines
     assert (await business_client.delete(f"/projects/{item['id']}" )).status_code == 204
 
 
+async def test_foreign_workspace_domain_reads_and_writes_are_rejected(business_client):
+    from src.models import (
+        Material,
+        MemoryCandidate,
+        MemoryEntry,
+        Practice,
+        PracticeCodingConfig,
+        Project,
+        Space,
+        Workspace,
+    )
+
+    owned = await project(business_client, "Owned")
+    async with business_client.business_db.session() as db:
+        current = await db.get(Project, owned["id"])
+        foreign_workspace = Workspace(owner_user_id=(await db.get(Workspace, current.workspace_id)).owner_user_id,
+                                      name="Foreign workspace")
+        db.add(foreign_workspace)
+        await db.flush()
+        foreign = Project(workspace_id=foreign_workspace.id, title="Private", goal="secret")
+        db.add(foreign)
+        await db.flush()
+        foreign_space = Space(project_id=foreign.id, name="Private Space", capabilities=["learning"])
+        material = Material(project_id=foreign.id, title="Private Material", source_path="", snapshot_path="", manifest={})
+        db.add(foreign_space)
+        await db.flush()
+        practice = Practice(project_id=foreign.id, space_id=foreign_space.id, title="Private Practice",
+                            instructions="hidden", type="coding", source="manual")
+        db.add_all([material, practice])
+        await db.flush()
+        db.add(PracticeCodingConfig(practice_id=practice.id, language="python", runner="python-unittest",
+                                    starter_code="", solution="private", test_code=""))
+        candidate = MemoryCandidate(project_id=foreign.id, workspace_id=foreign_workspace.id,
+                                    layer="project", content="private memory", source="user", status="pending")
+        db.add(candidate)
+        await db.flush()
+        entry = MemoryEntry(project_id=foreign.id, workspace_id=foreign_workspace.id,
+                            layer="project", content="private entry", source="user", candidate_id=candidate.id)
+        db.add(entry)
+        await db.commit()
+        foreign_ids = {
+            "project": foreign.id,
+            "space": foreign_space.id,
+            "material": material.id,
+            "practice": practice.id,
+            "candidate": candidate.id,
+            "memory": entry.id,
+        }
+
+    assert (await business_client.get("/projects")).json() == [owned]
+    assert (await business_client.get(f"/projects/{foreign_ids['project']}")).status_code == 404
+    assert (await business_client.patch(f"/projects/{foreign_ids['project']}", json={"title": "forged"})).status_code == 404
+    assert (await business_client.get(f"/projects/{foreign_ids['project']}/spaces")).status_code == 404
+    assert (await business_client.post(f"/projects/{foreign_ids['project']}/spaces", json={"name": "forged"})).status_code == 404
+    assert (await business_client.get(f"/spaces/{foreign_ids['space']}")).status_code == 404
+    assert (await business_client.patch(f"/spaces/{foreign_ids['space']}", json={"name": "forged", "expected_revision": 1})).status_code == 404
+    for suffix in ("files", "annotations"):
+        assert (await business_client.get(f"/materials/{foreign_ids['material']}/{suffix}")).status_code == 404
+    assert (await business_client.get(f"/practices/{foreign_ids['practice']}")).status_code == 404
+    assert (await business_client.get(f"/practices/{foreign_ids['practice']}/solution")).status_code == 404
+    assert (await business_client.get(f"/practices/{foreign_ids['practice']}/attempts")).status_code == 404
+    assert (await business_client.post(f"/practices/{foreign_ids['practice']}/attempts", json={
+        "submission": {"language": "python", "code": ""},
+    })).status_code == 404
+    assert (await business_client.post(f"/practices/{foreign_ids['practice']}/hint", json={
+        "code": "", "level": 1,
+    })).status_code == 404
+    assert (await business_client.get(f"/projects/{foreign_ids['project']}/memory-candidates")).status_code == 404
+    assert (await business_client.get(f"/projects/{foreign_ids['project']}/memory")).status_code == 404
+    assert (await business_client.post(f"/memory-candidates/{foreign_ids['candidate']}/decision",
+                                       json={"decision": "confirm"})).status_code == 404
+    assert (await business_client.patch(f"/memory/{foreign_ids['memory']}",
+                                        json={"content": "forged"})).status_code == 404
+    assert (await business_client.delete(f"/memory/{foreign_ids['memory']}")).status_code == 404
+    assert (await business_client.post(f"/projects/{foreign_ids['project']}/navigator",
+                                       json={"request_id": "foreign"})).status_code == 404
+    assert (await business_client.get(f"/projects/{foreign_ids['project']}/navigator")).status_code == 404
+
+
 async def test_memory_requires_confirmation_and_delete_scrubs_retained_content(business_client):
     first, second = await project(business_client), await project(business_client, "Second")
     pending = await business_client.post(f"/projects/{first['id']}/memory-candidates", json={
@@ -283,6 +362,210 @@ async def test_generation_requests_capture_domain_scope_and_source_snapshot(busi
     assert practice.status_code == 201
     assert practice.json()["input_data"]["space_id"] == learn["id"]
     assert practice.json()["context_snapshot_id"]
+
+
+async def test_work_execution_and_review_routes_reject_foreign_workspace_without_side_effects(
+    business_client,
+):
+    from src.identity.service import ensure_identity
+    from src.models import (
+        Approval,
+        ContextSnapshot,
+        LocalUser,
+        Material,
+        Proposal,
+        RunEvent,
+        Space,
+        UsageRecord,
+        Workspace,
+    )
+    from src.models import Project as ProjectModel
+
+    async with business_client.business_db.session() as session:
+        _user, _workspace = await ensure_identity(session)
+        foreign_user = LocalUser(name="Other owner")
+        session.add(foreign_user)
+        await session.flush()
+        foreign_workspace = Workspace(owner_user_id=foreign_user.id, name="Other workspace")
+        session.add(foreign_workspace)
+        await session.flush()
+        foreign_project = ProjectModel(
+            workspace_id=foreign_workspace.id,
+            title="Foreign Work",
+            goal="Must remain private",
+        )
+        session.add(foreign_project)
+        await session.flush()
+        foreign_space = Space(
+            project_id=foreign_project.id,
+            name="Foreign combined",
+            capabilities=["learning", "reading", "work"],
+        )
+        session.add(foreign_space)
+        await session.flush()
+        material = Material(
+            project_id=foreign_project.id,
+            title="Private source",
+            source_path="foreign-source",
+            snapshot_path="foreign-snapshot",
+            manifest={},
+            analysis={},
+        )
+        session.add(material)
+        proposal = Proposal(
+            project_id=foreign_project.id,
+            space_id=foreign_space.id,
+            title="Private proposal",
+            goal="Private goal",
+            acceptance_criteria="Private criterion",
+            material_id=None,
+        )
+        session.add(proposal)
+        await session.flush()
+        task = Task(
+            project_id=foreign_project.id,
+            space_id=foreign_space.id,
+            workspace_id=foreign_workspace.id,
+            creation_kind="proposal",
+            origin="proposal",
+            revision=1,
+            proposal_id=proposal.id,
+            title="Private delivery",
+            instructions="Private instructions",
+            acceptance_criteria="Private criterion",
+            status="waiting_review",
+        )
+        manual_task = Task(
+            project_id=None,
+            space_id=None,
+            workspace_id=foreign_workspace.id,
+            creation_kind="manual",
+            origin="work",
+            revision=1,
+            proposal_id=None,
+            session_id=None,
+            title="Private manual task",
+            instructions="Private instructions",
+            acceptance_criteria="",
+            status="planned",
+        )
+        session.add_all([task, manual_task])
+        await session.flush()
+        run = ExecutionRun(
+            project_id=foreign_project.id,
+            task_id=task.id,
+            kind="coding",
+            status="awaiting_review",
+            input_data={},
+            result={"diff": "private"},
+            permission_level=1,
+        )
+        session.add(run)
+        await session.flush()
+        approval = Approval(
+            run_id=run.id,
+            request_id="foreign-approval",
+            kind="command",
+            payload={"command": "private"},
+            status="pending",
+        )
+        artifact = Artifact(
+            project_id=foreign_project.id,
+            origin_space_id=foreign_space.id,
+            task_id=task.id,
+            source_run_id=run.id,
+            creator_kind="agent",
+            kind="diff",
+            title="Private artifact",
+            status="draft",
+            visibility="run_only",
+        )
+        session.add_all([approval, artifact])
+        await session.flush()
+        version = ArtifactVersion(
+            artifact_id=artifact.id,
+            version=1,
+            content="private artifact version",
+            content_hash="private-hash",
+            source_run_id=run.id,
+        )
+        session.add(version)
+        artifact.current_version_id = version.id
+        session.add(RunEvent(run_id=run.id, seq=1, type="private", payload={"body": "secret"}))
+        await session.commit()
+        foreign_project_id = foreign_project.id
+        foreign_space_id = foreign_space.id
+        material_id = material.id
+        proposal_id = proposal.id
+        task_id = task.id
+        manual_task_id = manual_task.id
+        run_id = run.id
+        approval_id = approval.id
+        artifact_id = artifact.id
+
+    actions = [
+        ("post", f"/projects/{foreign_project_id}/proposals", {
+            "space_id": foreign_space_id,
+            "title": "Injected proposal",
+            "goal": "Injected goal",
+            "acceptance_criteria": "Injected criterion",
+        }),
+        ("post", f"/projects/{foreign_project_id}/proposals/generate", {
+            "space_id": foreign_space_id,
+            "material_id": material_id,
+            "goal": "Generate against a foreign project",
+        }),
+        ("patch", f"/proposals/{proposal_id}", {"title": "Changed"}),
+        ("post", f"/proposals/{proposal_id}/decision", {
+            "decision": "confirm",
+            "expected_version": 1,
+            "delivery_space_id": foreign_space_id,
+        }),
+        ("get", f"/tasks/{task_id}", None),
+        ("get", f"/tasks/{manual_task_id}", None),
+        ("post", f"/tasks/{task_id}/runs", {"permission_level": 1, "network_enabled": False}),
+        ("post", f"/tasks/{manual_task_id}/runs", {"permission_level": 1, "network_enabled": False}),
+        ("post", f"/runs/{run_id}/accept", {"apply": True}),
+        ("get", f"/runs/{run_id}", None),
+        ("post", f"/runs/{run_id}/cancel", None),
+        ("get", f"/runs/{run_id}/artifacts", None),
+        ("get", f"/runs/{run_id}/events", None),
+        ("post", f"/approvals/{approval_id}/decision", {"decision": "accept"}),
+        ("get", f"/projects/{foreign_project_id}/artifacts", None),
+        ("post", f"/projects/{foreign_project_id}/artifacts", {
+            "title": "Injected artifact",
+            "content": "Must not be written in another workspace.",
+            "origin_space_id": foreign_space_id,
+        }),
+        ("get", f"/artifacts/{artifact_id}/versions", None),
+        ("post", f"/artifacts/{artifact_id}/versions", {
+            "content": "changed private artifact",
+            "expected_version": 1,
+        }),
+    ]
+    for method, path, data in actions:
+        response = await getattr(business_client, method)(path, json=data) if data else await getattr(
+            business_client, method
+        )(path)
+        assert response.status_code == 404, (method, path, response.status_code, response.text)
+
+    async with business_client.business_db.session() as session:
+        assert await session.get(Proposal, proposal_id)
+        assert len(list(await session.scalars(select(Proposal)))) == 1
+        saved_task = await session.get(Task, task_id)
+        assert saved_task.status == "waiting_review"
+        assert await session.get(Task, manual_task_id)
+        saved_run = await session.get(ExecutionRun, run_id)
+        assert saved_run.status == "awaiting_review" and saved_run.cancel_requested is False
+        saved_approval = await session.get(Approval, approval_id)
+        assert saved_approval.status == "pending" and saved_approval.decision is None
+        assert await session.scalar(select(ContextSnapshot.id)) is None
+        assert await session.scalar(select(UsageRecord.id)) is None
+        assert len(list(await session.scalars(select(Task)))) == 2
+        assert len(list(await session.scalars(select(ExecutionRun)))) == 1
+        assert len(list(await session.scalars(select(RunEvent)))) == 1
+        assert len(list(await session.scalars(select(Artifact)))) == 1
+        assert len(list(await session.scalars(select(ArtifactVersion)))) == 1
 
 
 async def test_project_delete_scrubs_model_payload_and_removes_only_owned_files(business_client, tmp_path):

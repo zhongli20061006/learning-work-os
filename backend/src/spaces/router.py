@@ -1,10 +1,13 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from pydantic import Field
 from sqlalchemy import select
 
-from src.content_sharing import content_overview, require_owned_space
+from src.content_sharing import content_overview, require_owned_project, require_owned_space
 from src.dependencies import SessionDep
 from src.errors import AppError
+from src.lifecycle.access import visible_content
+from src.lifecycle.graph import build_space_impact
+from src.lifecycle.state import transition as transition_lifecycle
 from src.models import (
     Artifact,
     LearningGraph,
@@ -26,6 +29,12 @@ from src.projects.service import InputModel, Title, require_entity
 from src.serialization import serialize
 
 router = APIRouter(tags=["spaces"])
+
+
+@router.get("/spaces/{space_id}/lifecycle-impact")
+async def space_lifecycle_impact(space_id: str, session: SessionDep, request: Request, operation: str = "request_delete"):
+    """Read-only lifecycle dependency preview; no state or file mutation."""
+    return await build_space_impact(session, space_id, operation, request.app.state.settings.data_dir)
 CAPABILITIES = {"learning", "reading", "work"}
 
 
@@ -43,6 +52,12 @@ class SpacePatch(InputModel):
     expected_revision: int = Field(ge=1)
 
 
+class LifecycleChange(InputModel):
+    state: str
+    expected_lifecycle_revision: int = Field(ge=1)
+    dependency_digest: str = Field(min_length=64, max_length=64)
+
+
 def check_capabilities(values: list[str]):
     if len(values) != len(set(values)) or set(values) - CAPABILITIES:
         raise AppError("INPUT_INVALID", "Capabilities must be a unique subset of learning, reading and work.", 422)
@@ -57,14 +72,14 @@ async def initialize_learning_graph(session, space: Space):
 
 @router.get("/projects/{project_id}/spaces")
 async def list_spaces(project_id: str, session: SessionDep):
-    await require_entity(session, Project, project_id)
+    await require_owned_project(session, project_id)
     items = await session.scalars(select(Space).where(Space.project_id == project_id).order_by(Space.created_at))
     return [serialize(item) for item in items]
 
 
 @router.post("/projects/{project_id}/spaces", status_code=201)
 async def create_space(project_id: str, payload: SpaceCreate, session: SessionDep):
-    await require_entity(session, Project, project_id)
+    await require_owned_project(session, project_id, active=True)
     check_capabilities(payload.capabilities)
     space = Space(project_id=project_id, name=payload.name, preset=payload.preset, capabilities=payload.capabilities)
     session.add(space)
@@ -77,12 +92,12 @@ async def create_space(project_id: str, payload: SpaceCreate, session: SessionDe
 
 @router.get("/spaces/{space_id}")
 async def get_space(space_id: str, session: SessionDep):
-    return serialize(await require_entity(session, Space, space_id))
+    return serialize(await require_owned_space(session, space_id))
 
 
 @router.patch("/spaces/{space_id}")
 async def patch_space(space_id: str, payload: SpacePatch, session: SessionDep):
-    space = await require_entity(session, Space, space_id)
+    space = await require_owned_space(session, space_id, active=True)
     if space.revision != payload.expected_revision:
         raise AppError("VERSION_CONFLICT", "Space changed in another view.", 409)
     fields = payload.model_dump(exclude={"expected_revision"}, exclude_unset=True)
@@ -122,6 +137,22 @@ async def patch_space(space_id: str, payload: SpacePatch, session: SessionDep):
     return serialize(space)
 
 
+@router.post("/spaces/{space_id}/lifecycle")
+async def change_space_lifecycle(space_id: str, payload: LifecycleChange, request: Request, session: SessionDep):
+    space = await require_owned_space(session, space_id)
+    changed = await transition_lifecycle(
+        session,
+        entity=space,
+        kind="space",
+        operation_id=space_id,
+        target=payload.state,
+        expected_revision=payload.expected_lifecycle_revision,
+        dependency_digest=payload.dependency_digest,
+        data_dir=request.app.state.settings.data_dir,
+    )
+    return serialize(changed)
+
+
 @router.get("/spaces/{space_id}/overview")
 async def space_overview(space_id: str, session: SessionDep):
     space = await require_owned_space(session, space_id)
@@ -154,10 +185,10 @@ async def space_overview(space_id: str, session: SessionDep):
     proposals = list(await session.scalars(select(Proposal).where(Proposal.space_id == space_id)))
     artifacts = list(await session.scalars(select(Artifact).where(Artifact.origin_space_id == space_id)))
     return {**await content_overview(session, space.project_id, space_id=space_id),
-            "space": serialize(space), "sessions": [serialize(x) for x in sessions],
-            "graph": serialize(graph) if graph else None, "materials": [serialize(x) for x in materials],
+            "space": serialize(space), "sessions": [serialize(x) for x in await visible_content(session, "session", sessions)],
+            "graph": serialize(graph) if graph else None, "materials": [serialize(x) for x in await visible_content(session, "material", materials)],
             "learning_items": [serialize(x) for x in learning_items],
             "task_items": [serialize(x) for x in task_items],
-            "practices": await serialize_public_practices(session, practices), "proposals": [serialize(x) for x in proposals],
-            "tasks": [serialize(x) for x in tasks],
-            "artifacts": [serialize(x) for x in artifacts]}
+            "practices": await serialize_public_practices(session, practices), "proposals": [serialize(x) for x in await visible_content(session, "proposal", proposals)],
+            "tasks": [serialize(x) for x in await visible_content(session, "task", tasks)],
+            "artifacts": [serialize(x) for x in await visible_content(session, "artifact", artifacts, action="share")]}

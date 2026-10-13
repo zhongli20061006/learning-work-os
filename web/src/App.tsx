@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { domainApi } from "./domainApi";
-import type { DomainOverview, LearningItem, Space } from "./domainTypes";
+import type { DomainOverview, LearningItem, LifecycleImpact, Space } from "./domainTypes";
 import type { Project, Run, RuntimeStatus } from "./types";
 import { DomainWorkspace } from "./DomainWorkspace";
 import { SharedContentPanel } from "./SharedContentPanel";
 import type { OpenOriginSession } from "./SharedContentPanel";
 import { SpaceCreationPanel } from "./SpaceCreationPanel";
-import { IndependentLearning } from "./Learning";
-import { IndependentWork } from "./Work";
+import { LearningHome } from "./Learning";
+import { WorkHome } from "./Work";
 import { SettingsView } from "./Settings";
 import { RunPanel } from "./RunPanel";
 import {
@@ -280,7 +280,19 @@ export default function App() {
     );
   } else if (independentLearning) {
     content = (
-      <IndependentLearning
+      <LearningHome
+        projects={projects}
+        loading={loading}
+        selectedProjectId={projectId}
+        onSelectProject={(id) => setProjectId(id)}
+        onCreateProject={() => setCreating(true)}
+        onEnterProject={() => {
+          if (projectId) {
+            setLearningContext(true);
+            localStorage.setItem("learning-os-learning-context", "project");
+            setSelectedSpaceId("");
+          }
+        }}
         refreshKey={learningRefresh}
         leaveGuard={learningLeaveGuard}
         initialItemId={learningOpenItemId || undefined}
@@ -289,7 +301,18 @@ export default function App() {
     );
   } else if (independentWork) {
     content = (
-      <IndependentWork
+      <WorkHome
+        projects={projects}
+        loading={loading}
+        selectedProjectId={projectId}
+        onSelectProject={(id) => setProjectId(id)}
+        onCreateProject={() => setCreating(true)}
+        onEnterProject={() => {
+          if (projectId) {
+            setWorkContext(true);
+            setSelectedSpaceId("");
+          }
+        }}
         refreshKey={workRefresh}
         leaveGuard={workLeaveGuard}
         initialItemId={workOpenItemId || undefined}
@@ -701,6 +724,9 @@ function Projects({
   const [associationsLoading, setAssociationsLoading] = useState(false);
   const [associationsError, setAssociationsError] = useState("");
   const [contentRefresh, setContentRefresh] = useState(0);
+  const [lifecycleImpact, setLifecycleImpact] = useState<LifecycleImpact>();
+  const [lifecycleLoading, setLifecycleLoading] = useState(false);
+  const [lifecycleError, setLifecycleError] = useState("");
   const selectedProject = projects.find(
     (project) => project.id === selectedProjectId,
   );
@@ -805,6 +831,19 @@ function Projects({
     }
   };
 
+  const loadLifecycleImpact = async () => {
+    if (!selectedProject) return;
+    setLifecycleLoading(true);
+    setLifecycleError("");
+    try {
+      setLifecycleImpact(await domainApi.lifecycleImpact(selectedProject.id));
+    } catch (failure) {
+      setLifecycleError(humanError(failure));
+    } finally {
+      setLifecycleLoading(false);
+    }
+  };
+
   return (
     <>
       <PageIntro
@@ -822,6 +861,9 @@ function Projects({
           ) : selectedProject ? (
             <>
               <button onClick={() => selectProject("")}>返回项目列表</button>
+              <button onClick={() => void loadLifecycleImpact()} disabled={lifecycleLoading}>
+                {lifecycleLoading ? "读取影响中…" : "查看生命周期影响"}
+              </button>
               <button
                 className="primary"
                 onClick={() => setCreatingSpace(true)}
@@ -851,6 +893,27 @@ function Projects({
         <div className="alert error" role="alert">
           {spaceError}
         </div>
+      )}
+      {lifecycleError && <div className="alert error" role="alert">{lifecycleError}</div>}
+      {lifecycleImpact && selectedProject && (
+        <Panel title="Lifecycle Dependency Graph / 删除影响预览">
+          <p className="muted">摘要只读，用于后续确认时检测预览是否过期；本次不会归档、删除或修改文件。</p>
+          <div className="card-meta">
+            <span>节点 {lifecycleImpact.nodes.length}</span>
+            <span>关系 {lifecycleImpact.edges.length}</span>
+            <span>文件 {lifecycleImpact.files.length}</span>
+            <span>Run {lifecycleImpact.runs.length}</span>
+            <span>Usage {lifecycleImpact.usage.length}</span>
+          </div>
+          <p className="tiny">dependency_digest：<code>{lifecycleImpact.dependency_digest}</code></p>
+          {lifecycleImpact.blockers.length ? (
+            <div className="alert error" role="alert">
+              {lifecycleImpact.blockers.map((blocker) => (
+                <div key={`${blocker.code}:${blocker.id}`}>{blocker.code} · {blocker.reason}</div>
+              ))}
+            </div>
+          ) : <p className="muted">当前没有检测到活动 Run、待审批或未审成果阻断。</p>}
+        </Panel>
       )}
       {selectedProject && !selectedSpace && (
         <Panel

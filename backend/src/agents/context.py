@@ -4,6 +4,7 @@ from sqlalchemy import select
 
 from src.errors import AppError
 from src.identity.service import ensure_identity
+from src.lifecycle.access import require_content_access
 from src.memory.service import confirmed_for_project
 from src.models import (
     Assessment,
@@ -36,6 +37,7 @@ async def validate_evidence_refs(session, project_id: str, assessment_ids: list[
         if (not assessment or not source_project or source_project.workspace_id != project.workspace_id
                 or not assessment.confirmed_by_user):
             raise AppError("CONTEXT_UNAVAILABLE", "Selected evidence is unavailable or not approved.", 409)
+        await require_content_access(session, "evidence", assessment, action="reference")
         refs.append({"assessment_id": assessment.id, "confirmation_revision": assessment.confirmation_revision,
                      "kind": assessment.kind, "findings": assessment.findings})
     return refs
@@ -56,6 +58,7 @@ async def freeze_context(session, project_id: str, space_id: str | None = None,
             raise AppError("CONTEXT_UNAVAILABLE", "Session does not belong to this project.", 404)
         if space_id is not None and space_id != active_session.space_id:
             raise AppError("CONTEXT_UNAVAILABLE", "Session is bound to a different Space.", 409)
+        await require_content_access(session, "session", active_session, action="reference")
         space_id = active_session.space_id
         active_space = await session.get(Space, space_id)
         focus = focus if focus is not None else active_session.current_focus
@@ -108,8 +111,12 @@ async def freeze_context(session, project_id: str, space_id: str | None = None,
                              "competency_version": revision.competency_version}
         user, _workspace = await ensure_identity(session)
         mastery = await session.scalar(select(MasteryState).where(
-            MasteryState.user_id == user.id, MasteryState.project_id == project_id, MasteryState.node_id == node_id,
-            MasteryState.competency_version == revision.competency_version))
+            MasteryState.user_id == user.id,
+            MasteryState.project_id == project_id,
+            MasteryState.node_id == node_id,
+            MasteryState.competency_version == revision.competency_version,
+            MasteryState.scope_key == f"project:{project_id}",
+        ))
         resolved["mastery"] = {"level": mastery.level if mastery else "unknown",
                                 "revision": mastery.revision if mastery else 0}
         resolved["graph"] = {"id": graph.id, "goal": graph.goal,
@@ -121,6 +128,7 @@ async def freeze_context(session, project_id: str, space_id: str | None = None,
         material = await session.get(Material, focus.get("material_id"))
         if not material or material.project_id != project_id:
             raise AppError("CONTEXT_UNAVAILABLE", "Material is unavailable in this project.", 404)
+        await require_content_access(session, "material", material, action="reference")
         if active_space and not await session.scalar(select(SpaceMaterial.id).where(
             SpaceMaterial.space_id == active_space.id, SpaceMaterial.material_id == material.id
         )):
@@ -150,6 +158,7 @@ async def freeze_context(session, project_id: str, space_id: str | None = None,
         task = await session.get(Task, focus.get("task_id"))
         if not task or task.project_id != project_id or (space_id and task.space_id != space_id):
             raise AppError("CONTEXT_UNAVAILABLE", "Task is unavailable in this Space.", 404)
+        await require_content_access(session, "task", task, action="reference")
         resolved["task"] = {"id": task.id, "title": task.title, "instructions": task.instructions,
                             "acceptance_criteria": task.acceptance_criteria, "status": task.status}
         normalized_focus["task_id"] = task.id

@@ -4,11 +4,12 @@ from fastapi import APIRouter, Response
 from pydantic import Field
 from sqlalchemy import select, update
 
+from src.content_sharing import require_owned_project
 from src.dependencies import SessionDep
 from src.errors import AppError
 from src.identity.service import ensure_identity
 from src.memory import service
-from src.models import LearningNode, MemoryCandidate, MemoryEntry, Project, Session, utcnow
+from src.models import LearningNode, MemoryCandidate, MemoryEntry, Session, utcnow
 from src.projects.service import InputModel, Text, require_entity
 from src.serialization import serialize
 
@@ -34,7 +35,7 @@ class MemoryPatch(InputModel):
 
 @router.post("/projects/{project_id}/memory-candidates", status_code=201, summary="Create a memory candidate")
 async def create_candidate(project_id: str, payload: CandidateCreate, session: SessionDep) -> dict:
-    await require_entity(session, Project, project_id)
+    await require_owned_project(session, project_id, active=True)
     if not payload.content.strip():
         raise AppError("INVALID_INPUT", "Memory content cannot be blank")
     user, workspace = await ensure_identity(session)
@@ -57,7 +58,7 @@ async def create_candidate(project_id: str, payload: CandidateCreate, session: S
 
 @router.get("/projects/{project_id}/memory-candidates")
 async def list_candidates(project_id: str, session: SessionDep):
-    await require_entity(session, Project, project_id)
+    await require_owned_project(session, project_id)
     rows = await session.scalars(select(MemoryCandidate).where(MemoryCandidate.project_id == project_id)
                                  .order_by(MemoryCandidate.created_at.desc()))
     return [serialize(row) for row in rows]
@@ -65,7 +66,7 @@ async def list_candidates(project_id: str, session: SessionDep):
 
 @router.get("/projects/{project_id}/memory")
 async def list_memory(project_id: str, session: SessionDep):
-    await require_entity(session, Project, project_id)
+    await require_owned_project(session, project_id)
     user, _workspace = await ensure_identity(session)
     rows = await session.scalars(select(MemoryEntry).where(
         MemoryEntry.deleted.is_(False), MemoryEntry.status == "confirmed",
@@ -77,6 +78,7 @@ async def list_memory(project_id: str, session: SessionDep):
 @router.post("/memory-candidates/{candidate_id}/decision", summary="Confirm or reject a memory candidate")
 async def decide_candidate(candidate_id: str, payload: Decision, session: SessionDep) -> dict:
     candidate = await require_entity(session, MemoryCandidate, candidate_id)
+    await require_owned_project(session, candidate.project_id, active=True)
     desired = "confirmed" if payload.decision == "confirm" else "rejected"
     # A conditional write serializes decisions and prevents two confirmed entries.
     await session.execute(
@@ -118,6 +120,12 @@ async def decide_candidate(candidate_id: str, payload: Decision, session: Sessio
 @router.patch("/memory/{memory_id}", summary="Edit confirmed memory with its previous value retained")
 async def patch_memory(memory_id: str, payload: MemoryPatch, session: SessionDep) -> dict:
     entry = await require_entity(session, MemoryEntry, memory_id)
+    if entry.project_id:
+        await require_owned_project(session, entry.project_id, active=True)
+    else:
+        user, workspace = await ensure_identity(session)
+        if entry.user_id != user.id or entry.workspace_id != workspace.id:
+            raise AppError("NOT_FOUND", "Memory was not found", 404)
     await service.lock_entry(session, entry)
     if entry.deleted:
         raise AppError("NOT_FOUND", "Memory was deleted", 404)
@@ -133,6 +141,12 @@ async def patch_memory(memory_id: str, payload: MemoryPatch, session: SessionDep
 @router.delete("/memory/{memory_id}", status_code=204, summary="Delete a confirmed memory entry")
 async def delete_memory(memory_id: str, session: SessionDep):
     entry = await require_entity(session, MemoryEntry, memory_id)
+    if entry.project_id:
+        await require_owned_project(session, entry.project_id, active=True)
+    else:
+        user, workspace = await ensure_identity(session)
+        if entry.user_id != user.id or entry.workspace_id != workspace.id:
+            raise AppError("NOT_FOUND", "Memory was not found", 404)
     await service.lock_entry(session, entry)
     entry.deleted = True
     entry.status = "expired"

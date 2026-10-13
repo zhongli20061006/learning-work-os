@@ -23,7 +23,7 @@ ARCHIVED = (
     "exercise",
     "exercise_attempt",
 )
-HEAD = "20261011_0012_content_associations"
+HEAD = "20261012_0014_content_lifecycle"
 
 
 def row_hashes(records):

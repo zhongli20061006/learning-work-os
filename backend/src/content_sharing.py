@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from fastapi import APIRouter, Response
+from fastapi import APIRouter, Request, Response
 from pydantic import Field, model_validator
 from sqlalchemy import inspect, or_, select
 from sqlalchemy.exc import IntegrityError
@@ -11,6 +11,7 @@ from starlette.concurrency import run_in_threadpool
 from src.dependencies import SessionDep
 from src.errors import AppError
 from src.identity.service import ensure_identity
+from src.lifecycle.access import public_message, public_snapshot, require_content_access, visible_content
 from src.models import (
     Artifact,
     ArtifactAssociation,
@@ -18,6 +19,7 @@ from src.models import (
     Assessment,
     AssessmentAssociation,
     Base,
+    ContentLifecycle,
     ContentRetention,
     ContextSnapshot,
     ExecutionRun,
@@ -30,8 +32,9 @@ from src.models import (
     SessionAssociation,
     SessionEvidence,
     Space,
+    utcnow,
 )
-from src.projects.service import InputModel, require_entity
+from src.projects.service import InputModel, lock_project, require_entity
 from src.serialization import serialize
 
 router = APIRouter(tags=["content sharing"])
@@ -54,12 +57,26 @@ class AssociationInput(InputModel):
         return self
 
 
+class ContentLifecycleInput(InputModel):
+    state: str
+    expected_revision: int = Field(ge=1)
+    dependency_digest: str = Field(min_length=64, max_length=64)
+
+
+CONTENT_STATES = {
+    "material": {"deleted"},
+    "session": {"archived", "redacted"},
+    "evidence": {"revoked"},
+    "artifact": {"withdrawn"},
+}
+
+
 async def require_owned_project(session, project_id, *, active=False):
     _user, workspace = await ensure_identity(session)
     project = await require_entity(session, Project, project_id)
     if project.workspace_id != workspace.id:
         raise AppError("NOT_FOUND", "Project was not found.", 404)
-    if active and project.status != "active":
+    if active and (project.status != "active" or getattr(project, "lifecycle_state", "active") != "active"):
         raise AppError("CONTEXT_UNAVAILABLE", "当前 Project 不可用于创建或关联内容。", 409)
     return project
 
@@ -67,7 +84,7 @@ async def require_owned_project(session, project_id, *, active=False):
 async def require_owned_space(session, space_id, *, active=False):
     space = await require_entity(session, Space, space_id)
     await require_owned_project(session, space.project_id, active=active)
-    if active and space.status != "active":
+    if active and (space.status != "active" or getattr(space, "lifecycle_state", "active") != "active"):
         raise AppError("CONTEXT_UNAVAILABLE", "当前 Space 已归档。", 409)
     return space
 
@@ -77,12 +94,56 @@ def eligible(kind, item):
             and (kind != "artifact" or (item.status == "accepted" and item.visibility == "project")))
 
 
-async def require_content(session, kind, identifier, *, selectable=True):
+async def require_content(session, kind, identifier, *, selectable=True, action="share"):
     item = await require_entity(session, KINDS[kind][0], identifier)
     await require_owned_project(session, item.project_id)
+    await require_content_access(session, kind, item, action=action)
     if selectable and not eligible(kind, item):
         raise AppError("CONTENT_NOT_SHAREABLE", "只有已确认的证据或已接受且项目可见的成果可以共享。", 409)
     return item
+
+
+@router.post("/content-lifecycle/{kind}/{content_id}")
+async def change_content_lifecycle(kind: Literal["material", "session", "evidence", "artifact"], content_id: str,
+                                   payload: ContentLifecycleInput, request: Request, session: SessionDep):
+    from src.lifecycle.graph import build_impact
+
+    if payload.state not in CONTENT_STATES[kind]:
+        raise AppError("INPUT_INVALID", "该对象不支持此生命周期状态。", 422)
+    item = await require_entity(session, KINDS[kind][0], content_id)
+    await require_owned_project(session, item.project_id)
+    await lock_project(session, item.project_id)
+    await session.refresh(item)
+    current = await session.scalar(select(ContentLifecycle).where(
+        ContentLifecycle.kind == kind, ContentLifecycle.content_id == content_id,
+    ))
+    revision = current.revision if current else 1
+    if revision != payload.expected_revision:
+        raise AppError("VERSION_CONFLICT", "内容生命周期已改变，请重新读取预览。", 409)
+    impact = await build_impact(session, root_kind="project", root_id=item.project_id,
+                                operation="request_delete", data_dir=request.app.state.settings.data_dir)
+    if impact["dependency_digest"] != payload.dependency_digest:
+        raise AppError("PREVIEW_STALE", "删除预览已过期，请重新读取影响范围。", 409)
+    if current and current.state == payload.state:
+        return {**serialize(current), "kind": kind, "content_id": content_id}
+    if current and current.state != "active":
+        raise AppError("LIFECYCLE_TRANSITION_INVALID", "内容已进入终态，不能重复执行该操作。", 409)
+    from src.lifecycle.graph import require_content_idle
+
+    await require_content_idle(session, kind, item, impact)
+    if current is None:
+        current = ContentLifecycle(kind=kind, content_id=content_id, state=payload.state,
+                                   dependency_digest=payload.dependency_digest,
+                                   reason=f"explicit_{payload.state}",
+                                   deleted_at=utcnow() if payload.state in {"deleted", "redacted", "revoked", "withdrawn"} else None)
+        session.add(current)
+    else:
+        current.state = payload.state
+        current.revision += 1
+        current.dependency_digest = payload.dependency_digest
+        current.deleted_at = utcnow()
+    await session.commit()
+    return {**serialize(current), "kind": kind, "content_id": content_id}
 
 
 async def retain_project_content(session, kind, content_id, source_project_id):
@@ -223,7 +284,8 @@ async def content_overview(session, project_id, *, space_id=None):
         if kind == "artifact":
             statement = statement.where(Artifact.status == "accepted", Artifact.visibility == "project")
         rows = await session.scalars(statement.distinct().order_by(model.updated_at.desc(), model.id))
-        result[f"{kind}_items"] = [await content_value(session, kind, row) for row in rows]
+        visible = await visible_content(session, kind, rows, action="share")
+        result[f"{kind}_items"] = [await content_value(session, kind, row) for row in visible]
     return result
 
 
@@ -233,7 +295,11 @@ async def shared_candidates(kind: Literal["material", "session", "evidence", "ar
     model = KINDS[kind][0]
     rows = await session.scalars(select(model).join(Project, model.project_id == Project.id)
                                  .where(Project.workspace_id == workspace.id).order_by(model.updated_at.desc(), model.id))
-    return [await content_value(session, kind, item) for item in rows if eligible(kind, item)]
+    values = []
+    for item in await visible_content(session, kind, rows, action="reference"):
+        if eligible(kind, item):
+            values.append(await content_value(session, kind, item))
+    return values
 
 
 @router.get("/shared-content/{kind}/{content_id}")
@@ -247,21 +313,22 @@ async def shared_detail(kind: Literal["material", "session", "evidence", "artifa
         async def snapshot_value(identifier):
             snapshot = await require_entity(session, ContextSnapshot, identifier)
             await require_owned_project(session, snapshot.project_id)
-            return serialize(snapshot)
+            return await public_snapshot(session, snapshot)
 
         messages = await session.scalars(select(Message).where(Message.session_id == item.id).order_by(Message.seq))
-        value["messages"] = [{**serialize(message), "context_snapshot": await snapshot_value(message.context_snapshot_id)} for message in messages]
-        value["snapshots"] = [serialize(row) for row in await session.scalars(select(ContextSnapshot).where(ContextSnapshot.session_id == item.id).order_by(ContextSnapshot.created_at, ContextSnapshot.id))]
+        value["messages"] = [await public_message(session, message, context=await snapshot_value(message.context_snapshot_id)) for message in messages]
+        value["snapshots"] = [await public_snapshot(session, row) for row in await session.scalars(select(ContextSnapshot).where(ContextSnapshot.session_id == item.id).order_by(ContextSnapshot.created_at, ContextSnapshot.id))]
         for snapshot in value["snapshots"]:
             await require_owned_project(session, snapshot["project_id"])
-        value["evidence"] = [serialize(row) for row in await session.scalars(
+        evidence = list(await session.scalars(
             select(Assessment).join(Project, Assessment.project_id == Project.id)
             .join(SessionEvidence, SessionEvidence.assessment_id == Assessment.id)
-            .where(SessionEvidence.session_id == item.id, Project.workspace_id == workspace.id))]
+            .where(SessionEvidence.session_id == item.id, Project.workspace_id == workspace.id)))
+        value["evidence"] = [serialize(row) for row in await visible_content(session, "evidence", evidence)]
         artifacts = await session.scalars(select(Artifact).join(Project, Artifact.project_id == Project.id)
                                          .where(Artifact.session_id == item.id, Artifact.status == "accepted",
                                                 Artifact.visibility == "project", Project.workspace_id == workspace.id))
-        value["artifacts"] = [{**serialize(row), "current_version": serialize(await session.get(ArtifactVersion, row.current_version_id)) if row.current_version_id else None} for row in artifacts]
+        value["artifacts"] = [{**serialize(row), "current_version": serialize(await session.get(ArtifactVersion, row.current_version_id)) if row.current_version_id else None} for row in await visible_content(session, "artifact", artifacts, action="share")]
     elif kind == "artifact":
         value["versions"] = [serialize(row) for row in await session.scalars(select(ArtifactVersion).where(ArtifactVersion.artifact_id == item.id).order_by(ArtifactVersion.version.desc()))]
         value["current_version"] = serialize(await session.get(ArtifactVersion, item.current_version_id)) if item.current_version_id else None
@@ -285,7 +352,7 @@ def register_associations(kind):
         return await association_values(session, kind, item)
 
     async def create_association(content_id: str, payload: AssociationInput, session: SessionDep):
-        item = await require_content(session, kind, content_id)
+        item = await require_content(session, kind, content_id, action="reference")
         if payload.space_id:
             await require_owned_space(session, payload.space_id, active=True)
         else:

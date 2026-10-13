@@ -16,7 +16,7 @@ LEARNING_REVISION = "20261010_0007_learning_identity"
 LEARNING_ASSOCIATION_REVISION = "20261010_0009_learning_associations"
 TASK_ASSOCIATION_REVISION = "20261010_0010_task_associations"
 MASTERY_SCOPE_REVISION = "20261011_0011_mastery_scope"
-HEAD_REVISION = "20261011_0012_content_associations"
+HEAD_REVISION = "20261012_0014_content_lifecycle"
 STAMP = "2026-10-09T00:00:00+00:00"
 RETIRED = {"conversation", "roadmap_version", "learning_state", "exercise", "exercise_attempt"}
 
@@ -25,12 +25,16 @@ def test_content_association_migration_is_additive_and_retention_survives_unlink
     path = legacy_fixture(tmp_path / "shared-content.db")
     command.upgrade(migration_config(path), MASTERY_SCOPE_REVISION)
     with connect(path) as c:
-        preserved = tables(c) - {"alembic_version"}
+        preserved = tables(c) - {"project", "space", "alembic_version"}
         before = {name: table_rows(c, name) for name in preserved}
     command.upgrade(migration_config(path), HEAD_REVISION)
     with connect(path) as c:
         assert {name: table_rows(c, name) for name in preserved} == before
         assert {"material_association", "session_association", "assessment_association", "artifact_association", "content_retention"} <= tables(c)
+        assert all(tuple(row) == ("active", 1) for row in c.execute(
+            "SELECT lifecycle_state, lifecycle_revision FROM project ORDER BY id"))
+        assert all(tuple(row) == ("active", 1) for row in c.execute(
+            "SELECT lifecycle_state, lifecycle_revision FROM space ORDER BY id"))
         for owner, identifier in (("material", "mat1"), ("session", "c1"), ("artifact", "art1")):
             table = f"{owner}_association"
             values = {f"{owner}_id": identifier, "project_id": "p2"}
@@ -201,7 +205,7 @@ def test_work_identity_preserves_task_run_and_independent_learning_rows(tmp_path
         mastery_before = [tuple(row) for row in c.execute(
             "SELECT user_id, node_id, competency_version, level, revision, source, confirmed_at, "
             "project_id, id, created_at, updated_at FROM mastery_state ORDER BY id")]
-        preserved = tables(c) - {"task", "mastery_state", "alembic_version"}
+        preserved = tables(c) - {"task", "mastery_state", "project", "space", "alembic_version"}
         before = {name: table_rows(c, name) for name in preserved}
     command.upgrade(migration_config(path), "head")
     with connect(path) as c:
@@ -211,6 +215,10 @@ def test_work_identity_preserves_task_run_and_independent_learning_rows(tmp_path
         assert [tuple(row) for row in c.execute(
             "SELECT user_id, node_id, competency_version, level, revision, source, confirmed_at, "
             "project_id, id, created_at, updated_at FROM mastery_state ORDER BY id")] == mastery_before
+        assert all(tuple(row) == ("active", 1) for row in c.execute(
+            "SELECT lifecycle_state, lifecycle_revision FROM project ORDER BY id"))
+        assert all(tuple(row) == ("active", 1) for row in c.execute(
+            "SELECT lifecycle_state, lifecycle_revision FROM space ORDER BY id"))
         assert all(tuple(row) == (workspace, 1, "proposal", "unknown") for row in c.execute(
             "SELECT workspace_id, revision, creation_kind, origin FROM task"))
         for number in (1, 2):

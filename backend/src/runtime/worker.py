@@ -15,6 +15,8 @@ from src.database import Database
 from src.errors import AppError
 from src.models import Approval, ExecutionRun, PracticeAttempt, RuntimeState, Task
 from src.runtime.queue import add_event
+from src.security import redact_text
+from src.work.service import recover_application_journals
 
 logger = logging.getLogger(__name__)
 
@@ -110,11 +112,14 @@ class Worker:
                 )
             )
             for run in active:
-                run.status = "interrupted"
+                run.status = "cancelled" if run.cancel_requested else "interrupted"
                 run.error = (
-                    "The previous worker stopped while this run was active. Side effects were not replayed."
+                    None
+                    if run.cancel_requested
+                    else "The previous worker stopped while this run was active. Side effects were not replayed."
                 )
-                await add_event(session, run.id, "interrupted", {"reason": "worker_restart"})
+                await add_event(session, run.id, run.status, {"reason": "worker_restart"})
+                run.worker_id = None
                 if run.task_id:
                     task = await session.get(Task, run.task_id)
                     if task:
@@ -130,6 +135,30 @@ class Worker:
                         attempt.status = "interrupted"
             await session.commit()
             return len(active)
+
+    async def recover_applications(self) -> int:
+        recovered = await asyncio.to_thread(recover_application_journals, self.data_dir)
+        if not recovered:
+            return 0
+        async with self.db.session() as session:
+            changed = 0
+            for item in recovered:
+                run_id = item.get("run_id")
+                if not run_id or item.get("state") not in {"rolled_back", "needs_review"}:
+                    continue
+                run = await session.get(ExecutionRun, run_id)
+                if not run or run.status in {"succeeded", "failed", "cancelled", "interrupted"}:
+                    continue
+                if item["state"] == "needs_review":
+                    run.status = "interrupted"
+                    run.error = "Application recovery needs manual review before another source write."
+                    await self._finish_related(session, run, "interrupted")
+                    await add_event(session, run.id, "interrupted", {"reason": "application_recovery"})
+                else:
+                    await add_event(session, run.id, "application_rolled_back", {"reason": "worker_restart"})
+                changed += 1
+            await session.commit()
+            return changed
 
     async def claim(self) -> str | None:
         async with self.db.session() as session:
@@ -184,7 +213,7 @@ class Worker:
                     run = await session.get(ExecutionRun, run_id)
                     if run:
                         run.status = "failed"
-                        run.error = str(exc)[:4000]
+                        run.error = redact_text(f"{type(exc).__name__}: {exc}")[:4000]
                         await self._finish_related(session, run, "failed")
                         await add_event(session, run.id, "failed", {"error": run.error})
                         await session.commit()
@@ -213,6 +242,7 @@ class Worker:
         self.lock.acquire()
         heartbeat_task = None
         try:
+            await self.recover_applications()
             await self.recover()
             heartbeat_task = asyncio.create_task(self._heartbeat_loop())
             while not self.stop.is_set():

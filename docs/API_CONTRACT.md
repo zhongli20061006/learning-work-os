@@ -1,8 +1,8 @@
 # Learning OS v0.3 API 契约
 
-2026-10-11：S2-B 四类共享与 S2-C 有限创建/既有 AI 入口已实施，使用隔离数据验证；本轮临时合并验收获用户授权，来源内容删除的 409 保护方案已于本轮获接受。等待用户统一产品验收，不自动进入 S3–S6。源码单 head 为 `20261011_0012_content_associations`；正式库仅核对文件哈希，未连接、未迁移，既有 revision 0003 记录没有在本轮重新读取。S2-A 状态隔离仍等待用户验收，任意关联 Project 的状态矩阵未交付。产品、接口和领域合同继续由本文件负责；完成、授权、验收与证据见[活动计划](superpowers/plans/2026-10-09-v0.3-domain-upgrade.md)。正式切换、真实模型/沙箱与完整执行恢复均未验证或未授权。
+2026-10-12 当前合同：S1–S6 技术实施与正式切换已有证据，源码与正式库 head 为 `20261012_0014_content_lifecycle`。本轮三项缺陷已修复并自动验证，待最终用户产品验收。2026-10-13 已按用户授权重启正式 8000 的 API/Worker，新合同现在也在正式验收进程生效；保留现有正式数据。证据见 [VERIFICATION.md](VERIFICATION.md)，授权/验收记录见[活动计划](superpowers/plans/2026-10-09-v0.3-domain-upgrade.md)。真实 Python/Coder/Apply 仍禁用，本轮无付费模型调用。
 
-0009–0012 的验证仅使用隔离数据库；普通启动仍拒绝未经批准的既有库自动迁移。正式数据与服务未切换，完整 AI/执行恢复未授权。以下 B/C 接口为本轮源码实现，不代表正式库或旧进程已加载。
+0009–0012 的初次验证使用隔离数据库，随后经 S6 受控升级正式库至 0014；普通启动仍拒绝隐式升级已有库。下方历史批次描述不能替代本轮运行证据。
 
 ## S2-B：材料、Session、证据、成果关联（2026-10-11）
 
@@ -21,7 +21,7 @@
 
 Project/Space overview 新增 `material_items`、`session_items`、`evidence_items`、`artifact_items`；每项为上述 kind/title/content/origin/associations 包装。Project 合并直接关联与下属 Space 关联后按原 ID 去重；Space 只返回自己的关联，保留旧材料/会话/成果字段与旧流程。
 
-**用户已确认的临时删除限制**：新增 `content_retention` 保留标识，仅防止来源和历史依赖 Project 被级联删除，不授予访问权限。曾共享的内容或本批新建保留内容，即使移除全部关联，仍保留该保护。`DELETE /projects/{id}` 在任何正文清理/文件删除前刷新真实历史依赖并返回 `409 CONTENT_RETAINED`；删除纯关联目标仍只清理关系。旧未共享内容的原删除行为保留，完整来源解绑/删除生命周期留 S5。没有新增 Space DELETE。
+**来源保留保护**：`content_retention` 防止来源和历史依赖 Project 被物理级联删除，不授予访问权限。曾共享或新建保留内容，即使移除全部关联仍受保护；`DELETE /projects/{id}` 在清理正文/文件前核对依赖并返回 `409 CONTENT_RETAINED`。S5 已新增下方软生命周期确认接口；物理来源解绑/永久 GC 尚未实现，不使用原 DELETE 绕过保留保护。没有新增 Space DELETE。
 
 ## S2-C：Space 内基本创建与原上下文入口（2026-10-11）
 
@@ -78,7 +78,7 @@ Project/Space overview 新增 `material_items`、`session_items`、`evidence_ite
 | `POST /learning-items/{id}/associations` | `{project_id}` 或 `{space_id}`，必须且只能提供一个目标；成功为 201。目标与条目必须属于当前 Workspace。重复目标返回 409 `LEARNING_ASSOCIATION_EXISTS`；目标变化冲突返回 409。 |
 | `DELETE /learning-items/{id}/associations/{association_id}` | 仅移除该条目下指定关系，成功为 204；不删除或搬迁 Learning 条目、版本或学习历史。 |
 
-数据库使用 `learning_graph_association`，以唯一约束避免同一条目重复关联同一 Project 或 Space，并以 CHECK 约束确保目标恰为一种。一个条目可以同时关联某 Project 与其一个或多个 Space；Project overview 的 `learning_items` 将直接 Project 关联及其 Space 关联合并去重，Space overview 的 `learning_items` 只显示关联到该 Space 的独立条目。旧 Space 所属 LearningGraph 仍通过 `graphs` / `graph` 返回，不与独立条目混淆。关联入口返回同一 Learning ID 和共享元信息/当前版本流；项目删除仅级联清理关联记录，不删除独立 Learning 条目。正式数据库迁移与运行服务切换未获授权。
+数据库使用 `learning_graph_association`，以唯一约束避免同一条目重复关联同一 Project 或 Space，并以 CHECK 约束确保目标恰为一种。一个条目可同时关联某 Project 与其多个 Space；Project overview 的 `learning_items` 汇总并去重，Space overview 只显示自身关联。旧 Space 图仍通过 `graphs` / `graph` 返回，不与独立条目混淆。关联入口返回同一 Learning ID 和共享版本流；移除关联不删除原 Learning 条目。正式库已在 S6 受控切换。
 
 ## 独立 Work 手工任务（S1-W）
 
@@ -107,7 +107,7 @@ DTO 为 `id,title,instructions,acceptance_criteria,status,workspace_id,project_i
 | `GET/POST /spaces/{id}/sessions` | 列出或创建主题 Session。新建可带 `title`、`focus`；省略焦点时绑定当前 Space，不调用模型。 |
 | `GET /sessions/{id}`；`POST /sessions/{id}/resume` | 返回 Session、焦点、草稿、最近 Run 和已选证据；恢复携带 `expected_revision`，不会自动调用模型。 |
 | `PATCH /sessions/{id}` | 更新 `title`、`status`、`focus`、用户编辑的 `summary`；必须携带 `expected_revision`。 |
-| `GET/POST /sessions/{id}/messages` | 消息提交包含 `content`、`request_id`、`expected_session_revision`；服务端校验焦点并冻结上下文，再返回 `message` 与 `run`。同一请求 ID 的相同提交返回原结果。 |
+| `GET/POST /sessions/{id}/messages` | 消息提交包含 `content`、`request_id`、`expected_session_revision`，可带 `expected_draft_revision`；服务端校验焦点和当前已选证据许可并冻结上下文，再返回 `message`、`run`、`draft_cleared` 与 `draft_state`。仅当草稿 revision 匹配时，同一事务清空草稿并递增 revision；不匹配时仍提交消息但保留较新的草稿。相同请求 ID 重试返回原消息／Run，不会清空之后的草稿。 |
 | `GET/PUT /sessions/{id}/drafts/{kind}/{target_id}` | 目前草稿种类为 `message_composer`、`practice_code`。PUT 携带 `content` 与 `expected_revision`；不存在的草稿版本为 0。 |
 | `PATCH /sessions/{id}/evidence` | 完整替换 `assessment_ids`，携带 `expected_revision`；仅允许同一 Workspace 中已获引用许可的评价。 |
 
@@ -139,7 +139,7 @@ S2-A 当前作用域：`general` 或 `project:<UUID>`；省略、null 或空字�
 | --- | --- |
 | `POST /spaces/{id}/practices` | 当前仅支持 `type=coding`。提交题目、可选节点版本和编码配置；其他类型返回 `PRACTICE_UNSUPPORTED`。 |
 | `GET /practices/{id}`；`GET /practices/{id}/solution` | 默认对象不含参考答案或测试源码；答案只通过独立显式接口返回。 |
-| `POST/GET /practices/{id}/attempts` | POST 提交 `submission`、可选 `session_id` 及严格布尔值 `network_enabled`（默认 false）；保存真实输出、测试状态、Run 和冻结快照。 |
+| `POST/GET /practices/{id}/attempts` | POST 提交 `submission`、可选 `session_id` 及严格布尔值 `network_enabled`（默认 false）；保存真实输出、测试状态、Run 和冻结快照。GET 返回该练习的历史提交，客户端可重开原 Run 与报告，不会再次执行。 |
 | `POST /practices/{id}/hint` | 提交 `session_id`、代码与 `level=1..3`，返回 Tutor Run。 |
 | `POST /materials/{id}/practices/generate` | 从不可变材料快照生成 coding Practice，要求 `space_id`；可带 `node_revision_id`、`path`、`goal`、`session_id`。 |
 | `POST /projects/{id}/materials/import` | 以本机允许目录创建新快照；材料关联至项目中启用 reading 的 Space。 |
@@ -156,14 +156,16 @@ S2-A 当前作用域：`general` 或 `project:<UUID>`；省略、null 或空字�
 | `GET/POST /projects/{id}/memory-candidates` | 列出或创建待确认候选；作用层为 personal/project/session/learning，候选不进入长期上下文。 |
 | `POST /memory-candidates/{id}/decision` | 用户确认或拒绝。个人记忆归属用户，可跨项目共享。 |
 | `GET /projects/{id}/memory`；`PATCH/DELETE /memory/{id}` | 列出可见的已确认记忆、编辑或删除；保留来源和修改历史。 |
-| `POST /projects/{id}/proposals`；`POST /projects/{id}/proposals/generate` | 手工保存或排队生成 Proposal；包含源 Space、目标、背景、假设、方法、风险和验收标准。 |
+| `POST /projects/{id}/proposals`；`POST /projects/{id}/proposals/generate` | 手工保存或按 `{goal,space_id,material_id}` 排队生成 Proposal；生成 Run 成功后只保存 draft，仍须用户审阅并确认才创建 Task。 |
 | `PATCH /proposals/{id}` | 仅编辑草案，可传 `expected_version`；确认后锁定内容版本。 |
 | `POST /proposals/{id}/decision` | 决策带 `expected_version`；confirm 必须选同项目 active Work Space 作为 `delivery_space_id`。同版本/同分区重试返回原 Task，其他变更返回冲突。reject 不需要分区。 |
-| `GET /tasks/{id}`；`POST /tasks/{id}/runs` | 查询或启动交付任务。Run 绑定 Task、Coder Agent、冻结上下文和可选 Session；执行状态不等同于 Task 已完成。 |
+| `GET /tasks/{id}`；`POST /tasks/{id}/runs` | 当前 Workspace 可查询或启动 Proposal 交付任务。Run 绑定 Task、Coder Agent、冻结上下文和可选 Session；执行状态不等同于 Task 已完成。manual Task 仍返回 `409 MANUAL_TASK_NOT_EXECUTABLE`。 |
 | `GET /runs/{id}`；`GET /runs/{id}/events?after=seq`；`POST /runs/{id}/cancel` | 查看运行、按递增事件序号补读或取消。SSE 同时支持 `Last-Event-ID` 和 `after`。 |
 | `GET /runs/{id}/artifacts`；`POST /approvals/{id}/decision`；`POST /runs/{id}/accept` | 查看输出、处理明确审批、验收交付。仅已审阅的 Coding Run 可应用；冲突时停止覆盖。 |
 | `GET/POST /projects/{id}/artifacts` | 列出或新增项目文本笔记；创建不接受宿主路径。 |
 | `GET /artifacts/{id}/versions`；`POST /artifacts/{id}/versions` | 版本只追加；新文本版本提交 `content` 与 `expected_version`。旧版本不覆盖。 |
+
+Proposal、Proposal Task、对应 Run、审批、运行成果及 Artifact 版本均按当前 Workspace 校验；其他 Workspace 的读取和动作返回 404，且在授权检查之前不冻结上下文、不创建 Run/Task/成果或写用量。Work 页面可从学习/阅读 Space 发起 AI Proposal；Coder Run 只在隔离副本执行。成果必须在运行详情中查看差异与测试报告、明确勾选已审阅后才能应用。原生沙箱未通过时执行入口保持停用，历史 Run 仍可读取。
 
 练习 `network_enabled` 默认 false；新 Task Run 默认 true；两者只接受严格 JSON 布尔值。网络授权与文件权限独立。历史 Run 若无该字段按离线解释。Run.kind 包括历史类型及 `graph_generate`、`mastery_assess`、`navigator`；旧 `input_data`/`result` 保留审计事实。
 
@@ -191,4 +193,41 @@ S2-A 当前作用域：`general` 或 `project:<UUID>`；省略、null 或空字�
 | 422 | `INPUT_INVALID` / `GRAPH_INVALID` / `PRACTICE_UNSUPPORTED` | 指出字段或边错误；不保存半份对象。 |
 | 502 | `MODEL_OUTPUT_INVALID` | Run 失败，保留错误类型及实际用量。 |
 
-D5 切换后的旧 `conversations`、`roadmaps`、`learning-states`、`exercises` 写接口必须返回 `410 DOMAIN_API_RETIRED` 并指向新对象入口。当前源代码尚未完成该 410 兼容响应；正式服务仍运行在旧 revision 时不得把上方 v0.3 路由称作当前可用 API。旧数据通过迁移的新对象和历史 Run 读取，不提供长期双写或透明转换写入。
+旧 `conversations`、`roadmaps`、`learning-states`、`exercises` 写接口的目标退役响应为 `410 DOMAIN_API_RETIRED`。源码仍未提供该 410 适配，保留为已知接口债务，不把它写为已实现；正式库已经切换至 0014。旧数据通过迁移后的对象和历史 Run 读取，不提供长期双写或透明转换写入。本轮三个缺陷修复不扩展到该适配。
+
+## S3 安全合同（2026-10-11）
+
+当前 Project、Space、Material、Practice、Memory 和 Navigator 动作在默认 Workspace 下授权；跨 Workspace 的读取与写入返回 404，并在授权检查前不创建 ContextSnapshot、Run、Task、Artifact 或 UsageRecord。浏览器 capability 只用于本机管理入口，Run Bearer 只绑定单个 Run，二者不互相替代。
+
+Gateway 持久化的请求、响应、Run 事件和诊断副本必须脱敏；供应商调用仍使用内存中的原始输入，避免把用户内容静默改写。单次供应商请求体和响应体均不得超过 2,000,000 字节；现有单 Run、每日预算、未知用量保留和失败结算合同继续有效。原生沙箱 readiness 未通过时，Python/Coder 执行接口保持停用，历史 Run 仍可读取。
+
+## S4 执行终态与成果应用补偿合同（2026-10-11）
+
+- **取消**：Run 为 `queued`、`awaiting_approval` 或 `awaiting_review` 时，取消请求直接收敛为 `cancelled`；`awaiting_approval` 的未处理审批同时失效。`running` 取消继续使用 `cancel_requested`，由 Worker 在安全边界收敛为 `cancelled`。进程恢复时，已请求取消的活动 Run 为 `cancelled`，其余活动 Run 为 `interrupted`。
+- **成果应用 journal**：应用前建立与 manifest 同目录的原子 journal，记录原文件哈希、替版哈希、已应用路径和阶段。数据库提交失败且能证明未提交时回滚文件；提交结果不明确时保留 journal，由下次 Worker 启动恢复，禁止猜测性覆盖。
+- **恢复**：Worker 对 `applying/applied` journal 仅在每个目标可明确归类为原版或替版时自动恢复到原版；检测到第三种哈希、丢失备份或恢复异常时标记 `needs_review`，Run 进入 `interrupted` 并保留人工复核入口。
+- **幂等与历史**：恢复不会创建第二个 Run、Attempt、Artifact 或 Usage；恢复事件写入既有 Run 事件流，终态和 `worker_id` 可重开查询。成功提交后的终态 journal 不再被恢复流程改写。
+
+## S4.5 API/领域兼容说明
+
+本轮只调整前端入口与工作区组合方式，复用现有 Project、Space、Session、Proposal、Task、Run、Artifact API。未新增无归属 Session，未改变 Session 的 Project/Space 非空归属、Task/LearningNode 归属约束、mastery `scope_key` 或 S3 授权门。Work 的阅读与讨论由现有 Space overview、Session 和材料接口提供；Proposal/Task/Run/Artifact 的原有确认、审批、审阅与 Apply 合同保持有效。
+
+## S5 生命周期与迁移实施合同（2026-10-12）
+
+S5 已实现只读 Lifecycle Dependency Graph 预览、独立 Project/Space `lifecycle_state`（active/archived/deleted_pending/deleted）与 revision 校验，以及按对象语义的 `content_lifecycle` 软删除台账。Project/Space 生命周期与业务 `status/stage` 分离；归档/删除状态阻止新的 Session、Task、Run、审批和 Apply，但历史读取保留。
+
+生命周期预览输出稳定节点、关系、文件指纹、Run/Approval、UsageRecord 账务字段和 `dependency_digest`。确认请求携带摘要与 expected_revision，服务端重读状态及依赖并计算同 operation 的摘要；发生变化返回 `409 PREVIEW_STALE`，revision 冲突返回 409，活动依赖返回 `409 LIFECYCLE_BUSY`。不允许使用过期预览删除。
+
+Material、Session、Assessment、Artifact 分别使用 deleted、archived/redacted、revoked、withdrawn 语义；不执行物理永久删除。UsageRecord 保留 request_id、project_id、run_id、token、cost 和 price snapshot；任意历史 payload 或模型正文不作为依赖推断依据。源码和正式库 head 已为 `20261012_0014_content_lifecycle`，本轮不新增迁移。
+
+### 本轮修复后的访问与确认规则（2026-10-12）
+
+- `GET /projects/{id}/lifecycle-impact`、`GET /spaces/{id}/lifecycle-impact` 的 operation 与确认分别使用 archive（archived）、request_delete（deleted_pending）、finalize_delete（deleted）；非法转换、错误 operation、真正状态/依赖变化均继续拒绝。生命周期状态与 revision 纳入 dependency_digest。
+- Material deleted：原 files/file/annotations 读取、新增 Annotation、解释/练习生成及新 Context 引用返回 `410 CONTENT_LIFECYCLE_CLOSED`；聚合列表撤下内容。
+- Session archived：原 detail/messages/draft 和共享历史可读；resume/patch/messages/draft/evidence 写入及新活动 Context 返回 `409 CONTENT_LIFECYCLE_READ_ONLY`。Session redacted：正文读取及写入返回 410，相关 Run、Artifact、Proposal/Task 等可信派生正文不能绕过；取消旧 Run 仍可用，但响应只保留控制元信息。
+- Evidence revoked：原评价历史保留，未来选择、重新确认及模型输入使用返回 409；Artifact withdrawn：历史 versions 可读，新增版本/关联返回 409，当前共享读取返回 410。两者原资格与 Workspace 规则继续独立校验。
+- 消息快照响应对隐藏来源移除 Evidence findings、标记 body_hidden；派生 assistant 正文隐藏，独立用户问题保留。数据库历史不重写。来源归档不禁用独立确认的 Evidence/Task；来源隐藏则保护其派生正文。Proposal 来源只认同 Project 的 proposal Run 服务端结果 ID。
+- 内容确认阻止相关 active Session、queued/running/awaiting_approval/awaiting_review Run 和 pending Approval，包括跨项目冻结 Evidence 与历史 Origin Run/快照；无关活动不阻断。
+- Run.error 在 Worker 持久化前脱敏并保留异常类型，GET Run 与 RunEvent/SSE 响应再次保护历史值；AppError 诊断信息保留且脱敏。不会因读取修复正式历史数据库。
+
+状态矩阵由 [DOMAIN_MODEL.md](DOMAIN_MODEL.md) 管理；入口实测范围与真实模型/原生沙箱未验证边界见 [VERIFICATION.md](VERIFICATION.md)。

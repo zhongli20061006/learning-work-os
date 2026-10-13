@@ -12,9 +12,13 @@ class Project(Entity, Base):
     goal: Mapped[str] = mapped_column(Text, default="")
     stage: Mapped[str] = mapped_column(String, default="learning")
     status: Mapped[str] = mapped_column(String, default="active")
+    lifecycle_state: Mapped[str] = mapped_column(String, default="active")
+    lifecycle_revision: Mapped[int] = mapped_column(Integer, default=1)
     __table_args__ = (
         CheckConstraint("stage IN ('learning','exploration','prototype','work','completed')", name="stage"),
         CheckConstraint("status IN ('active','paused','completed')", name="status"),
+        CheckConstraint("lifecycle_state IN ('active','archived','deleted_pending','deleted')", name="lifecycle_state"),
+        CheckConstraint("lifecycle_revision >= 1", name="lifecycle_revision"),
     )
 
 
@@ -25,10 +29,14 @@ class Space(ProjectEntity, Base):
     capabilities: Mapped[list] = mapped_column(JSON, default=list)
     status: Mapped[str] = mapped_column(String, default="active")
     revision: Mapped[int] = mapped_column(Integer, default=1)
+    lifecycle_state: Mapped[str] = mapped_column(String, default="active")
+    lifecycle_revision: Mapped[int] = mapped_column(Integer, default=1)
     __table_args__ = (
         UniqueConstraint("project_id", "name", name="uq_space_project_name"),
         CheckConstraint("status IN ('active','archived')", name="status"),
         CheckConstraint("revision >= 1", name="revision"),
+        CheckConstraint("lifecycle_state IN ('active','archived','deleted_pending','deleted')", name="lifecycle_state"),
+        CheckConstraint("lifecycle_revision >= 1", name="lifecycle_revision"),
         CheckConstraint("json_valid(capabilities) AND json_type(capabilities) = 'array'", name="capabilities"),
     )
 

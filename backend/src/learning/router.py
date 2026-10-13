@@ -12,6 +12,7 @@ from src.content_sharing import require_owned_project, require_owned_space, reta
 from src.dependencies import SessionDep
 from src.errors import AppError
 from src.identity.service import ensure_identity
+from src.lifecycle.access import require_content_access, visible_content
 from src.models import (
     Assessment,
     GraphEdge,
@@ -75,6 +76,34 @@ async def resolve_mastery_scope(session, workspace, node: LearningNode, raw: str
     if owner is None:
         raise AppError("NOT_FOUND", "Mastery scope Project was not found.", 404)
     raise AppError("NOT_FOUND", "Mastery scope belongs to a different Project than this node.", 404)
+
+
+async def _require_owned_learning_node(session, node: LearningNode, *, active: bool = False):
+    user, workspace = await ensure_identity(session)
+    owner_id = await session.scalar(select(Project.id).where(
+        Project.id == node.project_id, Project.workspace_id == workspace.id,
+    ))
+    if owner_id is None:
+        raise AppError("NOT_FOUND", "Learning node was not found.", 404)
+    if active:
+        project = await session.get(Project, node.project_id)
+        if getattr(project, "status", "active") != "active" or getattr(project, "lifecycle_state", "active") != "active":
+            raise AppError("CONTEXT_UNAVAILABLE", "当前 Project 不可用于学习写入。", 409)
+    return user, workspace
+
+
+async def _require_owned_graph(session, graph_id: str, *, require_space: bool = False,
+                               active_space: bool = False):
+    graph = await require_entity(session, LearningGraph, graph_id)
+    _user, workspace = await ensure_identity(session)
+    if graph.workspace_id != workspace.id:
+        raise AppError("NOT_FOUND", "Learning graph was not found.", 404)
+    space = None
+    if graph.space_id is not None:
+        space = await require_owned_space(session, graph.space_id, active=active_space)
+    elif require_space:
+        raise AppError("NOT_FOUND", "Learning graph Space was not found.", 404)
+    return graph, space
 
 
 class LearningItemCreate(InputModel):
@@ -403,7 +432,7 @@ async def get_graph(space_id: str, session: SessionDep):
 
 @router.get("/graphs/{graph_id}/versions")
 async def graph_versions(graph_id: str, session: SessionDep):
-    await require_entity(session, LearningGraph, graph_id)
+    await _require_owned_graph(session, graph_id)
     versions = await session.scalars(select(LearningGraphVersion).where(
         LearningGraphVersion.graph_id == graph_id
     ).order_by(LearningGraphVersion.version.desc()))
@@ -534,8 +563,9 @@ async def decide_graph(version_id: str, payload: GraphDecision, session: Session
 
 @router.post("/graphs/{graph_id}/generate", status_code=201)
 async def generate_graph(graph_id: str, payload: GraphGenerate, session: SessionDep):
-    graph = await require_entity(session, LearningGraph, graph_id)
-    space = await require_entity(session, Space, graph.space_id)
+    graph, space = await _require_owned_graph(
+        session, graph_id, require_space=True, active_space=True,
+    )
     if payload.base_version_id != graph.active_version_id:
         raise AppError("VERSION_CONFLICT", "Refresh the active graph before generating a candidate.", 409)
     focus = None
@@ -554,10 +584,10 @@ async def generate_graph(graph_id: str, payload: GraphGenerate, session: Session
 @router.get("/nodes/{node_id}/mastery")
 async def get_mastery(node_id: str, node_revision_id: str, session: SessionDep, scope: str | None = None):
     node = await require_entity(session, LearningNode, node_id)
+    user, workspace = await _require_owned_learning_node(session, node)
     revision = await session.get(LearningNodeRevision, node_revision_id)
     if not revision or revision.node_id != node_id:
         raise AppError("NOT_FOUND", "Node revision was not found.", 404)
-    user, workspace = await ensure_identity(session)
     scope_key = await resolve_mastery_scope(session, workspace, node, scope)
     state = await session.scalar(select(MasteryState).where(MasteryState.user_id == user.id,
         MasteryState.project_id == node.project_id, MasteryState.node_id == node.id,
@@ -575,18 +605,19 @@ async def get_mastery(node_id: str, node_revision_id: str, session: SessionDep, 
             "node_revision": {"id": revision.id, "title": revision.title, "objective": revision.objective,
                               "knowledge_points": revision.knowledge_points,
                               "competency_version": revision.competency_version},
-            "assessments": [serialize(x) for x in assessments], "proposals": [serialize(x) for x in proposals]}
+            "assessments": [serialize(x) for x in await visible_content(session, "evidence", assessments)],
+            "proposals": [serialize(x) for x in await visible_content(session, "mastery_proposal", proposals, action="reference")]}
 
 
 @router.patch("/nodes/{node_id}/mastery")
 async def report_mastery(node_id: str, payload: SelfReport, session: SessionDep):
     node = await require_entity(session, LearningNode, node_id)
+    user, workspace = await _require_owned_learning_node(session, node, active=True)
     revision = await session.get(LearningNodeRevision, payload.node_revision_id)
     if not revision or revision.node_id != node_id or payload.level not in LEVELS:
         raise AppError("INPUT_INVALID", "Mastery level or node revision is invalid.", 422)
-    await lock_project(session, node.project_id)
-    user, workspace = await ensure_identity(session)
     scope_key = await resolve_mastery_scope(session, workspace, node, payload.scope)
+    await lock_project(session, node.project_id)
     state = await session.scalar(select(MasteryState).where(MasteryState.user_id == user.id,
         MasteryState.project_id == node.project_id, MasteryState.node_id == node.id,
         MasteryState.competency_version == revision.competency_version,
@@ -616,6 +647,7 @@ async def report_mastery(node_id: str, payload: SelfReport, session: SessionDep)
 @router.post("/nodes/{node_id}/assessments", status_code=201)
 async def assess_node(node_id: str, payload: AssessmentRequest, session: SessionDep):
     node = await require_entity(session, LearningNode, node_id)
+    await _require_owned_learning_node(session, node, active=True)
     revision = await session.get(LearningNodeRevision, payload.node_revision_id)
     theme = await session.get(Session, payload.session_id)
     if not revision or revision.node_id != node.id or not theme or theme.project_id != node.project_id:
@@ -651,13 +683,14 @@ async def list_assessments(session: SessionDep, confirmed_only: bool = False):
     if confirmed_only:
         query = query.where(Assessment.confirmed_by_user.is_(True))
     rows = list(await session.scalars(query))
-    return [serialize(row) for row in rows]
+    return [serialize(row) for row in await visible_content(session, "evidence", rows, action="reference" if confirmed_only else "read")]
 
 
 @router.post("/assessments/{assessment_id}/decision")
 async def decide_assessment(assessment_id: str, payload: AssessmentDecision, session: SessionDep):
     assessment = await require_entity(session, Assessment, assessment_id)
-    await require_owned_project(session, assessment.project_id)
+    await require_owned_project(session, assessment.project_id, active=True)
+    await require_content_access(session, "evidence", assessment, action="write")
     if payload.decision not in {"confirm", "revoke"}:
         raise AppError("INPUT_INVALID", "Decision must be confirm or revoke.", 422)
     if assessment.confirmation_revision != payload.expected_revision:
@@ -674,10 +707,13 @@ async def decide_assessment(assessment_id: str, payload: AssessmentDecision, ses
 @router.post("/mastery-proposals/{proposal_id}/decision")
 async def decide_mastery(proposal_id: str, payload: MasteryDecision, session: SessionDep):
     proposal = await require_entity(session, MasteryProposal, proposal_id)
+    node = await require_entity(session, LearningNode, proposal.node_id)
+    user, workspace = await _require_owned_learning_node(session, node, active=True)
     if payload.decision not in {"confirm", "reject"}:
         raise AppError("INPUT_INVALID", "Decision must be confirm or reject.", 422)
-    node = await require_entity(session, LearningNode, proposal.node_id)
-    user, workspace = await ensure_identity(session)
+    if payload.decision == "confirm":
+        assessment = await require_entity(session, Assessment, proposal.assessment_id)
+        await require_content_access(session, "evidence", assessment, action="reference")
     scope_key = await resolve_mastery_scope(session, workspace, node, payload.scope)
     state = await session.scalar(select(MasteryState).where(MasteryState.user_id == user.id,
         MasteryState.project_id == node.project_id, MasteryState.node_id == node.id,

@@ -6,8 +6,10 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
+from src.content_sharing import require_owned_project
 from src.dependencies import SessionDep
 from src.errors import AppError
+from src.lifecycle.access import require_run_access, visible_content
 from src.models import Approval, Artifact, ArtifactVersion, ExecutionRun, RunEvent
 from src.runtime.queue import TERMINAL, approval_within_boundary, cancel_run, decide_approval
 from src.runtime.sandbox import probe_sandbox, runtime_status
@@ -18,6 +20,16 @@ router = APIRouter()
 
 class Decision(BaseModel):
     decision: str = Field(pattern="^(accept|decline)$")
+
+
+async def _owned_run(session, run_id: str, *, action="read"):
+    run = await session.get(ExecutionRun, run_id)
+    if not run:
+        raise AppError("not_found", "Run was not found.", 404)
+    await require_owned_project(session, run.project_id)
+    if action is not None:
+        await require_run_access(session, run, action=action)
+    return run
 
 
 @router.get("/runtime/status")
@@ -32,9 +44,7 @@ async def probe(request: Request):
 
 @router.get("/runs/{run_id}")
 async def get_run(run_id: str, session: SessionDep):
-    run = await session.get(ExecutionRun, run_id)
-    if not run:
-        raise AppError("not_found", "Run was not found.", 404)
+    run = await _owned_run(session, run_id)
     result = serialize(run)
     result["approvals"] = []
     for approval in await session.scalars(
@@ -48,19 +58,28 @@ async def get_run(run_id: str, session: SessionDep):
 
 @router.post("/runs/{run_id}/cancel")
 async def cancel(run_id: str, session: SessionDep):
+    await _owned_run(session, run_id, action=None)
     run = await cancel_run(session, run_id)
     await session.commit()
-    return serialize(run)
+    result = serialize(run)
+    try:
+        await require_run_access(session, run)
+    except AppError as error:
+        if error.code != "CONTENT_LIFECYCLE_CLOSED":
+            raise
+        # Cancellation remains available for legacy active runs, but it is not
+        # an alternative body-reading endpoint for closed content.
+        result.update(input_data={}, result={}, error=None)
+    return result
 
 
 @router.get("/runs/{run_id}/artifacts")
 async def artifacts(run_id: str, session: SessionDep):
-    if not await session.get(ExecutionRun, run_id):
-        raise AppError("not_found", "Run was not found.", 404)
+    await _owned_run(session, run_id)
     items = await session.scalars(select(Artifact).where(
         Artifact.source_run_id == run_id).order_by(Artifact.created_at))
     result = []
-    for artifact in items:
+    for artifact in await visible_content(session, "artifact", items, action="share"):
         value = serialize(artifact)
         version = await session.get(ArtifactVersion, artifact.current_version_id) if artifact.current_version_id else None
         value["content"] = version.content if version else None
@@ -71,6 +90,10 @@ async def artifacts(run_id: str, session: SessionDep):
 
 @router.post("/approvals/{approval_id}/decision")
 async def approval_decision(approval_id: str, body: Decision, session: SessionDep):
+    approval = await session.get(Approval, approval_id)
+    if not approval:
+        raise AppError("not_found", "Approval was not found.", 404)
+    await _owned_run(session, approval.run_id, action="reference")
     approval = await decide_approval(session, approval_id, body.decision)
     await session.commit()
     return serialize(approval)
@@ -87,14 +110,20 @@ async def events(run_id: str, request: Request, after: int = 0):
     if after < 0:
         raise AppError("invalid_cursor", "Event cursor cannot be negative.")
     async with request.app.state.db.session() as session:
-        if not await session.get(ExecutionRun, run_id):
-            raise AppError("not_found", "Run was not found.", 404)
+        await _owned_run(session, run_id)
 
     async def stream():
         cursor = after
         while not await request.is_disconnected():
             async with request.app.state.db.session() as session:
                 current = await session.get(ExecutionRun, run_id)
+                if current:
+                    try:
+                        await require_run_access(session, current)
+                    except AppError as error:
+                        if error.code == "CONTENT_LIFECYCLE_CLOSED":
+                            break
+                        raise
                 rows = list(
                     await session.scalars(
                         select(RunEvent)

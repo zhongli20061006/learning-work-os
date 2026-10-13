@@ -1,6 +1,23 @@
 # Learning OS v0.3 领域模型真源
 
-2026-10-11：S2-B 四类共享与 S2-C 有限创建/既有 AI 入口已实施，使用隔离数据验证；本轮临时合并验收获用户授权，来源内容删除的 409 保护方案已于本轮获接受。等待用户统一产品验收，不自动进入 S3–S6。源码单 head 为 `20261011_0012_content_associations`；正式库仅核对文件哈希，未连接、未迁移，既有 revision 0003 记录没有在本轮重新读取。S2-A 状态隔离仍等待用户验收，任意关联 Project 的状态矩阵未交付。产品、接口和领域合同继续由本文件负责；完成、授权、验收与证据见[活动计划](superpowers/plans/2026-10-09-v0.3-domain-upgrade.md)。正式切换、真实模型/沙箱与完整执行恢复均未验证或未授权。
+2026-10-12 当前实现：S1–S6 技术实施与受控切换已有证据，源码/正式库 head 均为 `20261012_0014_content_lifecycle`。本轮不修改 Schema 或正式数据；三项缺陷修复已自动验证，等待最终用户产品验收。2026-10-13 已按用户授权重启正式 API/Worker 加载补丁，未新增迁移或修改业务行；授权及分阶段历史见[活动计划](superpowers/plans/2026-10-09-v0.3-domain-upgrade.md)，本轮实测见 [VERIFICATION.md](VERIFICATION.md)。下方 S0/S1/S2 的迁移与授权描述保留对应日期的历史范围，不能覆盖本段现状。
+
+## v0.3 内容软生命周期的当前实现
+
+Project/Space 使用独立 `lifecycle_state` 和 `lifecycle_revision`，active → archived → deleted_pending → deleted。它们与业务 status/stage 分开，保留数据和来源外键；没有实施物理永久 GC。最终确认使用 finalize_delete，而进入待删除使用 request_delete；operation、revision、状态及依赖变化均受摘要保护。
+
+| 对象状态 | 原始正文/历史 | 新写入、执行或引用 | 当前共享/组织展示 |
+| --- | --- | --- | --- |
+| active / 无 ContentLifecycle 行 | 按原权限读取 | 按原领域合同 | 按许可/accepted 等原资格 |
+| Material deleted | 410；旧文件和 Annotation 入口均关闭 | 410；不新增标注、解释/生成或引用 Run | 撤下，直接共享读取 410 |
+| Session archived | 200，只读消息/快照历史 | 409，不 resume、修改、发消息或作为新活动 Context | 允许只读共享 |
+| Session redacted | 410；正文与可信来源关系中的派生正文隐藏 | 410，不新增 Message/Run 等 | 撤下，直接共享读取 410 |
+| Evidence revoked | 原评价审计可读 | 409，不重新确认或选入未来上下文 | 撤下，直接共享读取 410 |
+| Artifact withdrawn | 原版本审计可读 | 409，不新建版本或关联 | 撤下，直接共享读取 410 |
+
+来源正文隐藏优先于上表其他可读历史。源 Session 归档不改变已独立确认的 Evidence/Task 的合法性；新 Run 直接使用 archived Session 作为 Context 仍被拒绝。消息响应中的已隐藏 Evidence 只保留来源元信息，去掉 findings 并标记 body_hidden；引用它生成的 assistant 正文隐藏，独立的用户问题保留，数据库冻结快照不改写。Artifact、Proposal、Task、Run、掌握建议和聚合视图核对持久化来源，不能从模型正文猜测关联。
+
+内容生命周期确认阻止其活动 Session、依赖活动 Run 和未处理审批；依赖包括同 Workspace 跨项目冻结 Evidence，以及没有直接 session_id、通过源 Run/快照保留 Origin 的历史评价。只处理选中内容的依赖，不要求无关 Project 活动全部停止。正式库保留现有内容和未知用量，不执行历史数据清理。
 
 ## S0：内容身份与 Session 产品合同（2026-10-10）
 
@@ -57,7 +74,7 @@ Session 是长期互动过程，保留独立身份、对话历史、决策、生
 
 目标的 Origin / Context / Association 是产品概念，当前未据此增加字段、表、端点或自动记忆流程。上下文记录如何持久化、多标签页如何协调及执行并发锁如何重新定位，列为未来实施调查，不能在 S0 假定已经解决。
 
-### 当前模型差距与未决事项
+### S0 时的模型差距与未决事项（历史调查）
 
 | 分类 | 当前证据 / 差距 | 后续责任范围 |
 | --- | --- | --- |
@@ -68,7 +85,7 @@ Session 是长期互动过程，保留独立身份、对话历史、决策、生
 | 冲突 | 0005 把旧 Conversation、Practice、Task 绑定到默认 Space；旧 Spec 将固定 Space 当 Session 身份边界 | 冻结迁移及历史映射必须重审；现有 0006 head 不自动成为正式目标 |
 | 待调查 | 独立创建、跨上下文继续、版本与并发、删除失败补偿、旧记录精确映射及恢复 | 当前只是静态差距识别，须在获批批次用隔离数据和运行证据验证 |
 
-尚未确认的产品后果：同项目不同 Space 是否另有独立进度；显式删除内容对正文、历史及衍生成果的清理边界。共享 Learning 条目的身份与当前版本流已由用户确认并由 S2-LA 有限实现；技术调查另包括 Context 记录形式、缺失来源的展示和 Work 资源锁/应用目标。它们不能被补写为已确认；只影响后续批次的事项可记录延后，影响当前拟批准路径的事项必须先解决。
+该调查后的当前边界：同 Project 各 Space 共用掌握状态；跨关联 Project 的状态矩阵仍未交付。正文与派生历史的访问由上方软生命周期规则执行；物理清理、来源外键解绑和跨上下文续聊没有在本轮实现，不能补写为已交付。
 
 ### Future Consideration：Memory System
 
@@ -123,7 +140,7 @@ S1-L/W/P 依次独立审批与验收。S1 排除 Tutor、Practice、Assessment�
 
 模式、关联形态和允许状态同时由数据库约束保护；manual 执行请求在任何执行准备前拒绝。新 API 与旧 Task 读取对手工任务都校验 Workspace；独立 CRUD 没有 Session、执行、预算或成果副作用。0008 只在隔离数据验证；从已验收的 L 数据副本升级后，全表行摘要一致，旧 Task/Run 数据另由合成真实 SQLite 夹具验证。原 Learning 验收库和正式库未迁移，不提供破坏性 downgrade。
 
-### S2-LA 当前持久化模型（2026-10-10，本批待用户验收）
+### S2-LA 持久化模型与当时验证范围（2026-10-10）
 
 追加冻结 revision `20261010_0009_learning_associations`，接在 `20261010_0008_work_identity` 后。新增 `learning_graph_association`，只为既有独立条目保存 Project 或 Space 的组织关联；不改变 `learning_graph` 的 ID、Workspace、正文、元信息 revision、地图版本、来源或掌握状态。
 
@@ -135,7 +152,7 @@ S1-L/W/P 依次独立审批与验收。S1 排除 Tutor、Practice、Assessment�
 | 访问边界 | API 只接受当前 Workspace 的独立 Learning 条目及目标 Project/Space；跨 Workspace 返回 NOT_FOUND；不能通过关联 API 改写内容身份或 Workspace |
 | 展示 | Project overview 的 `learning_items` 汇总直接 Project 与其 Space 关联并去重；Space overview 仅显示其自身关联；入口读取与编辑原 Learning ID |
 
-0009 是仅在隔离迁移测试/本批隔离验证中的源码迁移，不代表正式库已升级。迁移添加表、外键、CHECK、唯一约束和索引；downgrade 会拒绝删除可能含用户关联数据的表。掌握度/进度的上下文作用域、旧组织 Graph 关联、Session、AI/练习及内容删除均不属于 S2-LA。
+0009 初次仅在隔离迁移测试验证，后来随 S6 正式切换。迁移添加表、外键、CHECK、唯一约束和索引；downgrade 拒绝删除可能含用户关联数据的表。掌握度/进度作用域、旧组织 Graph 关联、Session、AI/练习及内容删除不属于当时 S2-LA 批次。
 
 ## 关系与唯一职责
 
@@ -194,7 +211,7 @@ flowchart TD
 
 Material/Session/Assessment/Artifact 仍保留原 Project 字段与级联定义，通过上述保护阻止受保留内容被来源删除破坏；这不是独立生命周期迁移完成。Material 的历史来源粒度仍是原 Project，不推断或伪造缺失的 Origin Space。Space 内新导入的当前 Space 组织关系独立保存。Session 的 Origin 是原 project_id/space_id，共享只读入口保持消息/快照不变；跨 Context 继续未实现，明确回到仍可用的原 Space 后才继续。
 
-C manual Task 复用 S1-W 模式：四个归属字段为空、Origin=work，创建位置只写 TaskAssociation。C 手工节点仍属于原 Space Graph，以草案→用户确认生效，保留旧节点/边；Node 自身独立身份/跨项目掌握矩阵仍是未交付边界。证据需用户确认许可，成果需 accepted/project；共享不改变掌握度、运行或文件应用权限。迁移保真与降级拒绝只在隔离库验证，正式库未连接或迁移。
+C manual Task 复用 S1-W 模式：四个归属字段为空、Origin=work，创建位置只写 TaskAssociation。C 手工节点仍属于原 Space Graph，以草案→用户确认生效，保留旧节点/边；Node 自身独立身份/跨项目掌握矩阵仍是未交付边界。证据需用户确认许可，成果需 accepted/project；共享不改变掌握度、运行或文件应用权限。该批迁移保真与降级拒绝使用隔离库，正式库随后在 S6 切换。
 
 以下表和流程记录持久化实现，便于识别改动范围；必填 project_id/space_id、同项目限制、固定 Session Space 及历史回填语义仍需按上方合同重新评估。S2-A 的 scope_key 有限实现已在 4.3 节同步，对应 API 请求/响应见 API_CONTRACT.md；不能单凭文档同步认定目标产品合同全部落地。尚未实施的目标字段、接口与迁移须在获批范围内审阅，不能照抄本节直接切换正式库。
 
@@ -248,9 +265,9 @@ Project.stage 继续使用 learning/exploration/prototype/work/completed。新 s
 
 level 为 unknown/learning/understood/applied/mastered。界面依次显示“未评估、正在学习、基本理解、能够应用、熟练掌握”；unknown 不表示用户没有能力。
 
-S2-A 源码已实现通用 `general` 与 `project:<id>` 两类作用域，同 Project 各 Space 共用；没有新增 Space 独立掌握状态。0011 冻结重建迁移将既有行回填为 `project:<原 project_id>`，保留原列与行，不制造通用状态；通过双向 EXCEPT、外键与完整性检查对账，downgrade 拒绝。API 默认节点原 Project，目前只允许通用或该 Project；跨关联 Project 的独立状态矩阵仍未交付，不能据此宣布 C05 全部实现。LearningNode 的归属字段与约束保持原样，正式库未迁移。
+S2-A 源码已实现通用 `general` 与 `project:<id>` 两类作用域，同 Project 各 Space 共用；没有新增 Space 独立掌握状态。0011 将既有行回填为 `project:<原 project_id>`，保留原列与行，不制造通用状态；副本对账使用双向 EXCEPT、外键与完整性检查，downgrade 拒绝。API 默认节点原 Project，目前只允许通用或该 Project；跨关联 Project 的独立状态矩阵仍未交付，不能据此宣布 C05 全部实现。LearningNode 的归属字段与约束保持原样；正式库已在 S6 升级到 0014。
 
-B/C 接手核实的生命周期缺口：Material、Session、Assessment（Evidence）、Artifact 仍具有来源 Project 的 CASCADE 外键；Session 与历史快照还受 Space 删除级联影响。仅新增关联表不能让来源组织删除后内容及历史继续存在，项目删除还会清理材料快照文件。不能把“删除关联目标后内容仍在”外推为“删除来源组织安全”。本轮已按用户接受的方案实现来源删除 409 保留保护，完整来源解绑留 S5；实际方案与证据见活动计划。本轮不改变已确认的独立身份或 Origin 合同。
+B/C 当时发现的生命周期缺口来自来源 Project/Space 的 CASCADE 外键，故先实现来源物理删除的 409 保留保护。S5 随后追加组织与内容软生命周期，保留来源、审计及账务；并未物理解绑这些外键。不能把“移除关联后内容仍在”外推为“任意物理删除来源组织安全”。本轮只封闭软生命周期访问绕过，实际实施与证据见活动计划。
 
 Assessment.kind 为 practice_test/tutor_evaluation/self_report/legacy_import。测试报告如实保存测试数、错误及输出；AI 评价保存实际证据及局限；自评注明用户来源。没有足够证据时 AI 可以输出“不足以判断”，不生成强制等级。
 

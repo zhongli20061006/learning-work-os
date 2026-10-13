@@ -31,11 +31,13 @@ export function IndependentWork({
   leaveGuard,
   initialItemId,
   onInitialItemHandled,
+  startCreate = false,
 }: {
   refreshKey: number;
   leaveGuard: { current: () => boolean };
   initialItemId?: string;
   onInitialItemHandled: () => void;
+  startCreate?: boolean;
 }) {
   const [items, setItems] = useState<WorkItem[]>([]);
   const [associationItem, setAssociationItem] = useState<WorkItem | null>(null);
@@ -158,6 +160,10 @@ export function IndependentWork({
     setConflict(false);
     setEditing(true);
   };
+
+  useEffect(() => {
+    if (startCreate && !loading) create();
+  }, [startCreate, loading]);
 
   const save = async () => {
     if (busy) return;
@@ -376,6 +382,70 @@ export function IndependentWork({
           close={() => setAssociationItem(null)}
         />
       )}
+    </>
+  );
+}
+
+/**
+ * Work 的顶层入口：先恢复或创建 Project，再进入已有的 Work Space。
+ * 独立任务仍保留在下方，兼容没有项目上下文的历史任务。
+ */
+export function WorkHome({
+  projects,
+  loading,
+  selectedProjectId,
+  onSelectProject,
+  onCreateProject,
+  onEnterProject,
+  ...taskProps
+}: {
+  projects: Project[];
+  loading: boolean;
+  selectedProjectId: string;
+  onSelectProject: (id: string) => void;
+  onCreateProject: () => void;
+  onEnterProject: () => void;
+} & Parameters<typeof IndependentWork>[0]) {
+  return (
+    <>
+      <PageIntro eyebrow="WORK / 工作空间" title="选择一个项目开始工作">
+        Work 围绕项目上下文组织文件、任务、运行和成果。你也可以先创建项目，再进入对应的 Work Space。
+      </PageIntro>
+      <Panel title={projects.length ? "已有项目" : "还没有工作项目"}>
+        {loading ? (
+          <div className="loading" role="status">正在读取项目…</div>
+        ) : projects.length ? (
+          <div className="record-list">
+            {projects.map((project) => (
+              <button
+                key={project.id}
+                className={`record-button ${selectedProjectId === project.id ? "active" : ""}`}
+                onClick={() => onSelectProject(project.id)}
+              >
+                <span>
+                  {project.title}
+                  <small>{project.goal || "尚未填写项目目标"}</small>
+                </span>
+                <span className="tiny">{selectedProjectId === project.id ? "已选择" : "选择项目"}</span>
+              </button>
+            ))}
+          </div>
+        ) : (
+          <Empty title="从一个项目开始">
+            创建项目后，系统会自动准备学习和工作两个 Space。
+          </Empty>
+        )}
+        <div className="form-actions">
+          <button className="primary" onClick={onEnterProject} disabled={!selectedProjectId}>
+            进入 Work Space
+          </button>
+          <button onClick={onCreateProject}>新建项目</button>
+        </div>
+      </Panel>
+      <details className="secondary-section" open>
+        <summary>独立任务历史</summary>
+        <IndependentWork {...taskProps} />
+      </details>
     </>
   );
 }

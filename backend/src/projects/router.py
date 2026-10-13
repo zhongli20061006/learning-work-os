@@ -10,6 +10,9 @@ from src.content_sharing import content_overview, refresh_content_retention, req
 from src.dependencies import SessionDep
 from src.errors import AppError
 from src.identity.service import ensure_identity
+from src.lifecycle.access import require_content_access, visible_content, visible_runs
+from src.lifecycle.graph import build_project_impact
+from src.lifecycle.state import transition as transition_lifecycle
 from src.models import (
     Approval,
     Artifact,
@@ -41,6 +44,12 @@ from src.serialization import serialize
 router = APIRouter(tags=["projects"])
 
 
+@router.get("/projects/{project_id}/lifecycle-impact")
+async def project_lifecycle_impact(project_id: str, session: SessionDep, request: Request, operation: str = "request_delete"):
+    """Read-only lifecycle dependency preview; no state or file mutation."""
+    return await build_project_impact(session, project_id, operation, Path(request.app.state.settings.data_dir))
+
+
 class ProjectCreate(InputModel):
     title: Title
     goal: str = Field(default="", max_length=100_000)
@@ -54,6 +63,12 @@ class ProjectPatch(InputModel):
     description: str | None = Field(default=None, max_length=100_000)
     stage: str | None = None
     status: str | None = None
+
+
+class LifecycleChange(InputModel):
+    state: str
+    expected_lifecycle_revision: int = Field(ge=1)
+    dependency_digest: str = Field(min_length=64, max_length=64)
 
 
 class ArtifactCreate(InputModel):
@@ -83,8 +98,10 @@ async def _initialize_learning_graph(session, space: Space):
 
 @router.get("/projects")
 async def list_projects(session: SessionDep):
-    await ensure_identity(session)
-    rows = await session.scalars(select(Project).order_by(Project.created_at))
+    _user, workspace = await ensure_identity(session)
+    rows = await session.scalars(
+        select(Project).where(Project.workspace_id == workspace.id).order_by(Project.created_at)
+    )
     await session.commit()
     return [serialize(row) for row in rows]
 
@@ -110,13 +127,15 @@ async def create_project(payload: ProjectCreate, session: SessionDep):
 
 @router.get("/projects/{project_id}")
 async def get_project(project_id: str, session: SessionDep):
-    return serialize(await require_entity(session, Project, project_id))
+    return serialize(await require_owned_project(session, project_id))
 
 
 @router.patch("/projects/{project_id}")
 async def patch_project(project_id: str, payload: ProjectPatch, session: SessionDep):
-    project = await require_entity(session, Project, project_id)
+    project = await require_owned_project(session, project_id)
     fields = payload.model_dump(exclude_unset=True)
+    if getattr(project, "lifecycle_state", "active") != "active":
+        raise AppError("CONTEXT_UNAVAILABLE", "当前 Project 生命周期不允许修改。", 409)
     allowed = {"learning", "exploration", "prototype", "work", "completed"}
     statuses = {"active", "paused", "completed"}
     if fields.get("stage") is not None and fields["stage"] not in allowed:
@@ -129,6 +148,22 @@ async def patch_project(project_id: str, payload: ProjectPatch, session: Session
         setattr(project, key, value)
     await session.commit()
     return serialize(project)
+
+
+@router.post("/projects/{project_id}/lifecycle")
+async def change_project_lifecycle(project_id: str, payload: LifecycleChange, request: Request, session: SessionDep):
+    project = await require_owned_project(session, project_id)
+    changed = await transition_lifecycle(
+        session,
+        entity=project,
+        kind="project",
+        operation_id=project_id,
+        target=payload.state,
+        expected_revision=payload.expected_lifecycle_revision,
+        dependency_digest=payload.dependency_digest,
+        data_dir=Path(request.app.state.settings.data_dir),
+    )
+    return serialize(changed)
 
 
 @router.delete("/projects/{project_id}", status_code=204)
@@ -221,12 +256,12 @@ async def overview(project_id: str, session: SessionDep):
     )))
     return {**await content_overview(session, project_id),
             "project": serialize(project), "spaces": [serialize(x) for x in spaces],
-            "recent_sessions": [serialize(x) for x in sessions], "graphs": [serialize(x) for x in graphs],
+            "recent_sessions": [serialize(x) for x in await visible_content(session, "session", sessions)], "graphs": [serialize(x) for x in graphs],
             "learning_items": [serialize(x) for x in learning_items],
             "task_items": [serialize(x) for x in task_items],
-            "materials": [serialize(x) for x in materials], "practices": [serialize(x) for x in practices],
-            "tasks": [serialize(x) for x in tasks], "proposals": [serialize(x) for x in proposals],
-            "runs": [serialize(x) for x in runs], "artifacts": [serialize(x) for x in artifacts],
+            "materials": [serialize(x) for x in await visible_content(session, "material", materials)], "practices": [serialize(x) for x in practices],
+            "tasks": [serialize(x) for x in await visible_content(session, "task", tasks)], "proposals": [serialize(x) for x in await visible_content(session, "proposal", proposals)],
+            "runs": [serialize(x) for x in await visible_runs(session, runs)], "artifacts": [serialize(x) for x in await visible_content(session, "artifact", artifacts, action="share")],
             "memory_candidates": [serialize(x) for x in candidates], "memory_entries": [serialize(x) for x in memories],
             "pending_approvals": [serialize(x) for x in approvals],
             "pending_items": [{"type": "memory_candidate", "id": x.id} for x in candidates]
@@ -236,12 +271,12 @@ async def overview(project_id: str, session: SessionDep):
 
 @router.get("/projects/{project_id}/artifacts")
 async def list_artifacts(project_id: str, session: SessionDep):
-    await require_entity(session, Project, project_id)
+    await require_owned_project(session, project_id)
     rows = await session.scalars(select(Artifact).where(
         Artifact.project_id == project_id, Artifact.visibility == "project"
     ).order_by(Artifact.updated_at.desc()))
     result = []
-    for item in rows:
+    for item in await visible_content(session, "artifact", rows, action="share"):
         value = serialize(item)
         value["current_version"] = serialize(await session.get(ArtifactVersion, item.current_version_id)) if item.current_version_id else None
         result.append(value)
@@ -250,7 +285,7 @@ async def list_artifacts(project_id: str, session: SessionDep):
 
 @router.post("/projects/{project_id}/artifacts", status_code=201)
 async def create_artifact(project_id: str, payload: ArtifactCreate, session: SessionDep):
-    await require_entity(session, Project, project_id)
+    await require_owned_project(session, project_id, active=True)
     space = await session.get(Space, payload.origin_space_id) if payload.origin_space_id else None
     theme = await session.get(Session, payload.session_id) if payload.session_id else None
     node = await session.get(LearningNode, payload.node_id) if payload.node_id else None
@@ -258,6 +293,8 @@ async def create_artifact(project_id: str, payload: ArtifactCreate, session: Ses
         raise AppError("CONTEXT_UNAVAILABLE", "Artifact Space belongs to another project.", 404)
     if theme and (theme.project_id != project_id or (space and theme.space_id != space.id)):
         raise AppError("CONTEXT_UNAVAILABLE", "Artifact Session must use its origin Space.", 409)
+    if theme:
+        await require_content_access(session, "session", theme, action="reference")
     if node and node.project_id != project_id:
         raise AppError("CONTEXT_UNAVAILABLE", "Artifact node belongs to another project.", 404)
     content_hash = hashlib.sha256(payload.content.encode("utf-8")).hexdigest()
@@ -280,7 +317,9 @@ async def create_artifact(project_id: str, payload: ArtifactCreate, session: Ses
 
 @router.get("/artifacts/{artifact_id}/versions")
 async def list_artifact_versions(artifact_id: str, session: SessionDep):
-    await require_entity(session, Artifact, artifact_id)
+    artifact = await require_entity(session, Artifact, artifact_id)
+    await require_owned_project(session, artifact.project_id)
+    await require_content_access(session, "artifact", artifact)
     rows = await session.scalars(select(ArtifactVersion).where(
         ArtifactVersion.artifact_id == artifact_id
     ).order_by(ArtifactVersion.version.desc()))
@@ -290,6 +329,8 @@ async def list_artifact_versions(artifact_id: str, session: SessionDep):
 @router.post("/artifacts/{artifact_id}/versions", status_code=201)
 async def create_artifact_version(artifact_id: str, payload: ArtifactVersionCreate, session: SessionDep):
     artifact = await require_entity(session, Artifact, artifact_id)
+    await require_owned_project(session, artifact.project_id, active=True)
+    await require_content_access(session, "artifact", artifact, action="write")
     current = await session.get(ArtifactVersion, artifact.current_version_id) if artifact.current_version_id else None
     if current and current.version == payload.expected_version and current.content == payload.content:
         return serialize(current)

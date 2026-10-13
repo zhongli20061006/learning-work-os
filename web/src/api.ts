@@ -1,7 +1,6 @@
 import type {
   Annotation,
   Artifact,
-  Conversation,
   Exercise,
   ExerciseAttempt,
   FileContent,
@@ -9,8 +8,6 @@ import type {
   MaterialFile,
   MemoryCandidate,
   MemoryEntry,
-  Message,
-  Mode,
   Overview,
   Project,
   Proposal,
@@ -99,25 +96,6 @@ export const api = {
     request<void>(`/projects/${id(projectId)}`, "DELETE"),
   overview: (projectId: string) =>
     request<Overview>(`/projects/${id(projectId)}/overview`),
-  conversation: (
-    projectId: string,
-    title: string,
-    mode: Mode,
-    context: import("./types").ConversationContext = {},
-  ) =>
-    request<Conversation>(`/projects/${id(projectId)}/conversations`, "POST", {
-      title,
-      mode,
-      context,
-    }),
-  messages: (conversationId: string) =>
-    request<Message[]>(`/conversations/${id(conversationId)}/messages`),
-  send: (conversationId: string, content: string) =>
-    request<{ message: Message; run: Run }>(
-      `/conversations/${id(conversationId)}/messages`,
-      "POST",
-      { content },
-    ),
   roadmap: (
     projectId: string,
     data: {

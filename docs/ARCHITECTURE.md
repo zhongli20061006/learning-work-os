@@ -1,8 +1,18 @@
-# Learning OS Technical Architecture v0.1
+# Learning OS Technical Architecture v0.3
 
-2026-10-10 S1-L/W/P 基本流程已获用户验收。S2-LA Learning 关联本批已在源码和隔离验证中实现，等待用户产品验收；正式数据切换及 AI/执行能力仍未授权。模型事实见 [DOMAIN_MODEL.md](DOMAIN_MODEL.md)，接口见 [API_CONTRACT.md](API_CONTRACT.md)；阶段与验证见[活动计划](superpowers/plans/2026-10-09-v0.3-domain-upgrade.md)。完整运行结构中的历史能力不计作本批验收。
+2026-10-12 当前状态：S1–S6 技术实施与正式切换已有记录，源码和正式库 head 为 `20261012_0014_content_lifecycle`。本轮生命周期访问、错误脱敏、最终删除摘要缺陷已修复并自动验证，待最终用户产品验收；2026-10-13 用户授权重启正式 8000 的 API/Worker，当前已加载本轮补丁与新前端构建；实际启动证据见验证记录。模型事实见 [DOMAIN_MODEL.md](DOMAIN_MODEL.md)，接口见 [API_CONTRACT.md](API_CONTRACT.md)，运行证据见 [VERIFICATION.md](VERIFICATION.md)，授权/停止点见[活动计划](superpowers/plans/2026-10-09-v0.3-domain-upgrade.md)。
 
-## S0 架构决策与待调查边界
+## 当前访问与错误责任边界
+
+`lifecycle/access.py` 在已有对象身份上集中判定 read/write/reference/share，Router 继续负责 Workspace/对象归属。原始接口、共享接口、聚合视图、Context 冻结、Run 入队和模型输入复用该规则。来源解析使用 Session、Proposal、source_run、ContextSnapshot 与冻结 Evidence；Proposal 没有 source_run 外键，仅使用同 Project、proposal 类型 Run 由服务端写入的 `result.proposal_id` 精确关系，不推断任意模型正文。归档 Origin 保留独立对象可用性；隐藏来源关闭派生正文，响应副本不会改写历史快照。
+
+`lifecycle/graph.py` 核对内容的活动 Session、同 Workspace 来源依赖 Run 及审批；`state.py` 使用匹配的 archive/request_delete/finalize_delete 操作、revision 和依赖摘要。写操作与生命周期确认复用项目写锁，保护并发关闭边界。没有新增数据表、状态机或迁移。
+
+Worker 在保存 Run.error 前使用现有 `security.py` 脱敏，保留异常类型和诊断；`serialization.py` 对旧 Run.error/RunEvent 的响应副本再保护。AppError 和校验错误响应也脱敏。历史数据库不会因读取而改写。
+
+真实 Python/Coder/Apply 继续禁用；三缺陷修复批次没有付费模型调用或 Gateway 预算实现变更。2026-10-13 按用户授权重启正式 API/Worker 供验收，启动检查未触发模型调用。原隔离验收示例没有 Worker 和密钥；公开发布、永久 GC、完整跨关联 Project 掌握矩阵及 Memory 重设计仍属后续范围。
+
+## S0 架构决策与历史调查边界（2026-10-10）
 
 - 已确认：独立内容身份与组织上下文分开；Project/Space 通过关联组织内容，不是所有活动的必选归属。Learning / Work 独立使用；Space 同时支持多类内容并允许直接创建。
 - 已确认并由 S2-LA 当前实现的产品合同：一个独立 Learning 条目可关联多个 Project/Space；所有入口指向同一身份和共享的当前版本流；Space 关联在所属 Project 汇总视图中去重。对应关联 Schema、Learning API 和只读组织视图已实现，当前只等待用户验收；这不包括旧组织 Graph 或其他内容类型关联。
@@ -14,7 +24,7 @@
 
 这些决策更新的是产品/架构边界。D1 的历史模型与副本验证不能自动通过新边界，正式源/库切换继续受门禁约束。
 
-## S1 架构范围：基本入口，不扩展执行系统
+## S1 历史批次范围：基本入口，不扩展执行系统
 
 S1-L 仅演进现有学习内容身份和元信息；S1-W 仅演进现有 Task 的手工创建/编辑/进度，与原执行事实分开；S1-P 复用 Project/Space 组织模型和接口完成结构导航。必要可空关联与 Workspace 访问边界只在具体领域处理，不全局放宽 ProjectEntity，不新增通用 Content 层或平行学习/任务表。
 
@@ -22,11 +32,11 @@ Learning/Work 基本路径不要求 Project Space、模型配置、Runtime readi
 
 其他内容类型的多项目关联、完整组织删除安全、旧数据映射、共享状态及 AI/执行能力继续按后续独立方案处理；不是三入口基本恢复或 S2-LA 的实现内容。详细模块、DB/API/前端影响及验证/回退只维护在活动计划，不在此复制提案。
 
-S1-L 当前实现复用 LearningGraph，独立条目 Space 关联为空，Workspace 负责访问归属；组织图仍按旧 Space 路径访问，新增元信息 revision 与地图版本分开。前端 IndependentLearning 直接消费独立 API，不经过旧全局 Project/Runtime 刷新链；原 DomainWorkspace 保留项目内学习/历史访问。追加 0007 冻结迁移只在隔离夹具执行，已有库普通启动仍拒绝自动迁移；正式库未变，Worker 未为本批启动。
+S1-L 实现复用 LearningGraph，独立条目 Space 关联为空，Workspace 负责访问归属；组织图仍按旧 Space 路径访问，新增元信息 revision 与地图版本分开。前端 IndependentLearning 直接消费独立 API，不经过旧全局 Project/Runtime 刷新链；原 DomainWorkspace 保留项目内学习/历史访问。0007 当时仅在隔离夹具验证；正式库随后经 S6 受控切换。已有库普通启动仍拒绝隐式升级。
 
 S1-W 复用 Task UUID，只在 Task 自身放宽组织/Proposal 关联；Workspace 是访问归属，creation_kind 区分 manual/proposal，元信息 revision 与旧运行事实分离。IndependentWork 直接消费 /work-items，自有加载/错误/刷新/离开保护；顶层 Work 进入独立列表，显式点击左侧工作 Space 进入保留的组织路径。旧 /tasks 读取对 manual 同样校验 Workspace，执行端点提前拒绝 manual，原 Proposal 执行语义不变。冻结 0008 接在 0007 后，只升级验收库的新隔离副本；原验收库、正式库、旧迁移、Worker/Run/Gateway 保持原状态。
 
-S2-LA 为独立 LearningGraph 新增 `LearningGraphAssociation`，单条记录指向一个 Project 或 Space，并以 Workspace 校验阻止跨区关联。Project/Space overview 仅列出关联的独立 Learning 条目；Project 汇总将其 Space 关联去重。导航打开原 Learning ID，不复制 Graph、不迁移 Space 归属；关联移除或 Project 删除不会删除该独立条目。冻结 0009 只在本批隔离验证使用，运行中的服务与正式库未切换；掌握状态作用域、旧组织 Graph、Session 和其他内容类型未改。
+S2-LA 为独立 LearningGraph 新增 `LearningGraphAssociation`，单条记录指向一个 Project 或 Space，并以 Workspace 校验阻止跨区关联。Project/Space overview 列出关联的独立 Learning 条目，Project 将 Space 关联去重。导航打开原 Learning ID，不复制 Graph、不迁移 Space 归属；关联移除不删除原内容。0009 的初次验证使用隔离库，后随 S6 正式切换；S2-LA 当时未修改掌握作用域、旧组织 Graph 或其他内容类型。
 
 ## 运行结构
 
@@ -36,7 +46,7 @@ Python 3.11、Pydantic 2、SQLAlchemy 2 async、aiosqlite、Alembic。前端构�
 
 ## 业务域
 
-projects：项目、对话、消息；learning：路线、节点状态、练习、尝试；memory：候选、正式记忆；materials：项目快照、源码、静态分析、标注；work：方案、任务、成果验收；runtime：队列、事件、审批、Codex；model_gateway：Provider、Prompt、预算、用量。
+projects/spaces：组织与聚合；sessions：消息、草稿与上下文；learning：能力地图、节点与掌握状态；practices：练习与尝试；memory：候选、正式记忆；materials：快照、源码、静态分析、标注；work：方案、任务、成果验收；content_sharing/lifecycle：关联与生命周期；runtime：队列、事件、审批、Codex；model_gateway：Provider、Prompt、预算、用量。
 
 数据模型在 D1 从 backend/src/models.py 拆至 backend/src/models/，保留 src.models 的导入位置。身份、项目、Session、学习、练习、资料成果、交付、Memory、AI 和 runtime 分域；Alembic 使用冻结 Schema，不导入后续可变模型。各业务域通过明确服务边界互相调用。项目阶段独立于分区，图版本和 Proposal 不可静默替换。数据库记录原始来源和日期。
 

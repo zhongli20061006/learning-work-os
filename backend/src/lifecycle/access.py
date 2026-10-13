@@ -1,0 +1,190 @@
+"""Object lifecycle access rules; ownership remains with the domain caller."""
+
+from typing import Literal
+
+from sqlalchemy import select
+
+from src.errors import AppError
+from src.models import Assessment, ContentLifecycle, ContextSnapshot, ExecutionRun, Proposal, Task
+from src.projects.service import lock_project
+from src.serialization import serialize
+
+Access = Literal["read", "write", "reference", "share"]
+
+
+async def content_state(session, kind: str, identifier: str) -> str:
+    state = await session.scalar(select(ContentLifecycle.state).where(
+        ContentLifecycle.kind == kind, ContentLifecycle.content_id == identifier,
+    ))
+    return state or "active"
+
+
+async def require_lifecycle_access(session, kind: str, identifier: str, *, action: Access = "read"):
+    state = await content_state(session, kind, identifier)
+    if (kind == "material" and state == "deleted") or (kind == "session" and state == "redacted"):
+        raise AppError("CONTENT_LIFECYCLE_CLOSED", "此内容正文已不可见；来源及生命周期审计仍保留。", 410)
+    if action in {"write", "reference"} and state != "active":
+        raise AppError("CONTENT_LIFECYCLE_READ_ONLY", "此内容仅保留历史，不能修改或用于新的业务动作。", 409)
+    if action == "share" and state != "active" and not (kind == "session" and state == "archived"):
+        raise AppError("CONTENT_LIFECYCLE_CLOSED", "此内容已撤回当前共享可见性，历史审计仍保留。", 410)
+
+
+async def _content_sources(session, kind: str, item):
+    """Resolve persisted Origin fields and frozen Evidence, never caller text."""
+    source_sessions = {getattr(item, "session_id", None)}
+    evidence_sources = []
+    if kind == "task" and item.proposal_id:
+        proposal = await session.get(Proposal, item.proposal_id)
+        if proposal:
+            proposal_sessions, proposal_evidence = await _content_sources(session, "proposal", proposal)
+            source_sessions.update(proposal_sessions)
+            evidence_sources.extend(proposal_evidence)
+    source_run_id = getattr(item, "source_run_id", None)
+    source_run = await session.get(ExecutionRun, source_run_id) if source_run_id else None
+    source_runs = [source_run] if source_run else []
+    if kind == "proposal":
+        # Proposal has no source_run FK. handle_model writes this exact ORM ID
+        # after validating model fields; only that server-owned result link is
+        # authoritative, never arbitrary model text or request payload.
+        source_runs.extend(await session.scalars(select(ExecutionRun).where(
+            ExecutionRun.project_id == item.project_id, ExecutionRun.kind == "proposal",
+            ExecutionRun.result["proposal_id"].as_string() == item.id,
+        )))
+    snapshot_ids = {getattr(item, "context_snapshot_id", None)}
+    for run in source_runs:
+        source_sessions.add(run.session_id)
+        snapshot_ids.add(run.context_snapshot_id)
+    for snapshot_id in snapshot_ids - {None}:
+        snapshot = await session.get(ContextSnapshot, snapshot_id)
+        if not snapshot:
+            continue
+        source_sessions.add(snapshot.session_id)
+        for reference in snapshot.evidence_refs:
+            evidence = await session.get(Assessment, reference["assessment_id"])
+            if evidence:
+                evidence_sources.append(evidence)
+    return source_sessions - {None}, evidence_sources
+
+
+async def content_source_sessions(session, kind: str, item, *, _seen=None):
+    """Use the same Origin resolution for access and active dependency checks."""
+    seen = _seen if _seen is not None else set()
+    key = (kind, item.id)
+    if key in seen:
+        return set()
+    seen.add(key)
+    source_sessions, evidence_sources = await _content_sources(session, kind, item)
+    for evidence in evidence_sources:
+        source_sessions.update(await content_source_sessions(session, "evidence", evidence, _seen=seen))
+    return source_sessions
+
+
+async def require_content_access(session, kind: str, item, *, action: Access = "read", _seen=None):
+    if action == "write" and getattr(item, "project_id", None):
+        await lock_project(session, item.project_id)
+        await session.refresh(item)
+    await require_lifecycle_access(session, kind, item.id, action=action)
+    seen = _seen if _seen is not None else set()
+    key = (kind, item.id, action)
+    if key in seen:
+        return
+    seen.add(key)
+    if kind == "task" and item.proposal_id and action in {"write", "reference"}:
+        proposal = await session.get(Proposal, item.proposal_id)
+        if proposal and proposal.material_id:
+            await require_lifecycle_access(session, "material", proposal.material_id, action="reference")
+    if kind == "mastery_proposal":
+        assessment = await session.get(Assessment, item.assessment_id)
+        if assessment:
+            await require_content_access(session, "evidence", assessment, action=action, _seen=seen)
+    source_sessions, evidence_sources = await _content_sources(session, kind, item)
+    for source_session in source_sessions - {None}:
+        # Origin is not the new object's active Context. An archived Origin
+        # must not disable an independently confirmed Task or Evidence.
+        await require_lifecycle_access(session, "session", source_session, action="read")
+    for evidence in evidence_sources:
+        # A withdrawn reference retains history; a redacted source body must
+        # also disappear from results derived from its immutable snapshot.
+        await require_content_access(session, "evidence", evidence, action="read", _seen=seen)
+
+
+async def visible_content(session, kind: str, items, *, action: Access = "read"):
+    result = []
+    for item in items:
+        try:
+            await require_content_access(session, kind, item, action=action)
+        except AppError as error:
+            if error.code not in {"CONTENT_LIFECYCLE_CLOSED", "CONTENT_LIFECYCLE_READ_ONLY"}:
+                raise
+        else:
+            result.append(item)
+    return result
+
+
+async def require_run_access(session, run, *, action: Access = "read"):
+    snapshot = await session.get(ContextSnapshot, run.context_snapshot_id) if run.context_snapshot_id else None
+    identifiers = {run.session_id, snapshot.session_id if snapshot else None} - {None}
+    for identifier in identifiers:
+        await require_lifecycle_access(session, "session", identifier, action=action)
+    focus = snapshot.focus if snapshot else {}
+    material_id = focus.get("material_id") if focus.get("kind") == "material" else None
+    if run.kind in {"explain", "exercise_generate", "proposal"}:
+        material_id = material_id or run.input_data.get("material_id")
+    if run.task_id:
+        task = await session.get(Task, run.task_id)
+        if task:
+            await require_content_access(session, "task", task, action=action)
+        proposal = await session.get(Proposal, task.proposal_id) if task and task.proposal_id else None
+        material_id = material_id or (proposal.material_id if proposal else None)
+    if material_id:
+        await require_lifecycle_access(session, "material", material_id, action=action)
+    if snapshot:
+        for reference in snapshot.evidence_refs:
+            evidence = await session.get(Assessment, reference["assessment_id"])
+            if evidence:
+                await require_content_access(session, "evidence", evidence,
+                                             action="reference" if action in {"write", "reference"} else "read")
+
+
+async def visible_runs(session, items):
+    result = []
+    for item in items:
+        try:
+            await require_run_access(session, item)
+        except AppError as error:
+            if error.code != "CONTENT_LIFECYCLE_CLOSED":
+                raise
+        else:
+            result.append(item)
+    return result
+
+
+async def public_snapshot(session, snapshot):
+    """Hide closed source bodies in a response copy, keeping the stored snapshot."""
+    value = serialize(snapshot)
+    references = []
+    for reference in snapshot.evidence_refs:
+        evidence = await session.get(Assessment, reference["assessment_id"])
+        hidden = evidence is None
+        if evidence:
+            try:
+                await require_content_access(session, "evidence", evidence)
+            except AppError as error:
+                if error.code != "CONTENT_LIFECYCLE_CLOSED":
+                    raise
+                hidden = True
+        references.append({**{key: field for key, field in reference.items() if key != "findings"}, "body_hidden": True}
+                          if hidden else dict(reference))
+    value["evidence_refs"] = references
+    return value
+
+
+async def public_message(session, message, *, context=None):
+    value = serialize(message)
+    if context is None:
+        snapshot = await session.get(ContextSnapshot, message.context_snapshot_id)
+        context = await public_snapshot(session, snapshot) if snapshot else None
+    value["context_snapshot"] = context
+    if message.role == "assistant" and context and any(ref.get("body_hidden") for ref in context["evidence_refs"]):
+        value.update(content="[来源正文已隐藏，此回答仅保留历史索引。]", body_hidden=True)
+    return value

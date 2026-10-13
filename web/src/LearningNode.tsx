@@ -1,7 +1,9 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { domainApi } from "./domainApi";
+import { Markdown } from "./Markdown";
 import { projectMasteryScope } from "./domainTypes";
 import type {
+  Draft,
   Focus,
   GraphVersion,
   MasteryDetail,
@@ -80,7 +82,13 @@ export function LearningNode(
     onSend: (
       content: string,
       requestId: string,
-    ) => Promise<{ message: SessionMessage; run: Run | null } | undefined>;
+      expectedDraftRevision: number,
+    ) => Promise<{
+      message: SessionMessage;
+      run: Run | null;
+      draft_cleared?: boolean;
+      draft_state?: Draft;
+    } | undefined>;
     onLeave: () => void;
     onChanged: () => void;
   },
@@ -332,22 +340,30 @@ function NodeTutorPane({
   onSend: (
     content: string,
     requestId: string,
-  ) => Promise<{ message: SessionMessage; run: Run | null } | undefined>;
+    expectedDraftRevision: number,
+  ) => Promise<{
+    message: SessionMessage;
+    run: Run | null;
+    draft_cleared?: boolean;
+    draft_state?: Draft;
+  } | undefined>;
 }) {
   const sessionId = session?.session.id || "";
   const [composer, setComposer] = useState("");
   const [draftRevision, setDraftRevision] = useState(0);
   const [draftDirty, setDraftDirty] = useState(false);
+  const localDraftEdited = useRef(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
     if (!sessionId) return;
+    localDraftEdited.current = false;
     let active = true;
     domainApi
       .draft(sessionId, "message_composer", "default")
       .then((draft) => {
-        if (!active) return;
+        if (!active || localDraftEdited.current) return;
         setComposer(draft.content);
         setDraftRevision(draft.revision);
         setDraftDirty(false);
@@ -384,10 +400,28 @@ function NodeTutorPane({
     setSending(true);
     setError("");
     try {
-      const reply = await onSend(composer.trim(), crypto.randomUUID());
+      let expectedRevision = draftRevision;
+      if (draftDirty) {
+        const saved = await domainApi.saveDraft(
+          sessionId,
+          "message_composer",
+          "default",
+          composer,
+          draftRevision,
+        );
+        expectedRevision = saved.revision;
+        setDraftRevision(saved.revision);
+        setDraftDirty(false);
+      }
+      const reply = await onSend(
+        composer.trim(),
+        crypto.randomUUID(),
+        expectedRevision,
+      );
       if (reply) {
-        setComposer("");
-        setDraftRevision(0);
+        localDraftEdited.current = true;
+        setComposer(reply.draft_state?.content || "");
+        setDraftRevision(reply.draft_state?.revision ?? expectedRevision);
         setDraftDirty(false);
         if (reply.run) openRun(reply.run);
       }
@@ -421,7 +455,11 @@ function NodeTutorPane({
                   <span>{time(message.created_at)}</span>
                 </div>
                 <div className="domain-message-body">
-                  <p className="pre-wrap">{message.content}</p>
+                  {message.role === "assistant" ? (
+                    <Markdown>{message.content}</Markdown>
+                  ) : (
+                    <p className="pre-wrap">{message.content}</p>
+                  )}
                 </div>
               </article>
             ))}
@@ -442,6 +480,7 @@ function NodeTutorPane({
                 value={composer}
                 disabled={sending}
                 onChange={(event) => {
+                  localDraftEdited.current = true;
                   setComposer(event.target.value);
                   setDraftDirty(true);
                 }}

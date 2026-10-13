@@ -1,6 +1,10 @@
 # Learning OS 产品基线 v0.3
 
-2026-10-11：S2-B 四类共享与 S2-C 有限创建/既有 AI 入口已实施，使用隔离数据验证；本轮临时合并验收获用户授权，来源内容删除的 409 保护方案已于本轮获接受。等待用户统一产品验收，不自动进入 S3–S6。源码单 head 为 `20261011_0012_content_associations`；正式库仅核对文件哈希，未连接、未迁移，既有 revision 0003 记录没有在本轮重新读取。S2-A 状态隔离仍等待用户验收，任意关联 Project 的状态矩阵未交付。产品、接口和领域合同继续由本文件负责；完成、授权、验收与证据见[活动计划](superpowers/plans/2026-10-09-v0.3-domain-upgrade.md)。正式切换、真实模型/沙箱与完整执行恢复均未验证或未授权。
+2026-10-12 当前状态：S1–S6 的既定技术实施及正式数据库切换已有证据；正式库与源码迁移 head 均为 `20261012_0014_content_lifecycle`。本轮三项缺陷已修复并完成自动回归，进入最终用户产品验收准备；不将技术完成写为产品全面验收。2026-10-13 已按用户授权在正式 8000 启动本轮补丁的 API/Worker 和新构建，保留现有正式数据；用户先验收其它功能，真实执行继续停用。授权、实施和验收分别记录在[活动计划](superpowers/plans/2026-10-09-v0.3-domain-upgrade.md)，本轮证据见 [VERIFICATION.md](VERIFICATION.md)。
+
+Learning / Work 独立入口、Projects、Space 内 Tutor/Proposal/Navigator 与历史访问保留。真实 Python/Coder/Apply 维持 `execution_enabled=false`，本轮没有付费模型调用。任意关联 Project 的掌握状态矩阵、跨上下文续聊、永久 GC 和新的 Memory System 仍未交付或延后；公开发布与下一阶段不在本轮授权范围。
+
+内容关闭依对象语义生效：删除 Material 后旧文件/标注/新引用入口均关闭；Session 归档保留只读历史，正文隐藏关闭原消息和可信来源关联的派生正文。撤销 Evidence 保留历史、阻止未来使用；撤回 Artifact 撤下当前展示、保留原版本审计。冻结快照不追写，在响应副本中保护隐藏来源；归档 Origin 不会使独立确认的 Task/Evidence 失效。具体状态与 HTTP 行为由 [DOMAIN_MODEL.md](DOMAIN_MODEL.md)、[API_CONTRACT.md](API_CONTRACT.md) 管理。
 
 Learning OS 是以 AI 为核心的个人学习与工作操作系统，服务长期能力成长和真实成果交付。
 
@@ -14,7 +18,7 @@ Learning OS 是以 AI 为核心的个人学习与工作操作系统，服务长�
 - 学习内容、Work Task、Material、Session、Artifact、Evidence 保持独立身份与来源，可关联多个工作流、Project 或 Space；关联不搬迁或复制内容。移除关联、删除 Project 或 Space 不自动删除独立内容、学习历史、证据或 Session；显式删除内容前展示受影响关联并确认后果。详细生命周期见领域模型 S0 合同。
 - LearningGraph 是版本化能力地图；LearningNode 代表目标能力，提供层级和前置提示。Research Map 是未来科研探索空间。AI 发现问题和提出草案，用户确认后改变地图。
 - Session 是具有独立身份的长期互动过程，保留历史、决策、成果、证据与来源，可有多个关联。Origin 是创建来源的历史事实；Context 表示本次为何继续，可改变；Association 表示在哪些地方有用。新上下文继续必须显式记录，切换页面不改写历史消息、来源或快照，也不自动调用模型。
-- 同一 Learning 条目的多个 Project/Space 关联仍指向同一内容和共享的当前版本流；Space 关联在所属 Project 汇总视图中去重。S2-A 关联半区已实现独立 Learning 条目与手工 Work Task 的 Project/Space 关联：组织入口打开同一内容、项目总览去重显示、移除关联不删除内容。状态隔离已实现通用与节点原 Project 两类掌握状态、同 Project 各 Space 共用；任意关联 Project 的状态矩阵与完整进度隔离仍未交付。B/C 已实现四类原身份共享、只读 Session 历史以及 Space 内手工 Task、地图候选、材料和 Session 创建；已有 AI 入口只在原上下文显式点击后使用，不开放跨项目续聊。受保护来源组织删除返回 409，完整来源解绑仍留 S5。实现不等于用户验收。通用学习与各项目的掌握度/进度分别保存，不能因关联、引用证据或测试通过自动同步。跨项目证据仍由用户显式选入并验证许可；Navigator 只在用户点击后生成建议。百分比示例不授权新增掌握百分比指标。
+- 同一 Learning 条目的多个 Project/Space 关联仍指向同一内容和共享的当前版本流；Space 关联在所属 Project 汇总视图中去重。S2-A 已实现独立 Learning 条目与手工 Work Task 的组织关联，以及通用与节点原 Project 两类掌握状态；同 Project 各 Space 共用，任意关联 Project 的状态矩阵与完整进度隔离仍未交付。B/C 已实现四类原身份共享、只读 Session 历史和 Space 内基本创建；已有 AI 入口仅在原上下文显式点击后使用，不开放跨项目续聊。S5 已实现组织和内容软生命周期，保留来源外键与审计；完整物理来源解绑、永久清理不在当前实现。通用学习与各项目状态不能因关联、引用证据或测试通过自动同步。跨项目证据由用户显式选入并验证许可；Navigator 只在用户点击后生成建议。百分比示例不授权新增掌握百分比指标。
 - Proposal 包含目标、背景、假设、方法、风险、验收标准，连接 Idea → Proposal → Task → Execution。
 - Task 可作为独立手工任务管理；权限、Agent、运行和执行验收属于另行获批的执行扩展，不能成为创建基本 Task 的前置要求。执行结束与用户验收继续分开记录；手工标记 Completed 不代表 Run 成功或执行验收通过。
 - 既有 Memory 四层及候选确认、修改、删除、失效规则保留为历史能力记录；新的 Memory System 为 Deferred，不属于当前 v0.3 Stabilization。待内容身份、上下文与 Session 生命周期稳定后再评估，不在 S0 设计或实现 RAG、向量库、Embedding 或长期记忆架构。
@@ -35,7 +39,7 @@ S1 不包含 AI Tutor、Practice、Assessment、自动掌握更新、Codex/Worke
 
 Project Space 继续是可选的上下文/组织层，内容可从 Learning 或 Work 独立创建。关联不搬迁、不复制、不重定义身份；完整多处关联、Space 内多类内容/AI 工作流及 Session 上下文恢复按后续批次审阅，不能计入 S1 的基本恢复。
 
-当前 S1-L 的主导航 Learning 打开“我的学习”，可直接新建、保存、列表、编辑与重开名称/目标；目标可以留空。Project/Runtime 请求失败不阻断它，保存失败或版本冲突保留输入。S2-LA 为独立条目增加 Project/Space 关联管理；组织入口打开同一条目，项目总览去重显示，移除关联不删除内容。组织自动初始化的旧图不混入个人独立列表。本批不含条目删除、AI 或新 Session 流程；旧组织删除生命周期仍属后续风险。
+S1-L 的主导航 Learning 打开“我的学习”，可直接新建、保存、列表、编辑与重开名称/目标；目标可以留空。Project/Runtime 请求失败不阻断它，保存失败或版本冲突保留输入。S2-LA 为独立条目增加 Project/Space 关联管理；组织入口打开同一条目，项目总览去重显示，移除关联不删除内容。组织自动初始化的旧图不混入个人独立列表。S1 本身不含条目删除、AI 或新 Session 流程；组织软生命周期随后在 S5 实施。
 
 ## 长期目标路径（不作为 S1 验收条件）
 
@@ -43,7 +47,7 @@ Project Space 继续是可选的上下文/组织层，内容可从 Learning 或 
 - Work → Data Processing Task → 执行、审阅、验收；不要求属于 Project Space。
 - Projects → Protein Design Research → Model Experiment Space → 使用多类内容或直接创建；也可以关联同一个 Python Fundamentals，原 Learning 入口、内容身份及历史保持可用。
 
-这些完整 AI/执行路径保留为长期目标，不是当前运行记录或 S1 完成条件。S0 产品讨论已完成，后续提案、授权及未决事项见活动计划；S2 分为 **S2-A**（一个内容关联两项目且状态隔离；关联半区已通过验收，状态隔离半区待作用域粒度决策）、**S2-B**（材料/Session/证据/成果逐类共享）与 **S2-C**（Space 内直接创建节点/任务/材料/Session 及明确范围的 AI 工作流），每类对象/工作流另列批次验收。Space 内进度粒度及显式删除内容的历史清理边界尚待相应批次确认。
+这些独立入口的完整 AI/执行路径保留为长期目标，不是 S1 完成条件；Space 中已实施的 AI 工作流见 API 合同。S2-A 的掌握作用域目前限于通用与节点原 Project，Space 不另建状态；S2-B/C 共享与创建已实施，S5 软生命周期已实施。未交付目标和历史验收依据见活动计划，不能由本轮修复补写为已验收。
 
 ## 完整产品版图
 

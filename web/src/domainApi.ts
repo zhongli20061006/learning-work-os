@@ -31,6 +31,7 @@ import type {
   SharedContentItem,
   SharedContentDetail,
   ContentAssociation,
+  LifecycleImpact,
 } from "./domainTypes";
 import type {
   FileContent,
@@ -156,6 +157,10 @@ export const domainApi = {
     ),
   overview: (projectId: string) =>
     request<DomainOverview>(`/projects/${id(projectId)}/overview`),
+  lifecycleImpact: (projectId: string, operation = "request_delete") =>
+    request<LifecycleImpact>(`/projects/${id(projectId)}/lifecycle-impact?operation=${id(operation)}`),
+  spaceLifecycleImpact: (spaceId: string, operation = "request_delete") =>
+    request<LifecycleImpact>(`/spaces/${id(spaceId)}/lifecycle-impact?operation=${id(operation)}`),
   spaces: (projectId: string) =>
     request<Space[]>(`/projects/${id(projectId)}/spaces`),
   createSpace: (
@@ -195,11 +200,26 @@ export const domainApi = {
     }),
   messages: (sessionId: string) =>
     request<SessionMessage[]>(`/sessions/${id(sessionId)}/messages`),
-  send: (session: Session, content: string, request_id: string) =>
-    request<{ message: SessionMessage; run: Run }>(
+  send: (
+    session: Session,
+    content: string,
+    request_id: string,
+    expected_draft_revision?: number,
+  ) =>
+    request<{
+      message: SessionMessage;
+      run: Run;
+      draft_cleared: boolean;
+      draft_state: Draft;
+    }>(
       `/sessions/${id(session.id)}/messages`,
       "POST",
-      { content, request_id, expected_session_revision: session.revision },
+      {
+        content,
+        request_id,
+        expected_session_revision: session.revision,
+        expected_draft_revision,
+      },
     ),
   draft: (sessionId: string, kind: string, targetId: string) =>
     request<Draft>(
@@ -357,6 +377,15 @@ export const domainApi = {
   proposal: (projectId: string, data: Partial<DomainProposal>) =>
     request<DomainProposal>(
       `/projects/${id(projectId)}/proposals`,
+      "POST",
+      data,
+    ),
+  generateProposal: (
+    projectId: string,
+    data: { goal: string; material_id: string; space_id: string },
+  ) =>
+    request<Run>(
+      `/projects/${id(projectId)}/proposals/generate`,
       "POST",
       data,
     ),

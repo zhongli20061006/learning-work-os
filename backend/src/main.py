@@ -13,6 +13,7 @@ from src.config import ROOT, Settings, settings
 from src.control_access import CONTROL_HEADER, control_capability
 from src.database import Database, migrate_database
 from src.errors import AppError
+from src.security import redact_text
 
 
 class SPAFiles(StaticFiles):
@@ -73,11 +74,11 @@ def create_app(configuration: Settings | None = None, database: Database | None 
 
     @app.exception_handler(AppError)
     async def app_error_handler(request: Request, exc: AppError):
-        return JSONResponse({"error": {"code": exc.code, "message": exc.message}}, status_code=exc.status)
+        return JSONResponse({"error": {"code": exc.code, "message": redact_text(exc.message)}}, status_code=exc.status)
 
     @app.exception_handler(RequestValidationError)
     async def validation_error_handler(request: Request, exc: RequestValidationError):
-        details = [{"field": ".".join(map(str, error["loc"])), "message": error["msg"]} for error in exc.errors()]
+        details = [{"field": ".".join(map(str, error["loc"])), "message": redact_text(error["msg"])} for error in exc.errors()]
         return JSONResponse({"error": {"code": "VALIDATION_ERROR", "message": "输入不符合要求", "details": details}}, status_code=422)
 
     @app.get("/api/v1/health", tags=["system"])

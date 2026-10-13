@@ -1169,7 +1169,7 @@ test("snapshot reading annotations feed an approved Proposal and delivery Task",
       .getByRole("button", { name: "Proposal 与 Task", exact: true })
       .click();
     await page.getByLabel("方案标题").fill("验证分词边界");
-    await page.getByLabel("目标").fill("检查空字符串和连续空白的行为");
+    await page.getByLabel("目标", { exact: true }).fill("检查空字符串和连续空白的行为");
     await page.getByLabel("验收标准").fill("空字符串返回 0，两个单词返回 2");
     await page.getByLabel("关联阅读材料").selectOption(material.id);
     await page.getByRole("button", { name: "保存 Proposal 草稿" }).click();
@@ -1204,6 +1204,279 @@ test("snapshot reading annotations feed an approved Proposal and delivery Task",
       "空字符串返回 0，两个单词返回 2",
     );
   } finally {
+    await api.delete(`/api/v1/projects/${project.id}`);
+    await api.dispose();
+  }
+});
+
+test("Work can queue an AI Proposal draft from a learning source Space", async ({
+  page,
+}) => {
+  const api = await controlledApi();
+  const projectResponse = await api.post("/api/v1/projects", {
+    data: {
+      title: `AI 方案入口 ${Date.now()}`,
+      goal: "从材料生成待审阅的交付方案",
+    },
+  });
+  expect(projectResponse.ok()).toBeTruthy();
+  const project = (await projectResponse.json()) as { id: string };
+  const source = fileURLToPath(
+    new URL("./fixtures/reading-project/", import.meta.url),
+  );
+  let runId = "";
+
+  try {
+    const imported = await api.post(
+      `/api/v1/projects/${project.id}/materials/import`,
+      { data: { path: source } },
+    );
+    expect(imported.ok()).toBeTruthy();
+    const material = (await imported.json()) as { id: string };
+    const spaces = (await (
+      await api.get(`/api/v1/projects/${project.id}/spaces`)
+    ).json()) as { id: string; capabilities: string[] }[];
+    const sourceSpace = spaces.find((item) =>
+      item.capabilities.includes("learning"),
+    );
+    const workSpace = spaces.find((item) =>
+      item.capabilities.includes("work"),
+    );
+    expect(sourceSpace).toBeTruthy();
+    expect(workSpace).toBeTruthy();
+
+    await openApp(page, project.id);
+    await page.getByRole("button", { name: "项目阅读", exact: true }).click();
+    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await page
+      .getByRole("navigation", { name: "项目 Space", exact: true })
+      .getByRole("button", { name: "工作 Work" })
+      .click();
+    await page
+      .getByRole("button", { name: "Proposal 与 Task", exact: true })
+      .click();
+    await page.getByLabel("AI 方案来源 Space").selectOption(sourceSpace!.id);
+    await page.getByLabel("AI 方案关联材料").selectOption(material.id);
+    await page.getByLabel("AI 方案目标").fill("检查分词器对空白输入的处理");
+
+    const generationPromise = page.waitForResponse(
+      (response) =>
+        /\/api\/v1\/projects\/[^/]+\/proposals\/generate$/.test(
+          response.url(),
+        ) && response.request().method() === "POST",
+    );
+    await page.getByRole("button", { name: "生成 AI 方案草稿" }).click();
+    const response = await generationPromise;
+    expect(response.status()).toBe(201);
+    const run = (await response.json()) as {
+      id: string;
+      kind: string;
+      status: string;
+      input_data: Record<string, unknown>;
+    };
+    runId = run.id;
+    expect(run.kind).toBe("proposal");
+    expect(run.status).toBe("queued");
+    expect(run.input_data).toMatchObject({
+      goal: "检查分词器对空白输入的处理",
+      material_id: material.id,
+      space_id: sourceSpace!.id,
+    });
+    await expect(page.getByRole("dialog", { name: "运行详情" })).toBeVisible();
+    await expect(
+      page.getByText("AI 方案生成已排队，等待 Worker 处理。"),
+    ).toBeVisible();
+    await expect(page.getByText(run.id.slice(0, 8))).toBeVisible();
+  } finally {
+    if (runId) await api.post(`/api/v1/runs/${runId}/cancel`);
+    await api.delete(`/api/v1/projects/${project.id}`);
+    await api.dispose();
+  }
+});
+
+test("Work reopens the same Coder review and requires review before apply", async ({
+  page,
+}) => {
+  const api = await controlledApi();
+  const projectResponse = await api.post("/api/v1/projects", {
+    data: {
+      title: `重开 Coder 审阅 ${Date.now()}`,
+      goal: "保留任务运行和成果审阅历史",
+    },
+  });
+  expect(projectResponse.ok()).toBeTruthy();
+  const project = (await projectResponse.json()) as { id: string };
+  const source = fileURLToPath(
+    new URL("./fixtures/reading-project/", import.meta.url),
+  );
+  let runId = "";
+
+  try {
+    const imported = await api.post(
+      `/api/v1/projects/${project.id}/materials/import`,
+      { data: { path: source } },
+    );
+    expect(imported.ok()).toBeTruthy();
+    const material = (await imported.json()) as { id: string };
+    const spaces = (await (
+      await api.get(`/api/v1/projects/${project.id}/spaces`)
+    ).json()) as { id: string; capabilities: string[] }[];
+    const sourceSpace = spaces.find((item) =>
+      item.capabilities.includes("learning"),
+    );
+    const workSpace = spaces.find((item) =>
+      item.capabilities.includes("work"),
+    );
+    const proposalResponse = await api.post(
+      `/api/v1/projects/${project.id}/proposals`,
+      {
+        data: {
+          space_id: sourceSpace!.id,
+          title: "审阅任务",
+          goal: "只在隔离副本改动",
+          acceptance_criteria: "保留差异、测试和审阅记录",
+          material_id: material.id,
+        },
+      },
+    );
+    expect(proposalResponse.ok()).toBeTruthy();
+    const proposal = (await proposalResponse.json()) as {
+      id: string;
+      version: number;
+    };
+    const confirmation = await api.post(
+      `/api/v1/proposals/${proposal.id}/decision`,
+      {
+        data: {
+          decision: "confirm",
+          expected_version: proposal.version,
+          delivery_space_id: workSpace!.id,
+        },
+      },
+    );
+    expect(confirmation.ok()).toBeTruthy();
+    const task = (await confirmation.json()).tasks[0] as {
+      id: string;
+      title: string;
+    };
+    const started = await api.post(`/api/v1/tasks/${task.id}/runs`, {
+      data: { permission_level: 0, network_enabled: false },
+    });
+    expect(started.ok()).toBeTruthy();
+    const queuedRun = (await started.json()) as {
+      id: string;
+      project_id: string;
+      task_id: string;
+      kind: string;
+      status: string;
+      input_data: Record<string, unknown>;
+      result: Record<string, unknown>;
+      permission_level: number;
+      cancel_requested: boolean;
+      created_at: string;
+      updated_at: string;
+    };
+    runId = queuedRun.id;
+    const reviewRun = {
+      ...queuedRun,
+      status: "awaiting_review",
+      result: { test_status: "passed", changed_files: ["tools.py"] },
+      approvals: [],
+    };
+    let runReads = 0;
+    const initialOverview = (await (
+      await api.get(`/api/v1/projects/${project.id}/overview`)
+    ).json()) as {
+      runs: { id: string; status: string; result: Record<string, unknown> }[];
+    };
+    const reviewOverview = {
+      ...initialOverview,
+      runs: initialOverview.runs.map((run) =>
+        run.id === runId ? { ...run, ...reviewRun } : run,
+      ),
+    };
+    await page.route(`**/api/v1/projects/${project.id}/overview`, async (route) =>
+      route.fulfill({ json: reviewOverview }),
+    );
+    await page.route(`**/api/v1/runs/${runId}`, async (route) => {
+      if (route.request().method() === "GET") {
+        runReads += 1;
+        await route.fulfill({ json: reviewRun });
+      } else {
+        await route.continue();
+      }
+    });
+    await page.route(`**/api/v1/runs/${runId}/artifacts`, async (route) => {
+      await route.fulfill({
+        json: [
+          {
+            id: "isolated-diff",
+            kind: "diff",
+            path: "tools.py",
+            content: "- return len(value)\n+ return len(value.split())",
+          },
+          {
+            id: "isolated-report",
+            kind: "test_report",
+            path: null,
+            content: '{"status":"passed","tests":2}',
+          },
+        ],
+      });
+    });
+    await page.route(`**/api/v1/runs/${runId}/events**`, async (route) => {
+      await route.fulfill({ status: 200, contentType: "text/event-stream", body: ": done\n\n" });
+    });
+
+    await openApp(page, project.id);
+    await page.getByRole("button", { name: "项目阅读", exact: true }).click();
+    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await page
+      .getByRole("navigation", { name: "项目 Space", exact: true })
+      .getByRole("button", { name: "工作 Work" })
+      .click();
+    await page
+      .getByRole("button", { name: "Proposal 与 Task", exact: true })
+      .click();
+    const taskCard = page
+      .locator(".work-object")
+      .filter({ has: page.getByRole("button", { name: "查看运行差异" }) });
+    await expect(taskCard.getByRole("heading", { name: task.title })).toBeVisible();
+    await expect(
+      page.getByText(
+        "Codex 尚未通过当前原生沙箱执行验证，执行入口保持停用。你仍可查看任务和重开已有运行记录。",
+      ),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "验收并应用", exact: true }),
+    ).toHaveCount(0);
+    await page.getByRole("button", { name: "查看运行差异" }).click();
+    const reviewCheckbox = page.getByLabel("我已检查差异与验收标准");
+    const applyButton = page.getByRole("button", { name: "验收并应用成果" });
+    await expect(reviewCheckbox).not.toBeChecked();
+    await expect(applyButton).toBeDisabled();
+    await expect(page.getByText("test_report", { exact: true })).toBeVisible();
+    await reviewCheckbox.check();
+    await expect(applyButton).toBeEnabled();
+    await page.getByRole("button", { name: "关闭运行详情" }).click();
+
+    const readsBeforeReload = runReads;
+    await page.reload();
+    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await page
+      .getByRole("navigation", { name: "项目 Space", exact: true })
+      .getByRole("button", { name: "工作 Work" })
+      .click();
+    await page.getByRole("button", { name: "Proposal 与 Task", exact: true }).click();
+    await page.getByRole("button", { name: "查看运行差异" }).click();
+    await expect(page.getByText("+ return len(value.split())")).toBeVisible();
+    await expect.poll(() => runReads).toBeGreaterThan(readsBeforeReload);
+    const finalOverview = (await (
+      await api.get(`/api/v1/projects/${project.id}/overview`)
+    ).json()) as { runs: { id: string }[] };
+    expect(finalOverview.runs.filter((run) => run.id === runId)).toHaveLength(1);
+  } finally {
+    if (runId) await api.post(`/api/v1/runs/${runId}/cancel`);
     await api.delete(`/api/v1/projects/${project.id}`);
     await api.dispose();
   }

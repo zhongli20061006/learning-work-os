@@ -16,6 +16,7 @@ from .base import new_id as new_id
 from .base import utcnow as utcnow
 from .content_associations import ArtifactAssociation as ArtifactAssociation
 from .content_associations import AssessmentAssociation as AssessmentAssociation
+from .content_associations import ContentLifecycle as ContentLifecycle
 from .content_associations import ContentRetention as ContentRetention
 from .content_associations import MaterialAssociation as MaterialAssociation
 from .content_associations import SessionAssociation as SessionAssociation

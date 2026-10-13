@@ -19,11 +19,13 @@ export function IndependentLearning({
   leaveGuard,
   initialItemId,
   onInitialItemHandled,
+  startCreate = false,
 }: {
   refreshKey: number;
   leaveGuard: { current: () => boolean };
   initialItemId?: string;
   onInitialItemHandled: () => void;
+  startCreate?: boolean;
 }) {
   const [items, setItems] = useState<LearningItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -147,6 +149,10 @@ export function IndependentLearning({
     setConflict(false);
     setEditing(true);
   };
+
+  useEffect(() => {
+    if (startCreate && !loading) create();
+  }, [startCreate, loading]);
 
   const save = async () => {
     if (busy) return;
@@ -323,6 +329,68 @@ export function IndependentLearning({
           close={() => setAssociationItem(null)}
         />
       )}
+    </>
+  );
+}
+
+export function LearningHome({
+  projects,
+  loading,
+  selectedProjectId,
+  onSelectProject,
+  onCreateProject,
+  onEnterProject,
+  ...learningProps
+}: {
+  projects: Project[];
+  loading: boolean;
+  selectedProjectId: string;
+  onSelectProject: (id: string) => void;
+  onCreateProject: () => void;
+  onEnterProject: () => void;
+} & Parameters<typeof IndependentLearning>[0]) {
+  return (
+    <>
+      <PageIntro eyebrow="LEARNING / 学习空间" title={projects.length ? "继续你的学习" : "从一个学习项目开始"}>
+        {projects.length
+          ? "选择项目后查看能力地图、学习路线、节点练习和历史 Session。"
+          : "创建项目后，系统会准备学习地图入口；你也可以先记录一个独立学习目标。"}
+      </PageIntro>
+      <Panel title={projects.length ? "学习项目" : "还没有学习项目"}>
+        {loading ? (
+          <div className="loading" role="status">正在读取项目…</div>
+        ) : projects.length ? (
+          <div className="record-list">
+            {projects.map((project) => (
+              <button
+                key={project.id}
+                className={`record-button ${selectedProjectId === project.id ? "active" : ""}`}
+                onClick={() => onSelectProject(project.id)}
+              >
+                <span>
+                  {project.title}
+                  <small>{project.goal || "尚未填写项目目标"}</small>
+                </span>
+                <span className="tiny">{selectedProjectId === project.id ? "已选择" : "选择项目"}</span>
+              </button>
+            ))}
+          </div>
+        ) : (
+          <Empty title="新建你的第一个学习项目">
+            项目会承载能力地图、学习路线、会话和成果的历史。
+          </Empty>
+        )}
+        <div className="form-actions">
+          <button className="primary" onClick={onEnterProject} disabled={!selectedProjectId}>
+            进入学习项目
+          </button>
+          <button onClick={onCreateProject}>新建学习项目</button>
+        </div>
+      </Panel>
+      <details className="secondary-section" open>
+        <summary>独立学习历史</summary>
+        <IndependentLearning {...learningProps} />
+      </details>
     </>
   );
 }

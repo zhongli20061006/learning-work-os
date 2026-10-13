@@ -937,6 +937,64 @@ async def test_session_drafts_and_focus_use_revision_and_message_request_is_idem
     assert len((await domain_client.get(url)).json()) == 1
 
 
+async def test_sending_message_clears_only_the_matching_draft_revision(domain_client):
+    from src.models import ExecutionRun
+
+    _project, space, _work = await new_project(domain_client)
+    created = await domain_client.post(f"/spaces/{space['id']}/sessions", json={"title": "Draft lifecycle"})
+    session = created.json()["session"]
+    draft_url = f"/sessions/{session['id']}/drafts/message_composer/default"
+    first_draft = await domain_client.put(draft_url, json={
+        "content": "First question", "expected_revision": 0,
+    })
+    assert first_draft.status_code == 200
+    newer_draft = await domain_client.put(draft_url, json={
+        "content": "Newer draft in another view", "expected_revision": 1,
+    })
+    assert newer_draft.status_code == 200
+
+    message_url = f"/sessions/{session['id']}/messages"
+    first_payload = {
+        "content": "First question", "request_id": "draft-send-one",
+        "expected_session_revision": session["revision"],
+        "expected_draft_revision": first_draft.json()["revision"],
+    }
+    first = await domain_client.post(message_url, json=first_payload)
+    assert first.status_code == 201, first.text
+    assert first.json()["draft_cleared"] is False
+    assert first.json()["draft_state"] == newer_draft.json()
+    assert (await domain_client.get(draft_url)).json() == newer_draft.json()
+    async with domain_client.db.session() as db:
+        first_run = await db.get(ExecutionRun, first.json()["run"]["id"])
+        first_run.status = "succeeded"
+        await db.commit()
+
+    second_draft = await domain_client.put(draft_url, json={
+        "content": "Second question", "expected_revision": 2,
+    })
+    assert second_draft.status_code == 200
+    second_payload = {
+        "content": "Second question", "request_id": "draft-send-two",
+        "expected_session_revision": session["revision"],
+        "expected_draft_revision": second_draft.json()["revision"],
+    }
+    second = await domain_client.post(message_url, json=second_payload)
+    assert second.status_code == 201 and second.json()["draft_cleared"] is True, second.text
+    assert second.json()["draft_state"]["content"] == ""
+    assert second.json()["draft_state"]["revision"] == 4
+
+    # A later edit in another view survives a retry of an already-sent request.
+    later = await domain_client.put(draft_url, json={
+        "content": "A later question", "expected_revision": second.json()["draft_state"]["revision"],
+    })
+    assert later.status_code == 200
+    retry = await domain_client.post(message_url, json=first_payload)
+    assert retry.status_code == 201
+    assert retry.json()["run"]["id"] == first.json()["run"]["id"]
+    assert retry.json()["draft_cleared"] is False
+    assert retry.json()["draft_state"] == later.json()
+
+
 async def test_session_endpoints_reject_cross_workspace_callers(domain_client):
     """Every session-scoped endpoint must refuse a caller scoped to another Workspace."""
     from sqlalchemy import func
@@ -1066,3 +1124,99 @@ async def test_proposal_confirm_separates_source_and_delivery_space(domain_clien
     assert confirmed.status_code == 200, confirmed.text
     assert confirmed.json()["tasks"][0]["space_id"] == delivery["id"]
     assert confirmed.json()["tasks"][0]["status"] == "planned"
+
+
+async def test_learning_graph_and_mastery_routes_enforce_workspace_before_writes(domain_client):
+    from sqlalchemy import func, select
+
+    from src.identity.service import ensure_identity
+    from src.models import (
+        Assessment,
+        ContextSnapshot,
+        ExecutionRun,
+        LearningGraph,
+        MasteryProposal,
+        MasteryState,
+        Project,
+        Workspace,
+    )
+
+    independent = await domain_client.post("/learning-items", json={"title": "Independent"})
+    assert independent.status_code == 201, independent.text
+    assert (await domain_client.get(f"/graphs/{independent.json()['id']}/versions")).json() == []
+
+    project, space, _work = await new_project(domain_client)
+    node, version_id = await confirmed_node_with_mastery(domain_client, project, space)
+    async with domain_client.db.session() as session:
+        graph = await session.scalar(select(LearningGraph).where(LearningGraph.space_id == space["id"]))
+        graph_id = graph.id
+        assessment = Assessment(
+            project_id=project["id"], node_id=node["node_id"],
+            node_revision_id=node["node_revision_id"], session_id=None, attempt_id=None,
+            context_snapshot_id=None, kind="tutor_evaluation", findings={"level": "mastered"},
+            source_run_id=None, confirmed_by_user=False, confirmation_revision=1, confirmed_at=None,
+        )
+        session.add(assessment)
+        await session.flush()
+        proposal = MasteryProposal(
+            node_id=node["node_id"], competency_version=1, assessment_id=assessment.id,
+            base_mastery_revision=1, suggested_level="mastered", reason="Fixture proposal",
+            status="pending",
+        )
+        session.add(proposal)
+        await session.commit()
+        assessment_id, proposal_id = assessment.id, proposal.id
+    assert (await domain_client.get(f"/graphs/{graph_id}/versions")).status_code == 200
+    assert (await domain_client.get(f"/nodes/{node['node_id']}/mastery", params={
+        "node_revision_id": node["node_revision_id"],
+    })).status_code == 200
+
+    async with domain_client.db.session() as session:
+        user, _workspace = await ensure_identity(session)
+        foreign_workspace = Workspace(owner_user_id=user.id, name="Other workspace")
+        session.add(foreign_workspace)
+        await session.flush()
+        project_row = await session.get(Project, project["id"])
+        graph = await session.get(LearningGraph, graph_id)
+        project_row.workspace_id = foreign_workspace.id
+        graph.workspace_id = foreign_workspace.id
+        await session.commit()
+
+    async def persisted_state():
+        async with domain_client.db.session() as session:
+            project_row = await session.get(Project, project["id"])
+            state = await session.scalar(select(MasteryState).where(
+                MasteryState.node_id == node["node_id"],
+                MasteryState.competency_version == 1,
+            ))
+            return (
+                project_row.updated_at,
+                await session.scalar(select(func.count()).select_from(Assessment)),
+                await session.scalar(select(func.count()).select_from(ContextSnapshot)),
+                await session.scalar(select(func.count()).select_from(ExecutionRun)),
+                (state.scope_key, state.level, state.revision),
+                (await session.get(MasteryProposal, proposal_id)).status,
+                (await session.get(Assessment, assessment_id)).confirmed_by_user,
+            )
+
+    before = await persisted_state()
+    versions = await domain_client.get(f"/graphs/{graph_id}/versions")
+    generated = await domain_client.post(f"/graphs/{graph_id}/generate", json={
+        "goal": "Generate a candidate", "base_version_id": version_id,
+    })
+    mastery = await domain_client.get(
+        f"/nodes/{node['node_id']}/mastery",
+        params={"node_revision_id": node["node_revision_id"]},
+    )
+    decided = await domain_client.post(
+        f"/mastery-proposals/{proposal_id}/decision", json={
+            "decision": "confirm", "expected_revision": 1,
+        },
+    )
+    reported = await domain_client.patch(f"/nodes/{node['node_id']}/mastery", json={
+        "node_revision_id": node["node_revision_id"], "level": "mastered", "notes": "",
+        "expected_revision": 1,
+    })
+
+    assert [response.status_code for response in (versions, generated, mastery, decided, reported)] == [404] * 5
+    assert await persisted_state() == before

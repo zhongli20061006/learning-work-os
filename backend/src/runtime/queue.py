@@ -4,7 +4,9 @@ from sqlalchemy import func, insert, select
 from sqlalchemy.exc import IntegrityError
 
 from src.errors import AppError
+from src.lifecycle.access import require_content_access, require_lifecycle_access
 from src.models import Approval, ExecutionRun, PracticeAttempt, Project, RunEvent, Session, Task, new_id
+from src.security import redact_secrets
 
 TERMINAL = {"succeeded", "failed", "cancelled", "interrupted", "awaiting_review"}
 KINDS = {"chat", "roadmap", "hint", "explain", "proposal", "exercise", "exercise_generate", "coding",
@@ -19,7 +21,13 @@ async def add_event(session, run_id: str, event_type: str, payload: dict | None 
     )
     event_id = new_id()
     await session.execute(
-        insert(RunEvent).values(id=event_id, run_id=run_id, seq=seq, type=event_type, payload=payload or {})
+        insert(RunEvent).values(
+            id=event_id,
+            run_id=run_id,
+            seq=seq,
+            type=event_type,
+            payload=redact_secrets(payload or {}),
+        )
     )
     return await session.get(RunEvent, event_id)
 
@@ -43,6 +51,7 @@ async def create_run(
         bound_session = await session.get(Session, session_id)
         if not bound_session or bound_session.project_id != project_id:
             raise AppError("context_unavailable", "Session does not belong to this project.", 404)
+        await require_lifecycle_access(session, "session", session_id, action="reference")
     if kind == "coding" and permission_level == 1:
         active_writer = await session.scalar(
             select(ExecutionRun).where(
@@ -60,6 +69,7 @@ async def create_run(
         task = await session.get(Task, task_id)
         if not task or task.project_id != project_id:
             raise AppError("not_found", "Task was not found in this project.", 404)
+        await require_content_access(session, "task", task, action="reference")
         active = await session.scalar(
             select(ExecutionRun).where(
                 ExecutionRun.task_id == task_id,
@@ -97,8 +107,12 @@ async def cancel_run(session, run_id: str) -> ExecutionRun:
     if run.status in TERMINAL - {"awaiting_review"}:
         return run
     run.cancel_requested = True
-    if run.status in {"queued", "awaiting_review"}:
+    if run.status in {"queued", "awaiting_approval", "awaiting_review"}:
         run.status = "cancelled"
+        for approval in await session.scalars(
+            select(Approval).where(Approval.run_id == run.id, Approval.status == "pending")
+        ):
+            approval.status = "expired"
         if run.input_data.get("attempt_id"):
             attempt = await session.get(PracticeAttempt, run.input_data["attempt_id"])
             if attempt:

@@ -10,17 +10,16 @@ export interface Project extends Entity {
   active_roadmap_id?: string | null;
 }
 export type Mode = "learning" | "work";
-export interface NodeContext {
-  kind: "learning_node";
-  roadmap_id: string;
-  node_id: string;
-}
-export type ConversationContext = NodeContext | { kind?: never };
+/**
+ * Historical /conversations payload retained for the Overview contract only.
+ * The retired conversation UI was removed; context shape is no longer modeled
+ * because nothing consumes it.
+ */
 export interface Conversation extends Entity {
   project_id: string;
   title: string;
   mode: Mode;
-  context?: ConversationContext;
+  context?: Record<string, unknown>;
 }
 export interface Message extends Entity {
   conversation_id: string;

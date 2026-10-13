@@ -1,6 +1,6 @@
 """Additive associations and persistent deletion safety markers; no ownership changes."""
 
-from sqlalchemy import CheckConstraint, ForeignKey, String, UniqueConstraint
+from sqlalchemy import CheckConstraint, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .base import Base, Entity
@@ -53,4 +53,23 @@ class ContentRetention(Entity, Base):
     __table_args__ = (
         CheckConstraint("kind IN ('material','session','evidence','artifact','graph')", name="kind"),
         UniqueConstraint("kind", "content_id", "source_project_id", name="uq_content_retention_source"),
+    )
+
+
+class ContentLifecycle(Entity, Base):
+    """Per-object lifecycle ledger; state semantics are defined by content kind."""
+
+    __tablename__ = "content_lifecycle"
+    kind: Mapped[str] = mapped_column(String(16))
+    content_id: Mapped[str] = mapped_column(String(36), index=True)
+    state: Mapped[str] = mapped_column(String(16))
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    dependency_digest: Mapped[str] = mapped_column(String(64))
+    reason: Mapped[str] = mapped_column(Text, default="")
+    deleted_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    __table_args__ = (
+        CheckConstraint("kind IN ('material','session','evidence','artifact')", name="kind"),
+        CheckConstraint("state IN ('active','deleted','archived','redacted','revoked','withdrawn')", name="state"),
+        CheckConstraint("revision >= 1", name="revision"),
+        UniqueConstraint("kind", "content_id", name="uq_content_lifecycle_content"),
     )

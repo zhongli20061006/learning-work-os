@@ -2503,3 +2503,16 @@ td small {
     max-width: 94%;
   }
 }
+
+/* S4.5 AI Workspace */
+.work-ai-workspace {
+  display: grid;
+  grid-template-columns: minmax(180px, .8fr) minmax(260px, 1.2fr) minmax(180px, .8fr);
+  gap: 1rem;
+  margin: 1rem 0 1.25rem;
+}
+.work-ai-workspace .panel { margin: 0; min-height: 150px; }
+.secondary-section { margin-top: 1.25rem; }
+.secondary-section > summary { cursor: pointer; color: var(--muted); margin-bottom: .75rem; }
+.record-button.active { border-color: var(--accent); background: var(--surface-raised); }
+@media (max-width: 900px) { .work-ai-workspace { grid-template-columns: 1fr; } }

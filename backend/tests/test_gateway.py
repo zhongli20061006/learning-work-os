@@ -119,6 +119,68 @@ async def test_usage_settlement_is_idempotent_and_uses_dated_price_snapshot(gate
         assert budget.reserved_tokens == 0
 
 
+async def test_gateway_persists_redacted_payloads_but_sends_original_input(gateway_db):
+    from src.model_gateway.service import Gateway
+
+    db, run = gateway_db
+    outbound = []
+
+    def response(request):
+        outbound.append(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={
+                "id": "redacted-response",
+                "output": [{"type": "message", "content": [{"type": "output_text", "text": "password=secret-value-123"}]}],
+                "usage": {"input_tokens": 2, "output_tokens": 3},
+                "api_key": "sk-abcdefghijklmnopqrstuvwxyz",
+            },
+        )
+
+    gateway = Gateway(db, api_key="example", transport=httpx.MockTransport(response))
+    await gateway.respond(
+        run.id,
+        "chat",
+        {"input": "password=secret-value-123", "api_key": "sk-abcdefghijklmnopqrstuvwxyz"},
+        request_id="redaction",
+    )
+    assert outbound[0]["input"] == "password=secret-value-123"
+    async with db.session() as session:
+        record = await session.scalar(select(UsageRecord).where(UsageRecord.request_id == "redaction"))
+        assert record.request_payload["api_key"] == "[REDACTED]"
+        assert record.request_payload["input"] == "[REDACTED]"
+        assert record.response_payload["api_key"] == "[REDACTED]"
+
+
+async def test_gateway_rejects_oversized_provider_payload_before_transport(gateway_db):
+    from src.model_gateway.service import Gateway
+
+    db, run = gateway_db
+    reached = []
+
+    def response(request):
+        reached.append(request)
+        return httpx.Response(200, json={"id": "should-not-run"})
+
+    gateway = Gateway(db, api_key="example", transport=httpx.MockTransport(response))
+    with pytest.raises(Exception, match="size limit"):
+        await gateway.respond(run.id, "chat", {"input": "x" * 2_100_000}, request_id="too-large")
+    assert reached == []
+
+
+async def test_run_events_redact_secret_shaped_payloads(gateway_db):
+    from src.runtime.queue import add_event
+
+    db, run = gateway_db
+    async with db.session() as session:
+        event = await add_event(session, run.id, "diagnostic", {
+            "api_key": "sk-abcdefghijklmnopqrstuvwxyz",
+            "message": "password=secret-value-123",
+        })
+        await session.commit()
+        assert event.payload == {"api_key": "[REDACTED]", "message": "[REDACTED]"}
+
+
 async def test_stateless_gateway_rejects_previous_id_and_persists_complete_input(gateway_db):
     from src.model_gateway.service import Gateway
 

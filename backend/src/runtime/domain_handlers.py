@@ -8,6 +8,7 @@ from sqlalchemy import func, select
 
 from src.errors import AppError
 from src.identity.service import ensure_identity
+from src.lifecycle.access import require_run_access, visible_content
 from src.memory.service import confirmed_for_project
 from src.model_gateway.service import Gateway, response_text
 from src.models import (
@@ -35,6 +36,9 @@ from src.models import (
     Task,
 )
 from src.runtime.queue import add_event
+from src.security import redact_secrets
+
+MAX_PROPOSAL_SOURCE_CHARS = 32_000
 
 
 def parse_json_output(content: str) -> dict:
@@ -65,6 +69,7 @@ async def _snapshot_context(session, run):
 
 async def model_input(worker, run: ExecutionRun) -> dict:
     async with worker.db.session() as session:
+        await require_run_access(session, run, action="reference")
         project = await session.get(Project, run.project_id)
         if not project:
             raise AppError("NOT_FOUND", "Run project is unavailable.", 404)
@@ -147,6 +152,39 @@ async def model_input(worker, run: ExecutionRun) -> dict:
                     request["node_title"] = revision.title
                     request["node_objective"] = revision.objective
                     request["node_knowledge_points"] = revision.knowledge_points
+            elif run.kind == "proposal" and data.get("material_id"):
+                material = await session.get(Material, data["material_id"])
+                if not material or material.project_id != run.project_id:
+                    raise AppError("NOT_FOUND", "Material is unavailable.", 404)
+                paths = sorted(material.manifest)
+                if not paths:
+                    raise AppError("CONTEXT_UNAVAILABLE", "Material has no readable source files.", 409)
+                from src.materials.service import read_snapshot_file
+
+                files = []
+                remaining = MAX_PROPOSAL_SOURCE_CHARS
+                truncated = False
+                for path in paths:
+                    if remaining <= 0:
+                        truncated = True
+                        break
+                    file = await asyncio.to_thread(read_snapshot_file, material, path)
+                    content = file["content"]
+                    excerpt = content[:remaining]
+                    files.append({
+                        "path": path,
+                        "content_untrusted": excerpt,
+                        "truncated": len(excerpt) < len(content),
+                    })
+                    remaining -= len(excerpt)
+                    if len(excerpt) < len(content):
+                        truncated = True
+                        break
+                request["source_material"] = {
+                    "title": material.title,
+                    "files": files,
+                    "truncated": truncated,
+                }
             elif run.kind == "graph_generate":
                 graph = await session.get(LearningGraph, data.get("graph_id"))
                 if not graph:
@@ -188,7 +226,7 @@ async def model_input(worker, run: ExecutionRun) -> dict:
                     request["allowed_recommendations"].append({"type": "task", "object_id": task.id,
                         "title": task.title, "status": task.status})
                 materials = await session.scalars(select(Material).where(Material.project_id == run.project_id))
-                for material in materials:
+                for material in await visible_content(session, "material", materials, action="reference"):
                     request["allowed_recommendations"].append({"type": "material", "object_id": material.id,
                         "title": material.title})
                 practices = await session.scalars(select(Practice).where(Practice.project_id == run.project_id))
@@ -212,8 +250,9 @@ async def _save_artifact(session, run, kind: str, title: str, content: str, visi
     await session.flush()
     from hashlib import sha256
 
-    version = ArtifactVersion(artifact_id=artifact.id, version=1, content=content, file_relpath=None,
-        content_hash=sha256(content.encode("utf-8")).hexdigest(), source_run_id=run.id)
+    safe_content = redact_secrets(content)
+    version = ArtifactVersion(artifact_id=artifact.id, version=1, content=safe_content, file_relpath=None,
+        content_hash=sha256(safe_content.encode("utf-8")).hexdigest(), source_run_id=run.id)
     session.add(version)
     await session.flush()
     artifact.current_version_id = version.id
@@ -248,17 +287,18 @@ async def handle_model(worker, run: ExecutionRun) -> None:
             raise asyncio.CancelledError()
         response_data = {"response_id": result.get("id")}
         if run.kind == "chat":
+            safe_content = redact_secrets(content)
             seq = int(await session.scalar(select(func.coalesce(func.max(Message.seq), 0)).where(
                 Message.session_id == run.session_id)) or 0) + 1
             message = Message(session_id=run.session_id, seq=seq,
                 context_snapshot_id=run.context_snapshot_id, request_id=None,
-                role="assistant", content=content, run_id=run.id)
+                role="assistant", content=safe_content, run_id=run.id)
             session.add(message)
             await session.flush()
             response_data["message_id"] = message.id
-            await _save_artifact(session, run, "answer", "导师回答", content)
+            await _save_artifact(session, run, "answer", "导师回答", safe_content)
         elif run.kind == "exercise_generate":
-            parsed = parse_json_output(content)
+            parsed = redact_secrets(parse_json_output(content))
             fields = ("title", "instructions", "starter_code", "solution", "test_code")
             if not all(isinstance(parsed.get(key), str) for key in fields) or not all(
                 parsed[key].strip() for key in ("title", "instructions", "solution", "test_code")):
@@ -294,7 +334,7 @@ async def handle_model(worker, run: ExecutionRun) -> None:
                 starter_code=parsed["starter_code"], solution=parsed["solution"], test_code=parsed["test_code"]))
             response_data.update(practice_id=practice.id, title=practice.title)
         elif run.kind == "graph_generate":
-            parsed = parse_json_output(content)
+            parsed = redact_secrets(parse_json_output(content))
             from src.learning.router import GraphCandidate, create_graph_candidate
 
             nodes = parsed.get("nodes")
@@ -313,7 +353,7 @@ async def handle_model(worker, run: ExecutionRun) -> None:
             response_data.update(graph_id=run.input_data["graph_id"], graph_version_id=version["id"],
                                  goal=run.input_data.get("goal", ""), status="draft")
         elif run.kind == "mastery_assess":
-            parsed = parse_json_output(content)
+            parsed = redact_secrets(parse_json_output(content))
             data = run.input_data
             node = await session.get(LearningNode, data["node_id"])
             revision = await session.get(LearningNodeRevision, data["node_revision_id"])
@@ -344,7 +384,7 @@ async def handle_model(worker, run: ExecutionRun) -> None:
                 proposal_id = proposal.id
             response_data.update(assessment_id=assessment.id, mastery_proposal_id=proposal_id)
         elif run.kind == "navigator":
-            parsed = parse_json_output(content)
+            parsed = redact_secrets(parse_json_output(content))
             nav_request = json.loads(payload["input"][-1]["content"])
             allowed = {item["object_id"]: item for item in nav_request.get("allowed_recommendations", [])}
             recommendations = parsed.get("recommendations", [])
@@ -364,7 +404,7 @@ async def handle_model(worker, run: ExecutionRun) -> None:
                 "space_id": snapshot.space_id}
             response_data.update(recommendations=verified, fingerprint=fingerprint)
         elif run.kind == "proposal":
-            parsed = parse_json_output(content)
+            parsed = redact_secrets(parse_json_output(content))
             keys = ("title", "goal", "background", "hypothesis", "method", "risks", "acceptance_criteria")
             if not all(isinstance(parsed.get(key), str) for key in keys) or not all(
                 parsed[key].strip() for key in ("title", "goal", "acceptance_criteria")):
@@ -376,8 +416,9 @@ async def handle_model(worker, run: ExecutionRun) -> None:
             await session.flush()
             response_data["proposal_id"] = proposal.id
         else:
-            response_data["text"] = content
-            await _save_artifact(session, run, "answer", run.kind, content)
+            safe_content = redact_secrets(content)
+            response_data["text"] = safe_content
+            await _save_artifact(session, run, "answer", run.kind, safe_content)
         current.result = response_data
         current.status = "succeeded"
         await add_event(session, run.id, "succeeded", response_data)

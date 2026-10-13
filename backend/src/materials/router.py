@@ -8,15 +8,15 @@ from sqlalchemy import select
 from src.agents.context import freeze_context
 from src.agents.registry import resolve_agent
 from src.config import settings
-from src.content_sharing import require_owned_space, retain_content
+from src.content_sharing import require_owned_project, require_owned_space, retain_content
 from src.dependencies import SessionDep
 from src.errors import AppError
+from src.lifecycle.access import require_content_access
 from src.materials import service
 from src.models import (
     Annotation,
     Material,
     MaterialAssociation,
-    Project,
     Session,
     Space,
     SpaceMaterial,
@@ -61,7 +61,7 @@ class ExerciseGenerateInput(InputModel):
 async def import_material(
     project_id: str, payload: ImportInput, request: Request, session: SessionDep
 ) -> dict:
-    await require_entity(session, Project, project_id)
+    await require_owned_project(session, project_id, active=True)
     source = await run_in_threadpool(service.safe_root, payload.path)
     material_id = new_id()
     configuration = getattr(request.app.state, "settings", settings)
@@ -123,6 +123,8 @@ async def import_space_material(
 @router.get("/materials/{material_id}/files", summary="List source snapshot files")
 async def list_files(material_id: str, session: SessionDep) -> list[dict]:
     material = await require_entity(session, Material, material_id)
+    await require_owned_project(session, material.project_id)
+    await require_content_access(session, "material", material)
     return [
         {key: value for key, value in entry.items() if key != "analysis"}
         for entry in material.manifest.values()
@@ -132,6 +134,8 @@ async def list_files(material_id: str, session: SessionDep) -> list[dict]:
 @router.get("/materials/{material_id}/file", summary="Read a snapshot file with static analysis")
 async def read_file(material_id: str, path: str, session: SessionDep) -> dict:
     material = await require_entity(session, Material, material_id)
+    await require_owned_project(session, material.project_id)
+    await require_content_access(session, "material", material)
     return await run_in_threadpool(service.read_snapshot_file, material, path)
 
 
@@ -140,6 +144,8 @@ async def read_file(material_id: str, path: str, session: SessionDep) -> dict:
 )
 async def create_annotation(material_id: str, payload: AnnotationInput, session: SessionDep) -> dict:
     material = await require_entity(session, Material, material_id)
+    await require_owned_project(session, material.project_id, active=True)
+    await require_content_access(session, "material", material, action="write")
     path = service.validate_lines(material, payload.path, payload.start_line, payload.end_line)
     await run_in_threadpool(service.read_snapshot_file, material, path)
     annotation = Annotation(material_id=material_id, **payload.model_dump())
@@ -150,7 +156,9 @@ async def create_annotation(material_id: str, payload: AnnotationInput, session:
 
 @router.get("/materials/{material_id}/annotations", summary="List snapshot annotations")
 async def list_annotations(material_id: str, session: SessionDep) -> list[dict]:
-    await require_entity(session, Material, material_id)
+    material = await require_entity(session, Material, material_id)
+    await require_owned_project(session, material.project_id)
+    await require_content_access(session, "material", material)
     annotations = await session.scalars(
         select(Annotation).where(Annotation.material_id == material_id).order_by(Annotation.created_at)
     )
@@ -166,6 +174,8 @@ async def explain(material_id: str, payload: ExplanationInput, session: SessionD
     from src.runtime.queue import create_run
 
     material = await require_entity(session, Material, material_id)
+    await require_owned_project(session, material.project_id, active=True)
+    await require_content_access(session, "material", material, action="reference")
     path = service.validate_lines(material, payload.path, payload.start_line, payload.end_line)
     await run_in_threadpool(service.read_snapshot_file, material, path)
     theme = await session.get(Session, payload.session_id) if payload.session_id else None
@@ -203,6 +213,8 @@ async def generate_exercise(material_id: str, payload: ExerciseGenerateInput, se
     from src.runtime.queue import create_run
 
     material = await require_entity(session, Material, material_id)
+    await require_owned_project(session, material.project_id, active=True)
+    await require_content_access(session, "material", material, action="reference")
     if payload.path is not None:
         await run_in_threadpool(service.read_snapshot_file, material, payload.path)
     candidates = await session.scalars(select(Space).join(SpaceMaterial).where(
