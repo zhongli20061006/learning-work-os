@@ -31,12 +31,22 @@ export function IndependentWork({
   leaveGuard,
   initialItemId,
   onInitialItemHandled,
+  onItemOpened,
+  onItemSaved,
+  onItemEdited,
+  onItemClosed,
+  routeControlled = false,
   startCreate = false,
 }: {
   refreshKey: number;
   leaveGuard: { current: () => boolean };
   initialItemId?: string;
   onInitialItemHandled: () => void;
+  onItemOpened?: (id: string) => void;
+  onItemSaved?: (id: string) => void;
+  onItemEdited?: () => void;
+  onItemClosed?: () => void;
+  routeControlled?: boolean;
   startCreate?: boolean;
 }) {
   const [items, setItems] = useState<WorkItem[]>([]);
@@ -55,6 +65,12 @@ export function IndependentWork({
   const alive = useRef(true);
   const listGeneration = useRef(0);
   const handledOpenItem = useRef("");
+  const previousRouteId = useRef(initialItemId || "");
+  const openingGeneration = useRef(0);
+  const routeItemId = useRef(initialItemId);
+  routeItemId.current = initialItemId;
+  const callbacks = useRef({ onInitialItemHandled, onItemOpened, onItemSaved, onItemEdited, onItemClosed });
+  callbacks.current = { onInitialItemHandled, onItemOpened, onItemSaved, onItemEdited, onItemClosed };
   const dirty =
     editing &&
     (title !== (item?.title || "") ||
@@ -111,12 +127,13 @@ export function IndependentWork({
 
   const open = async (selected: WorkItem) => {
     if (!canLeave()) return;
+    const generation = ++openingGeneration.current;
     setBusy(true);
     setError("");
     setNotice("");
     try {
       const saved = await domainApi.workItem(selected.id);
-      if (!alive.current) return;
+      if (!alive.current || generation !== openingGeneration.current) return;
       setItem(saved);
       setTitle(saved.title);
       setInstructions(saved.instructions);
@@ -124,6 +141,8 @@ export function IndependentWork({
       setStatus(saved.status);
       setConflict(false);
       setEditing(true);
+      handledOpenItem.current = saved.id;
+      callbacks.current.onItemOpened?.(saved.id);
     } catch (failure) {
       if (alive.current) setError(humanError(failure));
     } finally {
@@ -132,24 +151,55 @@ export function IndependentWork({
   };
 
   useEffect(() => {
-    if (!initialItemId || loading || handledOpenItem.current === initialItemId)
+    const previousId = previousRouteId.current;
+    previousRouteId.current = initialItemId || "";
+    if (!initialItemId) {
+      handledOpenItem.current = "";
+      if (routeControlled && previousId) {
+        openingGeneration.current += 1;
+        setEditing(false);
+        setItem(null);
+        setAssociationItem(null);
+        setBusy(false);
+        setError("");
+        setNotice("");
+      }
+      return;
+    }
+    if (loading || handledOpenItem.current === initialItemId)
       return;
     handledOpenItem.current = initialItemId;
+    const generation = ++openingGeneration.current;
+    setBusy(true);
+    setError("");
+    setNotice("");
     domainApi
       .workItem(initialItemId)
-      .then((found) => {
-        if (alive.current) void open(found);
+      .then((saved) => {
+        if (!alive.current || generation !== openingGeneration.current || routeItemId.current !== initialItemId) return;
+        setItem(saved);
+        setTitle(saved.title);
+        setInstructions(saved.instructions);
+        setCriteria(saved.acceptance_criteria);
+        setStatus(saved.status);
+        setConflict(false);
+        setEditing(true);
       })
       .catch((failure) => {
-        if (alive.current) setError(humanError(failure));
+        if (alive.current && generation === openingGeneration.current && routeItemId.current === initialItemId)
+          setError(humanError(failure));
       })
       .finally(() => {
-        onInitialItemHandled();
+        if (alive.current && generation === openingGeneration.current && routeItemId.current === initialItemId) {
+          setBusy(false);
+          callbacks.current.onInitialItemHandled();
+        }
       });
-  }, [initialItemId, loading, onInitialItemHandled]);
+  }, [initialItemId, loading, routeControlled]);
 
   const create = () => {
     if (!canLeave()) return;
+    openingGeneration.current += 1;
     setItem(null);
     setTitle("");
     setInstructions("");
@@ -192,7 +242,12 @@ export function IndependentWork({
         ...list.filter((existing) => existing.id !== saved.id),
       ]);
       setConflict(false);
-      setNotice("任务已保存");
+      if (routeControlled) callbacks.current.onItemSaved?.(saved.id);
+      else setNotice("任务已保存");
+      if (!item) {
+        handledOpenItem.current = saved.id;
+        callbacks.current.onItemOpened?.(saved.id);
+      }
     } catch (failure) {
       if (!alive.current) return;
       const stale = failure instanceof ApiError && failure.status === 409;
@@ -254,6 +309,7 @@ export function IndependentWork({
                 value={title}
                 disabled={busy}
                 onChange={(event) => {
+                  callbacks.current.onItemEdited?.();
                   setTitle(event.target.value);
                   setNotice("");
                 }}
@@ -267,6 +323,7 @@ export function IndependentWork({
                 value={instructions}
                 disabled={busy}
                 onChange={(event) => {
+                  callbacks.current.onItemEdited?.();
                   setInstructions(event.target.value);
                   setNotice("");
                 }}
@@ -282,6 +339,7 @@ export function IndependentWork({
                 value={criteria}
                 disabled={busy}
                 onChange={(event) => {
+                  callbacks.current.onItemEdited?.();
                   setCriteria(event.target.value);
                   setNotice("");
                 }}
@@ -292,6 +350,7 @@ export function IndependentWork({
                 value={status}
                 disabled={busy}
                 onChange={(event) => {
+                  callbacks.current.onItemEdited?.();
                   setStatus(event.target.value as ManualTaskStatus);
                   setNotice("");
                 }}
@@ -311,6 +370,7 @@ export function IndependentWork({
                     setEditing(false);
                     setError("");
                     setNotice("");
+                    callbacks.current.onItemClosed?.();
                   }
                 }}
               >
@@ -635,6 +695,7 @@ export function Work(
   props: WorkspaceProps & {
     section: string;
     navigate: (section: string) => void;
+    watchRun?: WorkspaceProps["openRun"];
   },
 ) {
   const { overview, section, navigate } = props;
@@ -710,7 +771,7 @@ const blankProposal = {
   acceptance_criteria: "",
   material_id: "",
 };
-function Proposals({ overview, action, busy, openRun }: WorkspaceProps) {
+function Proposals({ overview, action, busy, watchRun }: WorkspaceProps & { watchRun?: WorkspaceProps["openRun"] }) {
   const [editing, setEditing] = useState<Partial<Proposal>>();
   const [goal, setGoal] = useState(overview.project.goal);
   const [materialId, setMaterialId] = useState("");
@@ -738,7 +799,7 @@ function Proposals({ overview, action, busy, openRun }: WorkspaceProps) {
                 materialId || undefined,
               ),
             );
-            if (run) openRun(run);
+            if (run) watchRun?.(run);
           }}
         >
           <div className="form-grid">
@@ -972,9 +1033,10 @@ function Tasks({
   action,
   busy,
   openRun,
+  watchRun,
   executionEnabled,
   networkExecutionEnabled,
-}: WorkspaceProps) {
+}: WorkspaceProps & { watchRun?: WorkspaceProps["openRun"] }) {
   const [permissions, setPermissions] = useState<Record<string, 0 | 1>>({});
   const [networkGrants, setNetworkGrants] = useState<Record<string, boolean>>(
     {},
@@ -1066,7 +1128,7 @@ function Tasks({
                             networkEnabled,
                           ),
                         );
-                        if (run) openRun(run);
+                        if (run) watchRun?.(run);
                       }}
                     >
                       {active ? "已有活动运行" : "启动 Codex 执行"}

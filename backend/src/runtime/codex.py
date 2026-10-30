@@ -8,8 +8,9 @@ import sys
 from pathlib import Path
 from uuid import uuid4
 
-from src.config import settings
+from src.config import ROOT, settings
 from src.errors import AppError
+from src.runtime.python_launch import service_python
 
 
 def executable_path(configured: str | None = None) -> Path:
@@ -56,8 +57,23 @@ def shell_environment(source: dict[str, str] | None = None) -> dict[str, str]:
     return {key: value for key, value in source.items() if key.upper() in allowed}
 
 
-def permissions_profile(workspace: Path, *, writable: bool = True, network_enabled: bool = False) -> dict:
+def permissions_profile(workspace: Path, *, writable: bool = True, network_enabled: bool = False, configuration=None) -> dict:
+    configuration = configuration or settings
+    workspace = workspace.resolve()
+    data_dir = configuration.data_dir.resolve()
+    private = {ROOT / "data", ROOT / "backend" / "data", data_dir, ROOT / ".env", ROOT / "backend" / ".env", Path.home() / ".codex"}
+    if os.environ.get("CODEX_HOME"):
+        private.add(Path(os.environ["CODEX_HOME"]))
+    private = {path.resolve() for path in private}
+    for path in private:
+        if workspace == path or path.is_relative_to(workspace):
+            raise AppError("unsafe_workspace", "Task workspace cannot reopen a private root.", 403)
+        if workspace.is_relative_to(path):
+            scratch = data_dir / "scratch"
+            if not workspace.is_relative_to(scratch) or workspace == scratch:
+                raise AppError("unsafe_workspace", "Task workspace must be a single scratch task, outside private control.", 403)
     roots = {
+        ":root": "read",
         ":minimal": "read",
         str(Path(sys.base_prefix).resolve()): "read",
         str(Path(sys.prefix).resolve()): "read",
@@ -74,7 +90,9 @@ def permissions_profile(workspace: Path, *, writable: bool = True, network_enabl
         shell_root = Path(shell).resolve().parent
         if shell_root != Path(shell_root.anchor):
             roots[str(shell_root)] = "read"
-    roots[str(workspace.resolve())] = "write" if writable else "read"
+    roots.update({str(path): "deny" for path in private})
+    roots[str(workspace)] = "write" if writable else "read"
+    roots[str(workspace / ".env")] = "deny"
     return {
         "filesystem": roots,
         "network": {"enabled": network_enabled, "allow_local_binding": network_enabled},
@@ -122,6 +140,11 @@ class CodexClient:
         self.diagnostics = ""
 
     async def start(self) -> None:
+        if os.name == "nt":
+            try:
+                service_python()
+            except RuntimeError as exc:
+                raise AppError("python_launch_unverified", str(exc), 503) from exc
         self.control_dir.mkdir(parents=True, exist_ok=True)
         home = self.control_dir / "codex-home"
         home.mkdir(exist_ok=True)
@@ -141,7 +164,7 @@ class CodexClient:
             "shell_environment_policy.exclude": ["*KEY*", "*TOKEN*", "*SECRET*", "CODEX_HOME"],
             "shell_environment_policy.set": shell_environment(),
             "permissions.learning_os": permissions_profile(
-                self.workspace, writable=self.writable, network_enabled=self.network_enabled
+                self.workspace, writable=self.writable, network_enabled=self.network_enabled, configuration=self.settings
             ),
             "default_permissions": self.permission_profile,
             "approval_policy": "on-request",

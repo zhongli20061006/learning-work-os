@@ -82,6 +82,8 @@ export type Focus =
   | { kind: "practice"; practice_id: string }
   | { kind: "task"; task_id: string };
 export interface Session extends Entity {
+  lifecycle_state?: "active" | "archived" | "redacted";
+  lifecycle_revision?: number;
   project_id: string;
   space_id: string;
   title: string;
@@ -108,6 +110,7 @@ export interface SessionMessage extends Entity {
   seq: number;
   role: string;
   content: string;
+  request_id?: string | null;
   run_id?: string;
   context_snapshot?: Snapshot;
 }
@@ -135,6 +138,7 @@ export interface GraphEdge {
   kind: "contains" | "prerequisite";
 }
 export interface GraphVersion extends Entity {
+  planning_managed?: boolean;
   graph_id: string;
   version: number;
   status: string;
@@ -163,6 +167,12 @@ export interface LearningAssociation extends Entity {
   space_id: string | null;
   project_title: string;
   space_name: string | null;
+}
+export interface LearningNodeResource extends Entity {
+  node_id: string;
+  title: string;
+  url: string;
+  revision: number;
 }
 export interface WorkAssociation extends Entity {
   task_id: string;
@@ -230,21 +240,24 @@ export interface MasteryDetail {
   proposals: MasteryProposal[];
 }
 export interface Practice extends Entity {
+  interaction_config?: { schema_version: number } | null;
   project_id: string;
   space_id: string;
   node_id: string | null;
   node_revision_id: string | null;
   title: string;
   instructions: string;
-  type: "coding";
+  type: "coding" | "quiz" | "writing" | "speaking" | "experiment";
   difficulty: number | null;
   source: string;
-  coding_config: { language: string; runner: string; starter_code: string };
+  coding_config: { language: string; runner: string; starter_code: string } | null;
+  node_focus?: {kind: "node"; graph_version_id: string; node_id: string; node_revision_id: string} | null;
 }
 export interface PracticeAttempt extends Entity {
   practice_id: string;
   session_id?: string | null;
-  submission: { language: string; code: string };
+  submission: { language?: string; code?: string; text?: string };
+  assessment?: Assessment | null;
   run_id: string;
   status: string;
   stdout: string;
@@ -281,7 +294,7 @@ export interface DomainArtifact extends Entity {
   title: string;
   status: "draft" | "accepted";
   visibility: "run_only" | "project";
-  current_version: ArtifactVersion | null;
+  current_version?: ArtifactVersion | null;
 }
 export type SharedContentKind =
   | "material"
@@ -372,4 +385,11 @@ export interface NavigatorResult {
   recommendations?: NavigatorSuggestion[];
   fingerprint?: Record<string, unknown>;
   is_stale: boolean;
+}
+
+export interface SessionLifecycle {
+  state: "active" | "archived" | "redacted";
+  revision: number;
+  session_revision: number;
+  session_status: string;
 }

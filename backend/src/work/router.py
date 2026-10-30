@@ -298,6 +298,12 @@ async def _validate_material(session, project_id, material_id):
         material = await require_entity(session, Material, material_id)
         if material.project_id != project_id:
             raise AppError("CONTEXT_UNAVAILABLE", "Material belongs to another project.", 404)
+        if str(material.source_path).startswith("upload:"):
+            raise AppError(
+                "UPLOADED_SOURCE_NOT_WRITABLE",
+                "Uploaded materials are read-only and cannot be used as a Work Coding source.",
+                409,
+            )
         await require_content_access(session, "material", material, action="reference")
         return material
     return None

@@ -13,6 +13,7 @@ import type {
   GraphVersion,
   LearningAssociation,
   LearningItem,
+  LearningNodeResource,
   WorkAssociation,
   WorkItem,
   ManualTaskStatus,
@@ -32,6 +33,7 @@ import type {
   SharedContentDetail,
   ContentAssociation,
   LifecycleImpact,
+  SessionLifecycle,
 } from "./domainTypes";
 import type {
   FileContent,
@@ -111,8 +113,8 @@ export const domainApi = {
   learningItems: () => request<LearningItem[]>("/learning-items"),
   createLearningItem: (data: { title: string; goal: string }) =>
     request<LearningItem>("/learning-items", "POST", data),
-  learningItem: (itemId: string) =>
-    request<LearningItem>(`/learning-items/${id(itemId)}`),
+  learningItem: (itemId: string, signal?: AbortSignal) =>
+    request<LearningItem>(`/learning-items/${id(itemId)}`, "GET", undefined, signal),
   updateLearningItem: (
     item: LearningItem,
     data: { title: string; goal: string },
@@ -121,9 +123,10 @@ export const domainApi = {
       ...data,
       expected_revision: item.revision,
     }),
-  learningAssociations: (itemId: string) =>
+  learningAssociations: (itemId: string, signal?: AbortSignal) =>
     request<LearningAssociation[]>(
       `/learning-items/${id(itemId)}/associations`,
+      "GET", undefined, signal,
     ),
   createLearningAssociation: (
     itemId: string,
@@ -137,6 +140,24 @@ export const domainApi = {
   deleteLearningAssociation: (itemId: string, associationId: string) =>
     request<void>(
       `/learning-items/${id(itemId)}/associations/${id(associationId)}`,
+      "DELETE",
+    ),
+  nodeResources: (nodeId: string, signal?: AbortSignal) =>
+    request<LearningNodeResource[]>(`/nodes/${id(nodeId)}/resources`, "GET", undefined, signal),
+  createNodeResource: (nodeId: string, data: {title?: string; url: string}) =>
+    request<LearningNodeResource>(`/nodes/${id(nodeId)}/resources`, "POST", data),
+  updateNodeResource: (
+    nodeId: string,
+    resource: LearningNodeResource,
+    data: {title?: string; url?: string},
+  ) => request<LearningNodeResource>(
+    `/nodes/${id(nodeId)}/resources/${id(resource.id)}`,
+    "PATCH",
+    {...data, expected_revision: resource.revision},
+  ),
+  deleteNodeResource: (nodeId: string, resource: LearningNodeResource) =>
+    request<void>(
+      `/nodes/${id(nodeId)}/resources/${id(resource.id)}?expected_revision=${resource.revision}`,
       "DELETE",
     ),
   workAssociations: (itemId: string) =>
@@ -155,12 +176,24 @@ export const domainApi = {
       `/work-items/${id(itemId)}/associations/${id(associationId)}`,
       "DELETE",
     ),
-  overview: (projectId: string) =>
-    request<DomainOverview>(`/projects/${id(projectId)}/overview`),
+  overview: (projectId: string, signal?: AbortSignal) =>
+    request<DomainOverview>(`/projects/${id(projectId)}/overview`, "GET", undefined, signal),
   lifecycleImpact: (projectId: string, operation = "request_delete") =>
     request<LifecycleImpact>(`/projects/${id(projectId)}/lifecycle-impact?operation=${id(operation)}`),
   spaceLifecycleImpact: (spaceId: string, operation = "request_delete") =>
     request<LifecycleImpact>(`/spaces/${id(spaceId)}/lifecycle-impact?operation=${id(operation)}`),
+  projectLifecycle: (projectId: string, data: {state: string; expected_lifecycle_revision: number; dependency_digest: string}) =>
+    request<DomainOverview["project"]>(`/projects/${id(projectId)}/lifecycle`, "POST", data),
+  spaceLifecycle: (spaceId: string, data: {state: string; expected_lifecycle_revision: number; dependency_digest: string}) =>
+    request<Space>(`/spaces/${id(spaceId)}/lifecycle`, "POST", data),
+  sessionLifecycle: (sessionId: string) =>
+    request<SessionLifecycle>(`/sessions/${id(sessionId)}/lifecycle`),
+  sessionLifecycleImpact: (sessionId: string, operation = "archive") =>
+    request<LifecycleImpact>(`/sessions/${id(sessionId)}/lifecycle-impact?operation=${id(operation)}`),
+  changeSessionLifecycle: (sessionId: string, data: {state: string; expected_revision: number; expected_session_revision?: number; dependency_digest: string}) =>
+    request<SessionLifecycle>(`/content-lifecycle/session/${id(sessionId)}`, "POST", data),
+  renameSession: (sessionId: string, data: {title: string; expected_revision: number}) =>
+    request<Session>(`/sessions/${id(sessionId)}`, "PATCH", data),
   spaces: (projectId: string) =>
     request<Space[]>(`/projects/${id(projectId)}/spaces`),
   createSpace: (
@@ -184,8 +217,8 @@ export const domainApi = {
     }),
   spaceSessions: (spaceId: string) =>
     request<Session[]>(`/spaces/${id(spaceId)}/sessions`),
-  session: (sessionId: string) =>
-    request<SessionDetail>(`/sessions/${id(sessionId)}`),
+  session: (sessionId: string, signal?: AbortSignal) =>
+    request<SessionDetail>(`/sessions/${id(sessionId)}`, "GET", undefined, signal),
   resumeSession: (session: Session) =>
     request<SessionDetail>(`/sessions/${id(session.id)}/resume`, "POST", {
       expected_revision: session.revision,
@@ -198,8 +231,8 @@ export const domainApi = {
       ...data,
       expected_revision: session.revision,
     }),
-  messages: (sessionId: string) =>
-    request<SessionMessage[]>(`/sessions/${id(sessionId)}/messages`),
+  messages: (sessionId: string, signal?: AbortSignal) =>
+    request<SessionMessage[]>(`/sessions/${id(sessionId)}/messages`, "GET", undefined, signal),
   send: (
     session: Session,
     content: string,
@@ -221,9 +254,9 @@ export const domainApi = {
         expected_draft_revision,
       },
     ),
-  draft: (sessionId: string, kind: string, targetId: string) =>
+  draft: (sessionId: string, kind: string, targetId: string, signal?: AbortSignal) =>
     request<Draft>(
-      `/sessions/${id(sessionId)}/drafts/${id(kind)}/${id(targetId)}`,
+      `/sessions/${id(sessionId)}/drafts/${id(kind)}/${id(targetId)}`, "GET", undefined, signal,
     ),
   saveDraft: (
     sessionId: string,
@@ -245,8 +278,8 @@ export const domainApi = {
     }),
   graph: (spaceId: string) =>
     request<GraphDetail>(`/spaces/${id(spaceId)}/graph`),
-  graphVersions: (graphId: string) =>
-    request<GraphVersion[]>(`/graphs/${id(graphId)}/versions`),
+  graphVersions: (graphId: string, signal?: AbortSignal) =>
+    request<GraphVersion[]>(`/graphs/${id(graphId)}/versions`, "GET", undefined, signal),
   candidate: (graphId: string, data: GraphCandidate) =>
     request<GraphVersion>(`/graphs/${id(graphId)}/versions`, "POST", data),
   generateGraph: (
@@ -324,6 +357,12 @@ export const domainApi = {
     request<Practice>(`/practices/${id(practiceId)}`),
   createPractice: (spaceId: string, data: Record<string, unknown>) =>
     request<Practice>(`/spaces/${id(spaceId)}/practices`, "POST", data),
+  generateNodePractice: (nodeId: string, data: {space_id: string; graph_version_id: string; node_revision_id: string; request_id: string; interaction?: boolean}) =>
+    request<Run>(`/nodes/${id(nodeId)}/practices/generate`, "POST", data),
+  reviewPractice: (practiceId: string, text: string, request_id: string, session_id?: string) =>
+    request<{attempt: PracticeAttempt; run: Run}>(`/practices/${id(practiceId)}/attempts`, "POST", {
+      mode: "ai_review", submission: {text}, request_id, session_id, network_enabled: false,
+    }),
   practiceSolution: (practiceId: string) =>
     request<{ solution: string }>(`/practices/${id(practiceId)}/solution`),
   attempts: (practiceId: string) =>
@@ -382,7 +421,7 @@ export const domainApi = {
     ),
   generateProposal: (
     projectId: string,
-    data: { goal: string; material_id: string; space_id: string },
+    data: { goal: string; material_id: string | null; space_id: string },
   ) =>
     request<Run>(
       `/projects/${id(projectId)}/proposals/generate`,

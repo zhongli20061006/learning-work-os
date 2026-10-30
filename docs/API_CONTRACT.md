@@ -1,6 +1,77 @@
 # Learning OS v0.3 API 契约
 
-2026-10-12 当前合同：S1–S6 技术实施与正式切换已有证据，源码与正式库 head 为 `20261012_0014_content_lifecycle`。本轮三项缺陷已修复并自动验证，待最终用户产品验收。2026-10-13 已按用户授权重启正式 8000 的 API/Worker，新合同现在也在正式验收进程生效；保留现有正式数据。证据见 [VERIFICATION.md](VERIFICATION.md)，授权/验收记录见[活动计划](superpowers/plans/2026-10-09-v0.3-domain-upgrade.md)。真实 Python/Coder/Apply 仍禁用，本轮无付费模型调用。
+## v0.3.3 B2 上传资料库、解析结果与节点关联（2026-10-25；技术完成，待统一验收）
+
+B2 新增 `material_document`、`material_parse_result`、`material_request`、`learning_node_material` 四表，迁移 head 为 `20261025_0018_material_library`，只新增表和索引；downgrade 因用户上传原件、解析结果、链接和回执不可逆而明确拒绝。单文件/目录原件位于 `data/materials/<id>/original/...`，不可变结果位于 `data/materials/<id>/results/<result_id>.json`，上传 Material 标识为 `source_path=upload:<material_id>`。
+
+| 方法与路径 | 请求与语义 |
+| --- | --- |
+| `POST /spaces/{id}/materials/uploads` | 受认证 multipart：`kind=file\|directory,request_id,name,paths` 加重复 `files`。临时区校验后原子归入资料目录。文本/代码 1 MB、图片 10 MB 且 2000 万像素、PDF/OOXML 25 MB、目录 2000 件/20 MB、HTTP 30 MB；拒绝 HTML/SVG/未知二进制、畸形文件、宏和 zip bomb。同 request_id 重放返回原结果，改载荷 409。 |
+| `GET /spaces/{id}/materials/library?include_deleted=false` | reading 门控资料库；可显式列出已删除元数据。每项附安全 document、文件、链接数、生命周期状态；永不返回 source_path/snapshot_path/manifest/analysis。 |
+| `GET /materials/{id}/document?space_id=` | 安全 document 与文件清单。读取需 active Project/Space、reading capability 和 SpaceMaterial 成员关系。 |
+| `GET\|HEAD /materials/{id}/original?space_id=` | 单文件原件，支持 Range/HEAD；目录返回 409 `DIRECTORY_ORIGINAL_MULTIPLE`。 |
+| `GET\|HEAD /materials/{id}/original/files/{path}?space_id=` | 目录内单件原件；路径必须在不可变 manifest 内，读取前复核 SHA-256，不一致 409 `MATERIAL_CHANGED`。 |
+| `GET /materials/{id}/parse-results` | 逐件、不可变解析结果；旧结果永久保留，当前指针只指向一个成功结果。 |
+| `POST /materials/{id}/parse` | `{space_id,request_id}`；创建非模型 Run `material_parse`，本机复核原件后写不可变结果，不调用 Gateway、不写 Usage、不执行文件。逐件返回可读/跳过/不支持及稳定原因；PDF/Office/图片当前如实标 unsupported，留给 B3/B4。 |
+| `GET /spaces/{id}/material-requests/{operation}/{request_id}` | upload/parse/link/unlink 幂等回执；绑定请求哈希和结果引用，不因后续删除或重建而重放旧副作用。 |
+| `GET /materials/{id}/lifecycle-impact?operation=delete\|restore` | 只读预览原件/结果 SHA-256、节点链接、生命周期 revision、blockers 与依赖 digest；原件或结果异常时阻止恢复。 |
+| `POST /content-lifecycle/material/{id}` | 复用生命周期写入口，要求 `state=active\|deleted,expected_revision,dependency_digest`。删除不物理删除原件、结果、链接或回执，正文不可读；恢复保留原节点链接。 |
+| `GET /nodes/{id}/materials` | 精确节点版本上下文中的上传资料关联；已删除资料不返回正文。 |
+| `POST /nodes/{id}/materials` | `{material_id,request_id,expected_revision}`；reading/active/可读引用校验，集合 revision 单调；重复关联同资料 409 `MATERIAL_ALREADY_LINKED`。 |
+| `POST /nodes/{id}/materials/{link_id}/unlink` | 只删除该 link 行，不删除资料或其他节点链接；旧回执不能删除后来新建的 link。 |
+
+Project/Space overview、shared-content 和旧 Material 消费者均使用不含宿主路径的天安全 DTO。旧 Material 文本快照仍兼容；B2 二进制原件必须走 original 路由。移除 reading capability 时若仍有 Material 文档或节点链接返回 409。Work Coding/Apply 对上传 Material 返回 409 `UPLOADED_SOURCE_NOT_WRITABLE`，阅读权限不扩大为写回权限。备份须同时覆盖数据库、原件、不可变结果和回执；第二目录恢复需校验 DB 完整性、外键、文件哈希、当前结果和节点链接。
+
+## v0.3.3 B1 历史范围过滤与页面地址合同（2026-10-25；技术完成，待统一验收）
+
+`GET /history` 新增可选 `project_id`、`space_id` 查询参数。`space_id` 必须同时带 `project_id`; 两者须属于当前默认 Workspace 且 Space 须属于该 Project, 否则分别返回 404/422。过滤在排序和分页前执行, 游标 payload 绑定 `type,q,sort,project_id,space_id`; 使用另一组过滤条件重放游标返回 400。GET 仍不写最近访问、不建 Snapshot/Run/Usage、不改 Session 状态。`type=learning` 的真实覆盖边界不变, B1 不用它冒充完整练习证据。
+
+页面地址由前端唯一 owner 生成和校验: Learning 主入口为 `tab=overview|map|records|memory`; 独立工作区为 `tab=resources|practice`; 路线共创为 `tab=map&mode=planning`。旧 `tab=planning` 规范化为后者, 旧 `tab=reading` 规范化为 `tab=resources`。节点深链保留 `node`+`version`; 只有显式 `session` 才恢复原 Tutor; resources 的 `material`+`path` 仍由后端归属/清单验证, URL 本身不授予访问。未知、重复或跨能力组合返回地址错误, 不选择最近对象或第一条替代。Work 的 session/work/resources/memory 旧入口保持可访问。
+
+## v0.3.1 F2/F3 修复合同（2026-10-18；统一验收待定）
+
+`POST /nodes/{node_id}/practices/generate`接收`space_id,graph_version_id,node_revision_id,request_id`，精确校验同Project/Space已确认版本节点并返回201 Run（`node_practice_generate`）。新Run成功结果含`practice_id,title,type`；请求ID在项目和用途内幂等，改变同ID载荷返回409。题型限coding/quiz/writing，不自动创建Python运行配置。生成/点评快照和模型输入均不注入记忆。
+
+`POST /practices/{id}/attempts`新增显式`mode=ai_review`，提交`submission={text},request_id,network_enabled=false`及可选同Space Session。返回201 `{attempt,run}`，Run用途`practice_review`；成功持久化未确认`tutor_evaluation`，findings含`summary,strengths,improvements,next_steps,limitations`，不修改掌握度。点评使用原出题快照和已存题目，不改用当前节点目标。默认mode仍为`python_tests`，原Python提交合同不变；缺少真实Python unittest Config返回422。`GET /practices/{id}/attempts`逐项附可空`assessment`；2026-10-23修复后仅返回当前合法可读的条目，Attempt或其Assessment来源正文已关闭的整条记录被过滤，不阻断其他历史，全部隐藏时返回200空列表。错误归属或Run/快照关系不匹配仍拒绝，不改写底层历史。Practice DTO的`coding_config`可空、`node_focus`为可验证的原节点精确版本或null。
+
+`GET /sessions/{id}/lifecycle`返回`state,revision,session_revision,session_status`；`GET /sessions/{id}/lifecycle-impact?operation=archive|request_delete`只读预览；归档/恢复均使用archive，正文隐藏使用request_delete。唯一写入口仍是`POST /content-lifecycle/session/{id}`，新管理UI提交`state,expected_revision,expected_session_revision,dependency_digest`。active→archived可原子暂停无阻断活动Session；archived→active恢复台账但保持业务paused/completed；archived→redacted关闭正文不可页面恢复。旧未传Session revision调用继续遵守原S5限制。名称独立PATCH只改title并校验revision，可管理归档/完成会话；redacted拒绝改名。Session GET/list附只读生命周期投影。
+
+历史Session条目新增`lifecycle_state,lifecycle_revision,session_revision,session_status`。redacted仅保留标题、来源、日期及状态元数据，无正文/继续路由；关联Run正文继续由原可见性规则保护。Project/Space管理复用原impact和POST lifecycle；UI删除仅标记`deleted_pending`并可恢复到archived，不调用物理DELETE，不表示最终逻辑删除或GC已完成。
+
+
+## v0.3.1 U2 历史只读聚合（2026-10-16）
+
+`GET /history`沿用现有`X-Learning-OS-Control`认证，读取默认Workspace中的独立LearningGraph、Session、Task、ExecutionRun及满足project可见性的Artifact；不新增历史实体、表或迁移。参数：`type=all|learning|work|session|task|run|artifact`（默认`all`）、`q`（默认空，最多200字）、`sort=created_at_desc|created_at_asc|updated_at_desc|updated_at_asc`（默认创建时间倒序）、`cursor`（最多2048字）及`limit`（默认30，1–100）。响应为`{items,next_cursor}`；条目含`id,type,title,status,created_at,updated_at,origin,relations,detail_target,can_continue`。游标按当前type/query/sort绑定，并以规范化时间、type和id稳定排序。
+
+`learning`筛选Learning条目与可明确判定的Learning Session；`work`筛选Work Session与Task；`session`包含Learning、Work和通用Session。混合能力Space不强行分类。搜索只针对可见标题、目标、类型/状态、来源/关系名称及安全标签，不匹配Session正文/summary、Task instructions或Run输入/结果/错误。Session、Task、Run及Artifact继续应用既有Workspace和生命周期可见性；run-only成果不返回。Run条目只提供只读详情目标与原来源，不通过此接口触发resume、审批或Apply；详情调用现有Run读取界面。GET不记录最近访问、不建Snapshot/Run/Usage，不修改会话状态。
+
+Learning Session若保存了有效的节点Focus，`detail_target`额外给出`node_id`和`graph_version_id`；它们只在同Project/Space、同一已确认地图版本的节点成员关系成立且可选revision匹配时返回。旧Focus可以缺少`node_revision_id`，服务端仍按已确认版本成员关系定位；若Focus缺失或校验失败，目标保持普通Learning Session/Space路由，不猜测替代节点。此投影只读，不更新Focus或数据库记录。
+
+Settings的“历史与运行记录”只消费此接口；模型/API Key、预算/用量、执行环境仍消费现有配置接口。Key仍由现有设置合同返回非明文配置状态；前端不展示原始响应值，留空保存继续沿用既有密钥保留规则。本批不新增API Key存储或配置来源。
+
+## v0.3.1 U1 旧焦点只读表示（2026-10-15）
+
+Session 响应和概览列表的 `current_focus`、详情顶层 `focus` 使用同一纯解析输出。旧持久化 `type:"node"` 转为响应 `kind:"node"`，保留原 ID 与其他字段；已含 kind 时以 kind 为准，不修改数据库历史值。继续/发送仍经过原节点、版本和归属验证；GET 不调用 freeze_context，不生成 ContextSnapshot、Run、Usage 或恢复暂停 Session。本批不新增 HTTP 端点、表或迁移；导航查询地址属于前端页面合同，不替代 API 对象权限。
+
+## v0.3.1 U4 聊天 Run 进度投影（2026-10-16）
+
+`GET /runs/{id}`及`GET /sessions/{id}`的`runs`仅对`kind=chat`附加`progress: {generation_started: boolean}`。该布尔值只表示持久化RunEvent中是否存在真实`text_delta`，不返回事件正文或payload；它不代表模型内部思考，也不推断工具执行。queued/running/终态继续沿用Run的持久化status，SSE断开不等同于Run失败；chat没有真实工具开始/结束事件时，接口不提供工具执行状态。该投影无表/迁移，不改变Run事件、取消或重试合同。
+
+## 桌面启动与退出（2026-10-14）
+
+以下接口沿用 `X-Learning-OS-Control` 与 Origin 边界；Run Bearer 不能调用。无需数据库迁移。
+
+| 方法与路径 | 请求与语义 |
+| --- | --- |
+| `GET /runtime/lifecycle` | `{managed,closing,pending_runs}`；受控实例另带非凭据 `instance_id`，供启动器核对同一实例。计数仅 queued/running/awaiting_approval；awaiting_review 不在退出取消范围。 |
+| `POST /runtime/shutdown` | 空对象 `{}`，额外字段（含 PID/命令）拒绝 422。有效受控实例返回 202 `{status:"stopping"}`，先关闭新动作准入，事务取消待执行 Run，提交后向本实例 Worker 发私有停止信号；重复请求幂等。无启动器或实例身份失效返回 409 `LAUNCHER_REQUIRED`，无认证 401，跨站 403。202 仅代表接受请求，不是进程终止证据。 |
+
+退出期间新写请求返回 503 `APPLICATION_STOPPING`；管理读取/health 与重复退出保留到 API 最后停止。
+启动器先让 Worker 取消清理，再停止 API 并清理所属句柄；限时退出后对晚到排队/活动记录收尾，
+保留 completed/awaiting_review 成果、用量和未知费用预留。退出信号、实例身份与清理记录只在私有
+control；API 不接收客户端指定进程。前端接收 202 后卸载轮询工作区，退出页面不触发模型或 Apply。
+
+2026-10-12 当前合同：S1–S6 技术实施与正式切换已有证据，源码与正式库 head 为 `20261012_0014_content_lifecycle`。本轮三项缺陷已修复并自动验证，待最终用户产品验收。2026-10-13 已按用户授权重启正式 8000 的 API/Worker，新合同现在也在正式验收进程生效；保留现有正式数据。证据见 [VERIFICATION.md](VERIFICATION.md)，授权/验收记录见[活动计划](superpowers/plans/2026-10-09-v0.3-domain-upgrade.md)。后续 C 正式同步已验证原生手工 Python；收费 Coder/Apply 未验证，本次桌面批次无付费模型调用。
 
 0009–0012 的初次验证使用隔离数据库，随后经 S6 受控升级正式库至 0014；普通启动仍拒绝隐式升级已有库。下方历史批次描述不能替代本轮运行证据。
 
@@ -113,6 +184,10 @@ DTO 为 `id,title,instructions,acceptance_criteria,status,workspace_id,project_i
 
 focus 是由服务端验证并规范化的 `space`、`node`、`material`、`practice` 或 `task`。消息和执行快照不可变，迟到回答仍属于提交时的 Session 焦点。一个 Session 同时最多一个活动聊天 Run；浏览器退出不结束 Session。
 
+2026-10-14 R1 复用上述草稿接口：AI 方案目标是 `message_composer/proposal_request`，普通聊天仍是 `message_composer/default`，不新增 kind、端点或 Schema。首次无草稿会话时仅在用户点击保存后 POST 创建当前 Work Space 会话，再 PUT 目标；创建 ACK 已返回而 PUT 失败时重试复用已知会话。客户端恢复前确认会话的 Project/Space，PUT 仍使用 `expected_revision`；409 保留文本，延迟响应不覆盖请求后新输入。会话创建本身的响应完全丢失尚不具幂等保证，不将 PUT 重试保护扩大为该保证。Proposal 创建/生成的 `material_id` 继续可空；Coding 仍校验材料快照。
+
+2026-10-15 R2 主辅面板复用不同 Session 的 `message_composer/default`；方案目标仍为独立 target。客户端核对 detail 的 Project/Space 后才读取消息/草稿，主辅同屏排除相同 ID；这只是 UI 上下文保护，服务端身份与归属校验不变。辅助发送使用现有 `request_id`、Session revision 与草稿 revision；重试不确定的同一消息复用 request_id。草稿 409 停止自动重试并保留文本，用户确认后可重新读取。打开/收起面板、刷新恢复不调用模型或 POST resume；辅助暂停会话须显式恢复，完成会话只读。新增的 AbortSignal 参数仅为前端 GET 取消，不改变接口响应或后端授权。
+
 ## Learning Graph、能力与证据
 
 | 方法与路径 | 语义 |
@@ -132,6 +207,14 @@ nodes 的 `client_key` 只在单次传输中有效，GET 返回 `client_key = no
 S2-A 当前作用域：`general` 或 `project:<UUID>`；省略、null 或空字符串时使用节点原所属 Project。非法格式返回 `422 INPUT_INVALID`；其他 Project（包括同 Workspace 的其他 Project）返回 `404 NOT_FOUND`。同 Project 各 Space 共用状态。图版本响应的节点掌握摘要返回节点原 Project 的 `scope`；自评审计的 `findings.scope` 记录所写作用域。当前实现支持通用与节点原 Project 分离，尚不支持任意关联 Project 的状态矩阵；不能把其他 Project 的 404 当作该产品目标已交付。
 
 模型生成使用同一候选 DTO；不能指定 `competency_version`。每个候选保存实际生成时的 `base_version_id`，完成后不自动确认。新目标能力版本默认 unknown。
+
+## v0.3.1 U5-A 节点网页资料
+
+节点网页链接由稳定`node_id`关联，不绑定某个Session或节点版本。`GET /nodes/{id}/resources`列出可见节点的链接；`POST`提交`{url,title?}`并返回已保存链接，未提供标题时使用URL主机名；`PATCH /nodes/{id}/resources/{resource_id}`提交可选`url`/`title`和必需`expected_revision`；`DELETE`使用`?expected_revision=N`。写操作需节点所属Project处于active，版本不匹配返回409；同节点重复规范化URL返回409。不存在或不可见节点返回404，额外归属字段拒绝422。
+
+URL只接受HTTP(S)、无userinfo且有效主机名；本机/环回/私有/链路本地IP、localhost和应用自身地址拒绝。后端不请求目标URL、不读取网页内容，也不将它加入Tutor上下文。前端iframe仅授予`sandbox="allow-scripts"`，不启用同源、表单、弹窗、下载或顶层导航；外部浏览器入口始终可用。初始URL校验不构成浏览器网络沙箱，网站重定向和子资源网络请求仍受普通浏览器网络策略约束。
+
+迁移`20261016_0015_node_resources`只新增节点资料表，不回填旧链接；旧节点查询返回空列表。链接增删不改Session、Message、掌握状态、笔记或Usage。
 
 ## Practice 与 Reading
 
@@ -177,10 +260,12 @@ Proposal、Proposal Task、对应 Run、审批、运行成果及 Artifact 版本
 | `GET /projects/{id}/navigator` | 返回最近成功建议、对象指纹与 `is_stale`；无结果返回空状态。 |
 | `GET /settings`；`PUT /settings` | 读取或更新 Provider、模型、预算和价格配置；密钥结果脱敏，不保存到普通业务对象。 |
 | `GET /usage` | 按项目、任务和用途返回输入、缓存、输出用量与预算。未知成本显示 null，不当作零。 |
-| `GET /runtime/status`；`POST /runtime/probe`；`GET /health` | 查看/探测本机原生执行能力，或检查服务状态。离线与联网 readiness 分开，执行时重新验证授权。 |
+| `GET /runtime/status`；`POST /runtime/probe`；`GET /health` | 查看/探测本机原生执行能力，或检查服务状态。probe.profiles 包含 offline/readonly/online；ready 要求 offline 与 readonly 通过，network_ready 另外要求 online。probe 返回 policy_version 与非秘密 runtime 身份；worker.runtime 提供同类启动身份。指纹绑定 Python 启动上下文及策略，旧结果不能复用；执行时重新验证授权。 |
 | `POST /gateway/responses` | 独立 Run Bearer 认证的模型接口；绑定单个 Run/purpose，无通用管理权限。 |
 
 供应商限流、模型超时、预算耗尽和取消沿用 Run 状态与 Gateway 用量记账机制；失败请求不得重复计费，未知用量不得释放保留预算。
+
+2026-10-15 R1 补修：每次模型网络请求具有 180 秒总时限，覆盖等待响应头和读取响应体/SSE；持续保活不会重置期限。超时抛出 `504 provider_timeout`，Worker 将该 Run 标记 failed 并保留明确说明；已发送但未确认的用量记为 unknown_usage，额度预留继续保留，不自动重试。用户取消继续走取消路径。收到完成/失败/不完整终态事件即结束上游流并保留实际结算，不再等待连接 EOF。
 
 ## 冲突与旧 API 退役
 
@@ -231,3 +316,8 @@ Material、Session、Assessment、Artifact 分别使用 deleted、archived/redac
 - Run.error 在 Worker 持久化前脱敏并保留异常类型，GET Run 与 RunEvent/SSE 响应再次保护历史值；AppError 诊断信息保留且脱敏。不会因读取修复正式历史数据库。
 
 状态矩阵由 [DOMAIN_MODEL.md](DOMAIN_MODEL.md) 管理；入口实测范围与真实模型/原生沙箱未验证边界见 [VERIFICATION.md](VERIFICATION.md)。
+## v0.3.2增量API合同（2026-10-24；已实施，待统一人工验收）
+
+批准范围及精确字段见唯一活动计划§4.2/4.4，本节是现有API真源的增量索引。规划新增`GET/POST /graphs/{id}/planning`、`POST /graphs/{id}/planning/candidates`、`POST /graphs/{id}/planning/generate`、`POST /graphs/{id}/planning/decision`及候选选择入口；GET不写入，写操作验证expected_revision/request_id、同图同Space绑定、active基线和当前候选。既有Session消息/草稿、GraphCandidate/decision与Run合同保持；所有权限/CAS由后端复验。
+
+交互新增`GET /practices/{id}/interaction`、`GET/PUT /practices/{id}/workspace`、`POST /practices/{id}/interaction/check`、`POST /practices/{id}/assist`、`POST /practices/{id}/edit-proposals/{proposal_id}/decision`，显式`mode=interactive_review`复用attempts，node生成以显式交互请求选择新形式。只读初值revision0，不因GET创建行；保存/检查/建议/接受均校验当前版本与归属；检查request_id幂等，接受校验文件hash并原子更新。公开响应不含grading/答案；AI explain/hint/suggest_change复用Run与预算，不获得执行或自动掌握写入权限。旧API与默认模式保持，失败继续结构化AppError。接口实现和合成回归已核对，真实模型质量与产品验收仍未验证，详见 VERIFICATION。

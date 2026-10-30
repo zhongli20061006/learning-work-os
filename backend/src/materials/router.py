@@ -28,6 +28,14 @@ from src.serialization import serialize
 router = APIRouter(tags=["materials"])
 
 
+async def _require_uploaded_reading(session, material, space_id: str | None = None):
+    from src.materials.access import require_reading_space
+    from src.materials.library import is_uploaded
+
+    if is_uploaded(material):
+        await require_reading_space(session, material, space_id=space_id)
+
+
 class ImportInput(InputModel):
     path: str = Field(min_length=1, max_length=4_000)
 
@@ -125,6 +133,7 @@ async def list_files(material_id: str, session: SessionDep) -> list[dict]:
     material = await require_entity(session, Material, material_id)
     await require_owned_project(session, material.project_id)
     await require_content_access(session, "material", material)
+    await _require_uploaded_reading(session, material)
     return [
         {key: value for key, value in entry.items() if key != "analysis"}
         for entry in material.manifest.values()
@@ -136,6 +145,7 @@ async def read_file(material_id: str, path: str, session: SessionDep) -> dict:
     material = await require_entity(session, Material, material_id)
     await require_owned_project(session, material.project_id)
     await require_content_access(session, "material", material)
+    await _require_uploaded_reading(session, material)
     return await run_in_threadpool(service.read_snapshot_file, material, path)
 
 
@@ -146,6 +156,7 @@ async def create_annotation(material_id: str, payload: AnnotationInput, session:
     material = await require_entity(session, Material, material_id)
     await require_owned_project(session, material.project_id, active=True)
     await require_content_access(session, "material", material, action="write")
+    await _require_uploaded_reading(session, material)
     path = service.validate_lines(material, payload.path, payload.start_line, payload.end_line)
     await run_in_threadpool(service.read_snapshot_file, material, path)
     annotation = Annotation(material_id=material_id, **payload.model_dump())
@@ -159,6 +170,7 @@ async def list_annotations(material_id: str, session: SessionDep) -> list[dict]:
     material = await require_entity(session, Material, material_id)
     await require_owned_project(session, material.project_id)
     await require_content_access(session, "material", material)
+    await _require_uploaded_reading(session, material)
     annotations = await session.scalars(
         select(Annotation).where(Annotation.material_id == material_id).order_by(Annotation.created_at)
     )
@@ -176,6 +188,7 @@ async def explain(material_id: str, payload: ExplanationInput, session: SessionD
     material = await require_entity(session, Material, material_id)
     await require_owned_project(session, material.project_id, active=True)
     await require_content_access(session, "material", material, action="reference")
+    await _require_uploaded_reading(session, material, payload.space_id)
     path = service.validate_lines(material, payload.path, payload.start_line, payload.end_line)
     await run_in_threadpool(service.read_snapshot_file, material, path)
     theme = await session.get(Session, payload.session_id) if payload.session_id else None
@@ -215,6 +228,7 @@ async def generate_exercise(material_id: str, payload: ExerciseGenerateInput, se
     material = await require_entity(session, Material, material_id)
     await require_owned_project(session, material.project_id, active=True)
     await require_content_access(session, "material", material, action="reference")
+    await _require_uploaded_reading(session, material, payload.space_id)
     if payload.path is not None:
         await run_in_threadpool(service.read_snapshot_file, material, payload.path)
     candidates = await session.scalars(select(Space).join(SpaceMaterial).where(

@@ -1,9 +1,11 @@
+import ipaddress
 import re
 from datetime import datetime, timezone
+from urllib.parse import urlsplit, urlunsplit
 
-from fastapi import APIRouter, Response
+from fastapi import APIRouter, Query, Request, Response
 from pydantic import Field, field_validator, model_validator
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 
 from src.agents.context import freeze_context
@@ -21,6 +23,7 @@ from src.models import (
     LearningGraphAssociation,
     LearningGraphVersion,
     LearningNode,
+    LearningNodeResource,
     LearningNodeRevision,
     MasteryProposal,
     MasteryState,
@@ -85,11 +88,59 @@ async def _require_owned_learning_node(session, node: LearningNode, *, active: b
     ))
     if owner_id is None:
         raise AppError("NOT_FOUND", "Learning node was not found.", 404)
+    graph = await session.get(LearningGraph, node.graph_id)
+    if graph is None or graph.workspace_id != workspace.id:
+        raise AppError("NOT_FOUND", "Learning node was not found.", 404)
+    if graph.space_id is not None:
+        space = await require_owned_space(session, graph.space_id)
+        if space.project_id != node.project_id:
+            raise AppError("NOT_FOUND", "Learning node was not found.", 404)
     if active:
         project = await session.get(Project, node.project_id)
         if getattr(project, "status", "active") != "active" or getattr(project, "lifecycle_state", "active") != "active":
             raise AppError("CONTEXT_UNAVAILABLE", "当前 Project 不可用于学习写入。", 409)
     return user, workspace
+
+
+def _normalize_resource_url(raw: str, request: Request) -> str:
+    """Accept a display URL only; the server never fetches or previews it."""
+    if any(ord(character) < 32 or ord(character) == 127 for character in raw) or "\\" in raw:
+        raise AppError("INPUT_INVALID", "Resource URL contains unsupported characters.", 422)
+    try:
+        parsed = urlsplit(raw.strip())
+        scheme = parsed.scheme.lower()
+        hostname = parsed.hostname
+        port = parsed.port
+    except ValueError as exc:
+        raise AppError("INPUT_INVALID", "Resource URL is invalid.", 422) from exc
+    if scheme not in {"http", "https"} or not hostname or parsed.username is not None or parsed.password is not None:
+        raise AppError("INPUT_INVALID", "Resource URL must be an HTTP(S) URL without credentials.", 422)
+    try:
+        host = hostname.rstrip(".").encode("idna").decode("ascii").lower()
+    except UnicodeError as exc:
+        raise AppError("INPUT_INVALID", "Resource URL hostname is invalid.", 422) from exc
+    if not host or port == 0 or (port is not None and not 1 <= port <= 65535):
+        raise AppError("INPUT_INVALID", "Resource URL hostname or port is invalid.", 422)
+    if host == "localhost" or host.endswith((".localhost", ".local")):
+        raise AppError("INPUT_INVALID", "Local network addresses cannot be saved as learning resources.", 422)
+    try:
+        address = ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
+        address = None
+    if address is not None and (address.is_private or address.is_loopback or address.is_link_local
+                                or address.is_unspecified or address.is_reserved or address.is_multicast):
+        raise AppError("INPUT_INVALID", "Local network addresses cannot be saved as learning resources.", 422)
+
+    request_host = (request.url.hostname or "").rstrip(".").lower()
+    request_port = request.url.port or (443 if request.url.scheme == "https" else 80)
+    resource_port = port or (443 if scheme == "https" else 80)
+    if host == request_host and resource_port == request_port:
+        raise AppError("INPUT_INVALID", "The Learning OS application address cannot be saved as a resource.", 422)
+
+    default_port = (scheme == "http" and port == 80) or (scheme == "https" and port == 443)
+    display_host = f"[{host}]" if ":" in host else host
+    netloc = display_host if port is None or default_port else f"{display_host}:{port}"
+    return urlunsplit((scheme, netloc, parsed.path or "", parsed.query, parsed.fragment))
 
 
 async def _require_owned_graph(session, graph_id: str, *, require_space: bool = False,
@@ -286,6 +337,109 @@ async def delete_learning_association(item_id: str, association_id: str, session
     return Response(status_code=204)
 
 
+class NodeResourceCreate(InputModel):
+    url: str = Field(min_length=1, max_length=2048)
+    title: Title | None = None
+
+
+class NodeResourcePatch(InputModel):
+    url: str | None = Field(default=None, min_length=1, max_length=2048)
+    title: Title | None = None
+    expected_revision: int = Field(ge=1, strict=True)
+
+    @field_validator("url", "title")
+    @classmethod
+    def reject_explicit_null(cls, value):
+        if value is None:
+            raise ValueError("Resource title and URL cannot be null.")
+        return value
+
+
+@router.get("/nodes/{node_id}/resources")
+async def list_node_resources(node_id: str, session: SessionDep):
+    node = await require_entity(session, LearningNode, node_id)
+    await _require_owned_learning_node(session, node)
+    resources = list(await session.scalars(select(LearningNodeResource).where(
+        LearningNodeResource.node_id == node_id,
+    ).order_by(LearningNodeResource.created_at, LearningNodeResource.id)))
+    result = [serialize(resource) for resource in resources]
+    await session.commit()
+    return result
+
+
+@router.post("/nodes/{node_id}/resources", status_code=201)
+async def create_node_resource(
+    node_id: str, payload: NodeResourceCreate, request: Request, session: SessionDep,
+):
+    node = await require_entity(session, LearningNode, node_id)
+    await _require_owned_learning_node(session, node, active=True)
+    url = _normalize_resource_url(payload.url, request)
+    title = payload.title or (urlsplit(url).hostname or url)
+    resource = LearningNodeResource(node_id=node_id, title=title, url=url, revision=1)
+    session.add(resource)
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise AppError("NODE_RESOURCE_EXISTS", "This resource URL is already saved for the node.", 409) from exc
+    return serialize(resource)
+
+
+@router.patch("/nodes/{node_id}/resources/{resource_id}")
+async def patch_node_resource(
+    node_id: str, resource_id: str, payload: NodeResourcePatch, request: Request, session: SessionDep,
+):
+    node = await require_entity(session, LearningNode, node_id)
+    await _require_owned_learning_node(session, node, active=True)
+    fields = payload.model_dump(exclude_unset=True, exclude={"expected_revision"})
+    if "url" in fields:
+        fields["url"] = _normalize_resource_url(fields["url"], request)
+    if not fields:
+        raise AppError("INPUT_INVALID", "At least one resource field must be provided.", 422)
+    try:
+        result = await session.execute(update(LearningNodeResource).where(
+            LearningNodeResource.id == resource_id,
+            LearningNodeResource.node_id == node_id,
+            LearningNodeResource.revision == payload.expected_revision,
+        ).values(**fields, revision=LearningNodeResource.revision + 1, updated_at=utcnow())
+            .execution_options(synchronize_session=False))
+        if result.rowcount != 1:
+            exists = await session.scalar(select(LearningNodeResource.id).where(
+                LearningNodeResource.id == resource_id, LearningNodeResource.node_id == node_id,
+            ))
+            if exists is None:
+                raise AppError("NOT_FOUND", "Learning node resource was not found.", 404)
+            raise AppError("REVISION_CONFLICT", "This resource changed; reload before saving.", 409)
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise AppError("NODE_RESOURCE_EXISTS", "This resource URL is already saved for the node.", 409) from exc
+    resource = await session.get(LearningNodeResource, resource_id)
+    return serialize(resource)
+
+
+@router.delete("/nodes/{node_id}/resources/{resource_id}", status_code=204)
+async def delete_node_resource(
+    node_id: str, resource_id: str, session: SessionDep, expected_revision: int = Query(ge=1),
+):
+    node = await require_entity(session, LearningNode, node_id)
+    await _require_owned_learning_node(session, node, active=True)
+    result = await session.execute(delete(LearningNodeResource).where(
+        LearningNodeResource.id == resource_id,
+        LearningNodeResource.node_id == node_id,
+        LearningNodeResource.revision == expected_revision,
+    ).execution_options(synchronize_session=False))
+    if result.rowcount != 1:
+        exists = await session.scalar(select(LearningNodeResource.id).where(
+            LearningNodeResource.id == resource_id, LearningNodeResource.node_id == node_id,
+        ))
+        if exists is None:
+            raise AppError("NOT_FOUND", "Learning node resource was not found.", 404)
+        raise AppError("REVISION_CONFLICT", "This resource changed; reload before deleting.", 409)
+    await session.commit()
+    return Response(status_code=204)
+
+
 class CandidateNode(InputModel):
     client_key: str = Field(min_length=1, max_length=100)
     node_id: str | None = Field(default=None, max_length=36)
@@ -373,6 +527,9 @@ def _check_dag(keys: set[str], edges: list[CandidateEdge], kind: str):
 
 
 async def _version_detail(session, version: LearningGraphVersion):
+    from src.learning.planning import is_planning_managed, require_planning_version_access
+
+    await require_planning_version_access(session, version)
     graph = await session.get(LearningGraph, version.graph_id)
     space = await session.get(Space, graph.space_id) if graph else None
     members = list(await session.scalars(select(GraphVersionNode).where(
@@ -399,7 +556,7 @@ async def _version_detail(session, version: LearningGraphVersion):
                       "mastery": {"level": mastery.level if mastery else "unknown",
                                   "revision": mastery.revision if mastery else 0,
                                   "scope": project_scope(project_id)}})
-    return {**serialize(version), "nodes": nodes,
+    return {**serialize(version), "planning_managed": await is_planning_managed(session, version.id), "nodes": nodes,
             "edges": [{"source_node_id": edge.source_node_id, "target_node_id": edge.target_node_id,
                        "kind": edge.kind} for edge in edges]}
 
@@ -425,9 +582,23 @@ async def get_graph(space_id: str, session: SessionDep):
         LearningGraphVersion.graph_id == graph.id
     ).order_by(LearningGraphVersion.version.desc())))
     active = await session.get(LearningGraphVersion, graph.active_version_id) if graph.active_version_id else None
-    return {"graph": serialize(graph),
-            "active_version": await _version_detail(session, active) if active else None,
-            "versions": [await _version_detail(session, version) for version in versions]}
+    details = await _visible_graph_versions(session, versions)
+    active_detail = next((value for value in details if active and value["id"] == active.id), None)
+    graph_value = serialize(graph)
+    if active and active_detail is None:
+        graph_value["goal"] = ""
+    return {"graph": graph_value, "active_version": active_detail, "versions": details}
+
+
+async def _visible_graph_versions(session, versions):
+    values = []
+    for version in versions:
+        try:
+            values.append(await _version_detail(session, version))
+        except AppError as exc:
+            if exc.code not in {"CONTENT_LIFECYCLE_CLOSED", "CONTENT_LIFECYCLE_READ_ONLY"}:
+                raise
+    return values
 
 
 @router.get("/graphs/{graph_id}/versions")
@@ -436,7 +607,7 @@ async def graph_versions(graph_id: str, session: SessionDep):
     versions = await session.scalars(select(LearningGraphVersion).where(
         LearningGraphVersion.graph_id == graph_id
     ).order_by(LearningGraphVersion.version.desc()))
-    return [await _version_detail(session, version) for version in versions]
+    return await _visible_graph_versions(session, versions)
 
 
 @router.post("/graphs/{graph_id}/versions", status_code=201)
@@ -445,7 +616,7 @@ async def submit_graph_candidate(graph_id: str, payload: GraphCandidate, session
     return await create_graph_candidate(graph_id, payload, session, source="manual")
 
 
-async def create_graph_candidate(graph_id: str, payload: GraphCandidate, session: SessionDep, *, source: str = "manual"):
+async def create_graph_candidate(graph_id: str, payload: GraphCandidate, session: SessionDep, *, source: str = "manual", commit: bool = True):
     graph = await require_entity(session, LearningGraph, graph_id)
     if source == "manual":
         space = await require_owned_space(session, graph.space_id, active=True)
@@ -524,22 +695,40 @@ async def create_graph_candidate(graph_id: str, payload: GraphCandidate, session
                               target_node_id=mapped[edge.target_key], kind=edge.kind))
     if source == "manual":
         await retain_project_content(session, "graph", graph.id, space.project_id)
-    await session.commit()
+    if commit:
+        await session.commit()
+    else:
+        await session.flush()
     return await _version_detail(session, version)
 
 
 @router.post("/graph-versions/{version_id}/decision")
 async def decide_graph(version_id: str, payload: GraphDecision, session: SessionDep):
+    from src.learning.planning import is_planning_managed
+
+    version = await require_entity(session, LearningGraphVersion, version_id)
+    await _require_owned_graph(session, version.graph_id, require_space=True, active_space=True)
+    if await is_planning_managed(session, version.id):
+        raise AppError("PLANNING_DECISION_REQUIRED", "此候选由路线共创管理，请打开路线共创并通过规划工作区确认。", 409)
+    return await decide_graph_version(version_id, payload, session)
+
+
+async def decide_graph_version(version_id: str, payload: GraphDecision, session, *, commit: bool = True):
     version = await require_entity(session, LearningGraphVersion, version_id)
     graph = await require_entity(session, LearningGraph, version.graph_id)
     space = await require_owned_space(session, graph.space_id, active=True)
     await lock_project(session, space.project_id)
     await session.refresh(version)
     await session.refresh(graph)
+    from src.learning.planning import require_planning_version_access
+
+    await require_planning_version_access(session, version, reference=True)
+    if version.goal is not None and payload.goal is not None and payload.goal.strip() != version.goal:
+        raise AppError("VERSION_CONFLICT", "规划候选目标已冻结，请先创建新候选再确认。", 409)
     if payload.decision not in {"confirm", "reject"}:
         raise AppError("INPUT_INVALID", "Decision must be confirm or reject.", 422)
     if version.status == "confirmed" and graph.active_version_id == version.id and payload.decision == "confirm":
-        if payload.goal and payload.goal.strip() and graph.goal != payload.goal.strip():
+        if version.goal is None and payload.goal and payload.goal.strip() and graph.goal != payload.goal.strip():
             graph.goal = payload.goal.strip()
             await session.commit()
         return await _version_detail(session, version)
@@ -551,13 +740,18 @@ async def decide_graph(version_id: str, payload: GraphDecision, session: Session
         raise AppError("VERSION_CONFLICT", "The active graph changed after this candidate was prepared.", 409)
     if payload.decision == "confirm":
         graph.active_version_id = version.id
-        if payload.goal and payload.goal.strip():
+        if version.goal is not None:
+            graph.goal = version.goal
+        elif payload.goal and payload.goal.strip():
             graph.goal = payload.goal.strip()
         version.status = "confirmed"
         await retain_project_content(session, "graph", graph.id, space.project_id)
     else:
         version.status = "rejected"
-    await session.commit()
+    if commit:
+        await session.commit()
+    else:
+        await session.flush()
     return await _version_detail(session, version)
 
 
@@ -650,8 +844,12 @@ async def assess_node(node_id: str, payload: AssessmentRequest, session: Session
     await _require_owned_learning_node(session, node, active=True)
     revision = await session.get(LearningNodeRevision, payload.node_revision_id)
     theme = await session.get(Session, payload.session_id)
-    if not revision or revision.node_id != node.id or not theme or theme.project_id != node.project_id:
+    graph = await session.get(LearningGraph, node.graph_id)
+    if (not revision or revision.node_id != node.id or not theme or theme.project_id != node.project_id
+            or not graph or theme.space_id != graph.space_id):
         raise AppError("CONTEXT_UNAVAILABLE", "Assessment context is unavailable.", 404)
+    await require_owned_space(session, theme.space_id, active=True)
+    await require_content_access(session, "session", theme, action="reference")
     attempts = list(await session.scalars(select(PracticeAttempt).where(
         PracticeAttempt.id.in_(payload.attempt_ids), PracticeAttempt.status.in_(["succeeded", "failed"])
     ))) if payload.attempt_ids else []
@@ -660,10 +858,19 @@ async def assess_node(node_id: str, payload: AssessmentRequest, session: Session
         from src.models import Practice
 
         practice = await session.get(Practice, attempt.practice_id)
-        invalid_attempt = invalid_attempt or not practice or practice.node_id != node.id
+        invalid = (not practice or practice.project_id != node.project_id or practice.space_id != theme.space_id
+                   or practice.node_id != node.id or practice.node_revision_id != revision.id)
+        invalid_attempt = invalid_attempt or invalid
+        if not invalid:
+            from src.practices.service import require_attempt_access
+
+            await require_attempt_access(session, attempt, practice, action="reference")
     if len(attempts) != len(set(payload.attempt_ids)) or invalid_attempt:
         raise AppError("INPUT_INVALID", "Attempts must belong to the selected learning node.", 422)
-    focus = {"kind": "node", "graph_version_id": (await session.get(LearningGraph, node.graph_id)).active_version_id,
+    saved_focus = theme.current_focus or {}
+    version_id = (saved_focus.get("graph_version_id") if saved_focus.get("node_id") == node.id
+                  and saved_focus.get("node_revision_id") == revision.id else graph.active_version_id)
+    focus = {"kind": "node", "graph_version_id": version_id,
              "node_id": node.id, "node_revision_id": revision.id}
     snapshot = await freeze_context(session, node.project_id, theme.space_id, theme.id, focus)
     agent = await resolve_agent(session, "tutor")
@@ -743,3 +950,9 @@ async def decide_mastery(proposal_id: str, payload: MasteryDecision, session: Se
     proposal.status = desired
     await session.commit()
     return serialize(proposal)
+
+
+# Imported after legacy graph owners: planning delegates their validators and decisions.
+from src.learning.planning import router as planning_router  # noqa: E402
+
+router.include_router(planning_router)

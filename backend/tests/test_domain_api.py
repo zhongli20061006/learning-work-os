@@ -1220,3 +1220,85 @@ async def test_learning_graph_and_mastery_routes_enforce_workspace_before_writes
 
     assert [response.status_code for response in (versions, generated, mastery, decided, reported)] == [404] * 5
     assert await persisted_state() == before
+
+
+async def test_session_chat_run_includes_generation_metadata_without_event_bodies(domain_client):
+    from src.models import ExecutionRun, RunEvent
+
+    project, learning, _work = await new_project(domain_client)
+    created = await domain_client.post(f"/spaces/{learning['id']}/sessions", json={"title": "Tutor"})
+    assert created.status_code == 201, created.text
+    session_id = created.json()["session"]["id"]
+    async with domain_client.db.session() as db:
+        run = ExecutionRun(project_id=project["id"], session_id=session_id, kind="chat", status="running")
+        db.add(run)
+        await db.flush()
+        db.add(RunEvent(run_id=run.id, seq=1, type="text_delta", payload={"text": "never expose streamed body"}))
+        await db.commit()
+        run_id = run.id
+
+    response = await domain_client.get(f"/sessions/{session_id}")
+
+    assert response.status_code == 200, response.text
+    runs = response.json()["runs"]
+    assert runs[0]["id"] == run_id
+    assert runs[0]["progress"] == {"generation_started": True}
+    assert "never expose streamed body" not in response.text
+
+
+async def test_node_resources_are_node_owned_revisioned_and_http_only(domain_client):
+    project, learning, _work = await new_project(domain_client)
+    other_project, _other_learning, _other_work = await new_project(domain_client)
+    graph, version = await graph_version(domain_client, learning)
+    confirmed = await domain_client.post(f"/graph-versions/{version['id']}/decision", json={
+        "decision": "confirm", "expected_active_version_id": None,
+    })
+    assert confirmed.status_code == 200, confirmed.text
+    node_id = version["nodes"][0]["node_id"]
+    other_graph, other_version = await graph_version(domain_client, _other_learning)
+    other_confirmed = await domain_client.post(f"/graph-versions/{other_version['id']}/decision", json={
+        "decision": "confirm", "expected_active_version_id": None,
+    })
+    assert other_confirmed.status_code == 200, other_confirmed.text
+
+    for invalid_url in (
+        "javascript:alert(1)", "file:///private/local.txt", "http://127.0.0.1:8000/api/v1/health",
+        "http://localhost:8000/api/v1/health", "https://user:password@example.test/private",
+    ):
+        response = await domain_client.post(f"/nodes/{node_id}/resources", json={"url": invalid_url})
+        assert response.status_code == 422, (invalid_url, response.text)
+    assert (await domain_client.post(f"/nodes/{node_id}/resources", json={
+        "url": "https://example.test/guide", "project_id": other_project["id"],
+    })).status_code == 422
+
+    created = await domain_client.post(f"/nodes/{node_id}/resources", json={
+        "url": "HTTPS://Example.Test:443/guide", "title": "Guide",
+    })
+    assert created.status_code == 201, created.text
+    link = created.json()
+    assert link["node_id"] == node_id and link["title"] == "Guide"
+    assert link["url"] == "https://example.test/guide"
+    assert link["revision"] == 1
+    assert (await domain_client.get(f"/nodes/{node_id}/resources")).json() == [link]
+    assert (await domain_client.get(f"/nodes/{other_version['nodes'][0]['node_id']}/resources")).json() == []
+    assert (await domain_client.get("/nodes/missing/resources")).status_code == 404
+    assert (await domain_client.get(f"/nodes/{node_id}/resources")).text.find(other_project["id"]) == -1
+
+    duplicate = await domain_client.post(f"/nodes/{node_id}/resources", json={
+        "url": "https://example.test/guide", "title": "Same link",
+    })
+    assert duplicate.status_code == 409
+    updated = await domain_client.patch(f"/nodes/{node_id}/resources/{link['id']}", json={
+        "title": "Updated guide", "expected_revision": 1,
+    })
+    assert updated.status_code == 200 and updated.json()["revision"] == 2
+    stale = await domain_client.patch(f"/nodes/{node_id}/resources/{link['id']}", json={
+        "title": "stale", "expected_revision": 1,
+    })
+    assert stale.status_code == 409
+    assert (await domain_client.delete(f"/nodes/{node_id}/resources/{link['id']}?expected_revision=1")).status_code == 409
+    assert (await domain_client.delete(f"/nodes/{node_id}/resources/{link['id']}?expected_revision=2")).status_code == 204
+    assert (await domain_client.get(f"/nodes/{node_id}/resources")).json() == []
+
+    forbidden = await domain_client.get(f"/nodes/{other_version['nodes'][0]['node_id']}/resources")
+    assert forbidden.status_code == 200

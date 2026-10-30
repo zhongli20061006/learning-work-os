@@ -4,6 +4,8 @@ export interface Entity {
   updated_at?: string;
 }
 export interface Project extends Entity {
+  lifecycle_state?: "active" | "archived" | "deleted_pending" | "deleted";
+  lifecycle_revision?: number;
   title: string;
   goal: string;
   stage: string;
@@ -50,20 +52,93 @@ export interface MemoryCandidate extends Entity {
   content: string;
   source: string;
   status: string;
+  session_id?: string | null;
+  node_id?: string | null;
 }
 export interface MemoryEntry extends Entity {
   layer: MemoryLayer;
   content: string;
   source: string;
+  session_id?: string | null;
+  node_id?: string | null;
   deleted?: boolean;
   history?: unknown[];
 }
+export interface MaterialDocument {
+  material_id: string;
+  source_kind: "uploaded_file" | "uploaded_directory" | "legacy_snapshot";
+  media_kind: "text" | "code" | "directory" | "pdf" | "docx" | "pptx" | "xlsx" | "image";
+  source_sha256: string;
+  size_bytes: number;
+  mime_type: string;
+  parse_status: string;
+  current_parse_result_id?: string | null;
+  revision: number;
+  created_at?: string;
+  updated_at?: string;
+}
+export interface UploadedMaterialFile {
+  path: string;
+  sha256?: string;
+  size_bytes: number;
+  media_kind: string;
+  mime_type: string;
+  language?: string | null;
+  line_count?: number | null;
+}
+export interface MaterialSkippedFile {
+  path: string;
+  reason: string;
+}
+/** Legacy directory imports retain the old path fields; uploads use the explicit DTO. */
 export interface Material extends Entity {
   title: string;
-  source_path: string;
-  snapshot_path: string;
-  manifest: Record<string, unknown>;
-  analysis: Record<string, unknown>;
+  project_id?: string;
+  uploaded?: boolean;
+  document?: MaterialDocument | null;
+  files?: UploadedMaterialFile[];
+  skipped?: MaterialSkippedFile[];
+  node_link_count?: number;
+  lifecycle_state?: "active" | "deleted";
+  lifecycle_revision?: number;
+  source_path?: string;
+  snapshot_path?: string;
+  manifest?: Record<string, unknown>;
+  analysis?: Record<string, unknown>;
+}
+export interface MaterialParseResult {
+  id: string;
+  material_id: string;
+  source_sha256: string;
+  parser_name: string;
+  parser_version: string;
+  schema_version: number;
+  result_sha256?: string | null;
+  status: string;
+  diagnostics: Record<string, unknown>;
+  source_run_id?: string | null;
+  created_at?: string;
+  updated_at?: string;
+}
+export interface MaterialLifecycleImpact {
+  material_id: string;
+  operation: "delete" | "restore";
+  lifecycle: { state: "active" | "deleted"; revision: number };
+  source_sha256: string;
+  media_kind: string;
+  files: Array<{ relative_path: string; expected_sha256?: string; observed_sha256?: string; exists: boolean; matches: boolean }>;
+  parse_results: Array<{ result_id: string; status: string; exists: boolean; matches: boolean }>;
+  node_links: Array<{ link_id: string; node_id: string; material_id?: string }>;
+  blockers: Array<{ code: string; message: string }>;
+  dependency_digest: string;
+}
+export interface NodeMaterialLink extends Entity {
+  node_id: string;
+  material_id: string;
+  revision: number;
+  created_in_space_id: string;
+  created_by_user_id?: string | null;
+  material: Material;
 }
 export interface MaterialFile {
   path: string;
@@ -126,6 +201,7 @@ export interface Approval extends Entity {
 }
 export interface Run extends Entity {
   project_id: string;
+  session_id?: string | null;
   kind: string;
   task_id?: string;
   status: string;
@@ -134,6 +210,7 @@ export interface Run extends Entity {
   error?: string;
   permission_level: number;
   cancel_requested: boolean;
+  progress?: { generation_started: boolean };
   approvals?: Approval[];
 }
 export interface RunEvent {

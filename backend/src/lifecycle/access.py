@@ -12,6 +12,18 @@ from src.serialization import serialize
 Access = Literal["read", "write", "reference", "share"]
 
 
+async def is_automatic_chat_answer(session, artifact) -> bool:
+    """Recognize only retained server-created answers, never unfinished Work delivery."""
+    if (artifact.creator_kind != "agent" or artifact.creator_user_id is not None
+            or artifact.visibility != "run_only" or artifact.kind != "answer"
+            or artifact.task_id is not None or not artifact.source_run_id or not artifact.session_id):
+        return False
+    source = await session.get(ExecutionRun, artifact.source_run_id)
+    return bool(source and source.kind == "chat" and source.status == "succeeded"
+                and source.task_id is None and source.project_id == artifact.project_id
+                and source.session_id == artifact.session_id)
+
+
 async def content_state(session, kind: str, identifier: str) -> str:
     state = await session.scalar(select(ContentLifecycle.state).where(
         ContentLifecycle.kind == kind, ContentLifecycle.content_id == identifier,

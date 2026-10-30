@@ -254,12 +254,15 @@ async def overview(project_id: str, session: SessionDep):
         MemoryEntry.deleted.is_(False), MemoryEntry.status == "confirmed",
         ((MemoryEntry.project_id == project_id) | ((MemoryEntry.layer == "personal") & (MemoryEntry.user_id == user.id)))
     )))
+    from src.materials.access import material_values
+
+    visible_materials = await visible_content(session, "material", materials)
     return {**await content_overview(session, project_id),
             "project": serialize(project), "spaces": [serialize(x) for x in spaces],
             "recent_sessions": [serialize(x) for x in await visible_content(session, "session", sessions)], "graphs": [serialize(x) for x in graphs],
             "learning_items": [serialize(x) for x in learning_items],
             "task_items": [serialize(x) for x in task_items],
-            "materials": [serialize(x) for x in await visible_content(session, "material", materials)], "practices": [serialize(x) for x in practices],
+            "materials": await material_values(session, visible_materials), "practices": [serialize(x) for x in practices],
             "tasks": [serialize(x) for x in await visible_content(session, "task", tasks)], "proposals": [serialize(x) for x in await visible_content(session, "proposal", proposals)],
             "runs": [serialize(x) for x in await visible_runs(session, runs)], "artifacts": [serialize(x) for x in await visible_content(session, "artifact", artifacts, action="share")],
             "memory_candidates": [serialize(x) for x in candidates], "memory_entries": [serialize(x) for x in memories],

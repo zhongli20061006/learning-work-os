@@ -1,7 +1,9 @@
 """Frozen Session context is scoped to confirmed object versions and approved memory."""
 
+import hashlib
 import importlib
 import json
+import sqlite3
 from types import SimpleNamespace
 
 import httpx
@@ -9,7 +11,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
 
 from src.database import Database
 from src.dependencies import get_session
@@ -32,6 +34,7 @@ async def context_client(tmp_path):
     ):
         router = importlib.import_module(f"src.{name}.router").router
         app.include_router(router, prefix="/api/v1")
+    app.include_router(importlib.import_module("src.content_sharing").router, prefix="/api/v1")
 
     async def isolated_session():
         async with database.session() as session:
@@ -73,6 +76,85 @@ async def create_node(client, space):
     })
     assert confirmed.status_code == 200, confirmed.text
     return graph, confirmed.json(), confirmed.json()["nodes"][0]
+
+
+@pytest.mark.parametrize("unavailable", [False, True])
+async def test_legacy_focus_is_canonical_in_all_session_reads_without_database_writes(context_client, unavailable):
+    project, space = await create_project_and_space(context_client)
+    _graph, version, node = await create_node(context_client, space)
+    created = (await context_client.post(f"/spaces/{space['id']}/sessions", json={"title": "Old node history"})).json()["session"]
+    legacy = {"type": "node", "graph_version_id": version["id"],
+              "node_id": node["node_id"], "node_revision_id": node["node_revision_id"]}
+    if unavailable:
+        legacy = {"type": "space", "space_id": space["id"], "context_unavailable": True}
+    async with context_client.context_db.session() as session:
+        theme = await session.get(Session, created["id"])
+        theme.current_focus, theme.revision, theme.status = legacy, 7, "paused"
+        snapshot = ContextSnapshot(project_id=project["id"], space_id=space["id"], session_id=theme.id,
+                                   scope="session", focus=legacy, resolved_context={}, evidence_refs=[])
+        session.add(snapshot)
+        await session.flush()
+        session.add(Message(session_id=theme.id, seq=1, context_snapshot_id=snapshot.id,
+                            role="user", content="Preserve my original question"))
+        await session.commit()
+
+    database_path = context_client.context_db.engine.url.database
+
+    def database_digest():
+        with sqlite3.connect(f"file:{database_path}?mode=ro", uri=True) as connection:
+            return hashlib.sha256("\n".join(connection.iterdump()).encode()).hexdigest()
+
+    before = database_digest()
+    writes = []
+
+    def detect_write(_connection, _cursor, statement, _parameters, _context, _many):
+        if statement.split(maxsplit=1)[0].upper() in {"INSERT", "UPDATE", "DELETE", "REPLACE", "CREATE", "DROP", "ALTER"}:
+            writes.append(statement)
+
+    event.listen(context_client.context_db.engine.sync_engine, "before_cursor_execute", detect_write)
+    try:
+        detail = await context_client.get(f"/sessions/{created['id']}")
+        listing = await context_client.get(f"/spaces/{space['id']}/sessions")
+        project_overview = await context_client.get(f"/projects/{project['id']}/overview")
+        space_overview = await context_client.get(f"/spaces/{space['id']}/overview")
+        shared = await context_client.get(f"/shared-content/session/{created['id']}")
+        candidates = await context_client.get("/shared-content", params={"kind": "session"})
+        messages = await context_client.get(f"/sessions/{created['id']}/messages")
+    finally:
+        event.remove(context_client.context_db.engine.sync_engine, "before_cursor_execute", detect_write)
+    for response in (detail, listing, project_overview, space_overview, shared, candidates, messages):
+        assert response.status_code == 200, response.text
+    assert writes == []
+    assert database_digest() == before
+    canonical = {key: value for key, value in legacy.items() if key != "type"}
+    canonical["kind"] = legacy["type"]
+    themes = [detail.json()["session"], listing.json()[0], project_overview.json()["recent_sessions"][0],
+              space_overview.json()["sessions"][0], shared.json()["content"], candidates.json()[0]["content"]]
+    for theme in themes:
+        assert theme["current_focus"] == canonical
+        assert (theme["id"], theme["revision"], theme["status"]) == (created["id"], 7, "paused")
+    assert detail.json()["focus"] == canonical
+    assert messages.json()[0]["content"] == "Preserve my original question"
+    async with context_client.context_db.session() as session:
+        assert (await session.get(Session, created["id"])).current_focus == legacy
+        assert (await session.get(ContextSnapshot, snapshot.id)).focus == legacy
+
+
+async def test_legacy_focus_cannot_bind_a_node_from_another_space(context_client):
+    _project, space = await create_project_and_space(context_client)
+    _other_project, other_space = await create_project_and_space(context_client)
+    _graph, version, node = await create_node(context_client, other_space)
+    async with context_client.context_db.session() as session:
+        before = await session.scalar(select(func.count()).select_from(ContextSnapshot))
+    response = await context_client.post(f"/spaces/{space['id']}/sessions", json={
+        "focus": {"type": "node", "graph_version_id": version["id"],
+                  "node_id": node["node_id"], "node_revision_id": node["node_revision_id"]},
+    })
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "CONTEXT_UNAVAILABLE"
+    async with context_client.context_db.session() as session:
+        assert await session.scalar(select(func.count()).select_from(ContextSnapshot)) == before
+        assert await session.scalar(select(func.count()).select_from(Session)) == 0
 
 
 async def test_space_session_and_manual_graph_creation_retain_origin_without_ai(context_client):

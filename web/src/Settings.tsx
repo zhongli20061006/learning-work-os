@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "./api";
+import { HistoryCenter } from "./HistoryCenter";
+import type { PageRoute } from "./navigation";
 import type { RuntimeStatus, Settings, Usage } from "./types";
 import {
   Empty,
@@ -15,36 +17,49 @@ import type { Action } from "./ui";
 export function SettingsView({
   action,
   busy,
+  onNavigate,
+  onOpenRun,
 }: {
   action: Action;
   busy: boolean;
+  onNavigate: (route: PageRoute) => void;
+  onOpenRun: (runId: string) => void;
 }) {
+  const [activeSection, setActiveSection] = useState<"history" | "model" | "execution" | "preferences">("history");
   const [settings, setSettings] = useState<Settings>();
   const [usage, setUsage] = useState<Usage>();
   const [runtime, setRuntime] = useState<RuntimeStatus>();
   const [apiKey, setApiKey] = useState("");
-  const [error, setError] = useState("");
-  const [loading, setLoading] = useState(true);
-  const load = async () => {
-    setLoading(true);
-    setError("");
-    try {
-      const [config, usageData, status] = await Promise.all([
-        api.settings(),
-        api.usage(),
-        api.runtime(),
-      ]);
-      setSettings(config);
-      setUsage(usageData);
-      setRuntime(status);
-    } catch (failure) {
-      setError(humanError(failure));
-    } finally {
-      setLoading(false);
-    }
+  const [settingsError, setSettingsError] = useState("");
+  const [usageError, setUsageError] = useState("");
+  const [runtimeError, setRuntimeError] = useState("");
+  const [settingsLoading, setSettingsLoading] = useState(true);
+  const [usageLoading, setUsageLoading] = useState(true);
+  const [runtimeLoading, setRuntimeLoading] = useState(true);
+  const loadSettings = async () => {
+    setSettingsLoading(true);
+    setSettingsError("");
+    try { setSettings(await api.settings()); }
+    catch (failure) { setSettingsError(humanError(failure)); }
+    finally { setSettingsLoading(false); }
   };
+  const loadUsage = async () => {
+    setUsageLoading(true);
+    setUsageError("");
+    try { setUsage(await api.usage()); }
+    catch (failure) { setUsageError(humanError(failure)); }
+    finally { setUsageLoading(false); }
+  };
+  const loadRuntime = async () => {
+    setRuntimeLoading(true);
+    setRuntimeError("");
+    try { setRuntime(await api.runtime()); }
+    catch (failure) { setRuntimeError(humanError(failure)); }
+    finally { setRuntimeLoading(false); }
+  };
+  const load = () => { void loadSettings(); void loadUsage(); void loadRuntime(); };
   useEffect(() => {
-    void load();
+    load();
   }, []);
   const configured =
     settings?.api_key_configured ||
@@ -53,22 +68,36 @@ export function SettingsView({
   return (
     <>
       <PageIntro
-        eyebrow="SETTINGS / 模型与边界"
-        title="你掌握模型、预算和权限"
+        eyebrow="SETTINGS / 设置与用量"
+        title="设置与用量"
         actions={
-          <button disabled={loading} onClick={() => void load()}>
-            刷新设置
+          <button disabled={settingsLoading || usageLoading || runtimeLoading} onClick={load}>
+            刷新当前状态
           </button>
         }
       >
-        密钥由本机服务保存；浏览器只接收掩码。API 用量与执行记录统一核算。
+        历史、模型、执行环境与界面偏好分别管理；各区域独立读取，单项不可用时不会遮住其他区域。
       </PageIntro>
-      {error && (
-        <p className="error-text" role="alert">
-          {error}
-        </p>
-      )}
-      {loading && !settings ? (
+      <nav className="settings-tabs" role="tablist" aria-label="设置分类">
+        {([
+          ["history", "历史与运行记录"],
+          ["model", "模型与 API"],
+          ["execution", "执行环境"],
+          ["preferences", "通用偏好"],
+        ] as const).map(([section, label]) => (
+          <button key={section} type="button" role="tab" aria-selected={activeSection === section}
+            className={activeSection === section ? "active" : ""}
+            onClick={() => setActiveSection(section)}>
+            {label}
+          </button>
+        ))}
+      </nav>
+      <div className="settings-section" role="tabpanel">
+      {activeSection === "history" && <HistoryCenter onNavigate={onNavigate} onOpenRun={onOpenRun} />}
+      {activeSection === "model" && (
+        <>
+        {settingsError && <p className="error-text" role="alert">{settingsError}</p>}
+        {settingsLoading && !settings ? (
         <div className="loading" role="status">
           正在读取设置…
         </div>
@@ -100,7 +129,7 @@ export function SettingsView({
                 if (result) {
                   setSettings(result);
                   setApiKey("");
-                  setUsage(await api.usage());
+                  void loadUsage();
                 }
               }}
             >
@@ -108,7 +137,7 @@ export function SettingsView({
                 label="DeepSeek API Key"
                 hint={
                   configured
-                    ? `已配置：${settings.api_key_masked || settings.api_key || "••••••••"} · 留空保留已有密钥`
+                    ? "已配置；留空保留已有密钥。密钥不会在此页面显示。"
                     : "尚未配置密钥；手动编辑路线与方案仍可使用。"
                 }
               >
@@ -267,35 +296,6 @@ export function SettingsView({
             </form>
           </Panel>
           <div className="stack">
-            <Panel title="本机执行环境">
-              <p className="muted">
-                Python 练习和 Work 执行使用 Codex
-                原生沙箱。检测通过后才允许执行。
-              </p>
-              {runtime ? (
-                <>
-                  <RuntimeSummary runtime={runtime} />
-                  <details>
-                    <summary>查看环境详情</summary>
-                    <pre>{formatResult(runtime)}</pre>
-                  </details>
-                </>
-              ) : (
-                <p className="muted">尚无环境状态。</p>
-              )}
-              <button
-                disabled={busy}
-                onClick={async () => {
-                  const result = await action(
-                    () => api.probe(),
-                    "环境检测已完成",
-                  );
-                  if (result) setRuntime(result);
-                }}
-              >
-                检测 Codex 与原生沙箱
-              </button>
-            </Panel>
             {usage && (
               <Panel title="今日预算">
                 <span className="eyebrow">
@@ -328,11 +328,13 @@ export function SettingsView({
       ) : (
         <Empty
           title="设置暂时无法读取"
-          action={<button onClick={() => void load()}>重新读取</button>}
+          action={<button onClick={() => void loadSettings()}>重新读取</button>}
         >
           请确认本机服务已经启动。
         </Empty>
       )}
+      {usageError && <p className="error-text" role="alert">用量读取失败：{usageError}</p>}
+      {usageLoading && !usage && <div className="loading" role="status">正在读取用量…</div>}
       {usage && (
         <Panel title="调用用量与成本">
           <div className="usage-totals">
@@ -406,6 +408,39 @@ export function SettingsView({
           )}
         </Panel>
       )}
+        </>
+      )}
+      {activeSection === "execution" && (
+        <>
+          {runtimeError && <p className="error-text" role="alert">{runtimeError}</p>}
+          {runtimeLoading && !runtime ? (
+            <div className="loading" role="status">正在读取执行环境…</div>
+          ) : runtime ? (
+            <Panel title="本机执行环境">
+              <p className="muted">Python 练习和 Work 执行使用现有 Codex 原生沙箱；检测通过后才允许执行。</p>
+              <RuntimeSummary runtime={runtime} />
+              <details>
+                <summary>查看环境详情</summary>
+                <pre>{formatResult(runtime)}</pre>
+              </details>
+              <button disabled={busy} onClick={async () => {
+                const result = await action(() => api.probe(), "环境检测已完成");
+                if (result) setRuntime(result);
+              }}>检测 Codex 与原生沙箱</button>
+            </Panel>
+          ) : (
+            <Empty title="执行环境暂时无法读取" action={<button onClick={() => void loadRuntime()}>重新读取</button>}>
+              请确认本机服务已经启动。历史记录与模型设置仍可独立使用。
+            </Empty>
+          )}
+        </>
+      )}
+      {activeSection === "preferences" && (
+        <Panel title="通用偏好">
+          <p>界面布局与阅读偏好会在对应功能启用时集中管理。当前没有额外的模型、预算或执行配置项。</p>
+        </Panel>
+      )}
+      </div>
     </>
   );
 }

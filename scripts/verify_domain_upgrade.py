@@ -23,7 +23,7 @@ ARCHIVED = (
     "exercise",
     "exercise_attempt",
 )
-HEAD = "20261012_0014_content_lifecycle"
+HEAD = "20261025_0018_material_library"
 
 
 def row_hashes(records):
@@ -90,10 +90,22 @@ def verify_upgrade(source, destination):
             "learning_graph_version",
             "learning_node",
             "learning_node_revision",
+            "learning_node_resource",
             "graph_version_node",
             "practice",
             "practice_coding_config",
             "practice_attempt",
+            "learning_plan_workspace",
+            "learning_plan_session",
+            "learning_plan_request",
+            "practice_interaction_config",
+            "practice_workspace",
+            "practice_edit_proposal",
+            "practice_step_check",
+            "material_document",
+            "material_parse_result",
+            "material_request",
+            "learning_node_material",
             "artifact_version",
             "domain_import_map",
             "learning_graph_association",

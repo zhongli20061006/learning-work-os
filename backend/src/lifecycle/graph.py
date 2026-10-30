@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.content_sharing import require_owned_project, require_owned_space
 from src.errors import AppError
-from src.lifecycle.access import content_source_sessions
+from src.lifecycle.access import content_source_sessions, is_automatic_chat_answer
 from src.lifecycle.dto import dependency_digest
 from src.lifecycle.files import material_file_observations, path_observation
 from src.lifecycle.usage import usage_value
@@ -26,8 +26,13 @@ from src.models import (
     ContextSnapshot,
     ExecutionRun,
     LearningGraphAssociation,
+    LearningNode,
+    LearningNodeMaterial,
     Material,
     MaterialAssociation,
+    MaterialDocument,
+    MaterialParseResult,
+    MaterialRequest,
     Message,
     Practice,
     Project,
@@ -112,6 +117,18 @@ async def build_impact(
             nodes.append(node_index[key])
         return node_index[key]
 
+    def add_identity_node(kind: str, identifier: str, *, origin: dict[str, Any], business_status=None, revision=None):
+        key = (kind, identifier)
+        if key not in node_index:
+            node_index[key] = {
+                "kind": kind, "id": identifier, "origin": origin,
+                "business_status": business_status, "revision": revision,
+                "lifecycle_state": None, "lifecycle_revision": None,
+                "readable": True, "writable": True, "file_refs": [],
+            }
+            nodes.append(node_index[key])
+        return node_index[key]
+
     add_node("project", project, origin={"project_id": project.id})
     spaces = list(await session.scalars(select(Space).where(Space.project_id == project.id).order_by(Space.id)))
     for space in spaces:
@@ -171,12 +188,50 @@ async def build_impact(
                 if workspace_file:
                     files.append(workspace_file)
                     node_index[(kind, entity.id)]["file_refs"].append(workspace_file["safe_path"])
-            if kind == "artifact" and (entity.status != "accepted" or entity.visibility != "project"):
+            if (kind == "artifact" and (entity.status != "accepted" or entity.visibility != "project")
+                    and not await is_automatic_chat_answer(session, entity)):
                 blockers.append({"code": "ARTIFACT_UNREVIEWED", "kind": kind, "id": entity.id,
                                  "reason": "Artifact is not accepted and project-visible."})
             if kind == "session" and entity.status == "active":
                 blockers.append({"code": "SESSION_ACTIVE", "kind": kind, "id": entity.id,
                                  "reason": "Session is still active."})
+
+    material_ids = [node["id"] for (kind, _), node in node_index.items() if kind == "material"]
+    if material_ids:
+        for document in await session.scalars(select(MaterialDocument).where(MaterialDocument.material_id.in_(material_ids))):
+            add_identity_node("material_document", document.material_id,
+                              origin={"material_id": document.material_id},
+                              business_status=document.parse_status, revision=document.revision)
+            _edge(edges, "material", document.material_id, "provenance", "material_document",
+                  document.material_id, "material_document.material_id")
+        for result in await session.scalars(select(MaterialParseResult).where(
+                MaterialParseResult.material_id.in_(material_ids)).order_by(MaterialParseResult.created_at)):
+            add_identity_node("material_parse_result", result.id,
+                              origin={"material_id": result.material_id},
+                              business_status=result.status)
+            _edge(edges, "material", result.material_id, "parse_result", "material_parse_result",
+                  result.id, "material_parse_result.material_id")
+        for link in await session.scalars(select(LearningNodeMaterial).where(
+                LearningNodeMaterial.material_id.in_(material_ids))):
+            add_identity_node("learning_node_material", link.id,
+                              origin={"material_id": link.material_id, "node_id": link.node_id},
+                              revision=link.revision)
+            linked_node = await session.get(LearningNode, link.node_id)
+            add_identity_node("learning_node", link.node_id,
+                              origin={"project_id": linked_node.project_id if linked_node else project.id})
+            _edge(edges, "learning_node", link.node_id, "references", "material",
+                  link.material_id, "learning_node_material.material_id")
+            _edge(edges, "learning_node_material", link.id, "source_space", "space",
+                  link.created_in_space_id, "learning_node_material.created_in_space_id")
+    space_ids = [space.id for space in spaces]
+    if space_ids:
+        for receipt in await session.scalars(select(MaterialRequest).where(
+                MaterialRequest.space_id.in_(space_ids)).order_by(MaterialRequest.created_at)):
+            add_identity_node("material_request", receipt.id,
+                              origin={"space_id": receipt.space_id},
+                              business_status=receipt.operation)
+            _edge(edges, "space", receipt.space_id, "material_receipt", "material_request",
+                  receipt.id, "material_request.space_id")
 
     sessions = [node for (kind, _), node in node_index.items() if kind == "session"]
     for node in sessions:
@@ -248,9 +303,9 @@ async def build_space_impact(session: AsyncSession, space_id: str, operation: st
     return await build_impact(session, root_kind="space", root_id=space_id, operation=operation, data_dir=data_dir)
 
 
-async def require_content_idle(session: AsyncSession, kind: str, item, impact: dict):
+async def require_content_idle(session: AsyncSession, kind: str, item, impact: dict, *, allow_active_session=False):
     """Close only the selected object's dependencies, not unrelated Project work."""
-    if kind == "session" and item.status == "active":
+    if kind == "session" and item.status == "active" and not allow_active_session:
         raise AppError("LIFECYCLE_BUSY", "请先暂停或完成此 Session，再确认其生命周期操作。", 409)
     related_runs = set()
     if getattr(item, "source_run_id", None):
@@ -266,6 +321,10 @@ async def require_content_idle(session: AsyncSession, kind: str, item, impact: d
                                     .where(Project.workspace_id == project.workspace_id)):
         snapshot = await session.get(ContextSnapshot, run.context_snapshot_id) if run.context_snapshot_id else None
         linked = kind == "session" and (run.session_id == item.id or (snapshot and snapshot.session_id == item.id))
+        if kind == "session" and run.task_id:
+            task = await session.get(Task, run.task_id)
+            if task:
+                linked = linked or item.id in await content_source_sessions(session, "task", task)
         if source_evidence and snapshot:
             linked = linked or any(reference.get("assessment_id") in source_evidence for reference in snapshot.evidence_refs)
         if kind == "material":
@@ -285,6 +344,7 @@ async def require_content_idle(session: AsyncSession, kind: str, item, impact: d
     ).limit(1)):
         raise AppError("LIFECYCLE_BUSY", "此内容仍有待处理审批。", 409)
     if any(blocker.get("id") in related_runs or
-           (blocker.get("kind") == kind and blocker.get("id") == item.id)
+           (blocker.get("kind") == kind and blocker.get("id") == item.id
+            and not (allow_active_session and blocker.get("code") == "SESSION_ACTIVE"))
            for blocker in impact["blockers"]):
         raise AppError("LIFECYCLE_BUSY", "此内容的文件或执行依赖仍需处理。", 409)

@@ -4,6 +4,7 @@ from sqlalchemy import (
     CheckConstraint,
     ForeignKey,
     ForeignKeyConstraint,
+    Index,
     Integer,
     String,
     Text,
@@ -53,6 +54,7 @@ class LearningGraphVersion(Entity, Base):
     status: Mapped[str] = mapped_column(String, default="draft")
     source: Mapped[str] = mapped_column(String, default="manual")
     base_version_id: Mapped[str | None] = mapped_column(ForeignKey("learning_graph_version.id"), nullable=True)
+    goal: Mapped[str | None] = mapped_column(Text, nullable=True)
     __table_args__ = (
         UniqueConstraint("graph_id", "version", name="uq_graph_version_number"),
         CheckConstraint("status IN ('draft','confirmed','rejected')", name="status"),
@@ -60,9 +62,55 @@ class LearningGraphVersion(Entity, Base):
     )
 
 
+class LearningPlanWorkspace(Base):
+    __tablename__ = "learning_plan_workspace"
+    graph_id: Mapped[str] = mapped_column(ForeignKey("learning_graph.id", ondelete="CASCADE"), primary_key=True)
+    session_id: Mapped[str] = mapped_column(ForeignKey("session.id"), unique=True)
+    candidate_version_id: Mapped[str | None] = mapped_column(ForeignKey("learning_graph_version.id"), nullable=True)
+    base_active_version_id: Mapped[str | None] = mapped_column(ForeignKey("learning_graph_version.id"), nullable=True)
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    __table_args__ = (CheckConstraint("revision >= 1", name="revision"),)
+
+
+class LearningPlanSession(Base):
+    __tablename__ = "learning_plan_session"
+    session_id: Mapped[str] = mapped_column(ForeignKey("session.id", ondelete="CASCADE"), primary_key=True)
+    graph_id: Mapped[str] = mapped_column(ForeignKey("learning_graph.id", ondelete="CASCADE"), index=True)
+    started_from_version_id: Mapped[str | None] = mapped_column(ForeignKey("learning_graph_version.id"), nullable=True)
+
+
+class LearningPlanRequest(Entity, Base):
+    """Idempotency/provenance receipts, containing hashes and IDs, never graph copies."""
+    __tablename__ = "learning_plan_request"
+    graph_id: Mapped[str] = mapped_column(ForeignKey("learning_graph.id", ondelete="CASCADE"), index=True)
+    session_id: Mapped[str] = mapped_column(ForeignKey("session.id"))
+    operation: Mapped[str] = mapped_column(String(20))
+    request_id: Mapped[str] = mapped_column(String(100))
+    request_hash: Mapped[str] = mapped_column(String(64))
+    result_refs: Mapped[dict] = mapped_column(JSON)
+    __table_args__ = (UniqueConstraint("graph_id", "operation", "request_id", name="uq_plan_request"),)
+
+
 class LearningNode(ProjectEntity, Base):
     __tablename__ = "learning_node"
     graph_id: Mapped[str] = mapped_column(ForeignKey("learning_graph.id", ondelete="CASCADE"), index=True)
+
+
+class LearningNodeResource(Entity, Base):
+    """A user-selected web reference attached to a stable learning node."""
+
+    __tablename__ = "learning_node_resource"
+    node_id: Mapped[str] = mapped_column(ForeignKey("learning_node.id", ondelete="CASCADE"))
+    title: Mapped[str] = mapped_column(String(200))
+    url: Mapped[str] = mapped_column(String(2048))
+    revision: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    __table_args__ = (
+        UniqueConstraint("node_id", "url", name="uq_learning_node_resource_url"),
+        CheckConstraint("length(trim(title)) BETWEEN 1 AND 200", name="title"),
+        CheckConstraint("length(trim(url)) BETWEEN 1 AND 2048", name="url"),
+        CheckConstraint("revision >= 1", name="revision"),
+        Index("ix_learning_node_resource_node_created", "node_id", "created_at"),
+    )
 
 
 class LearningNodeRevision(Entity, Base):

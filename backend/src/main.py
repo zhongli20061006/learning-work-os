@@ -13,6 +13,7 @@ from src.config import ROOT, Settings, settings
 from src.control_access import CONTROL_HEADER, control_capability
 from src.database import Database, migrate_database
 from src.errors import AppError
+from src.runtime.lifecycle import signalled
 from src.security import redact_text
 
 
@@ -70,6 +71,9 @@ def create_app(configuration: Settings | None = None, database: Database | None 
                     {"error": {"code": "CONTROL_AUTH_REQUIRED", "message": "请通过本机启动入口打开 Learning OS。"}},
                     status_code=401,
                 )
+        if (request.method not in {"GET", "HEAD", "OPTIONS"}
+                and path != "/api/v1/runtime/shutdown" and signalled(request.app.state.settings)):
+            return JSONResponse({"error": {"code": "APPLICATION_STOPPING", "message": "Learning OS 正在退出，请稍后重新启动。"}}, status_code=503)
         return await call_next(request)
 
     @app.exception_handler(AppError)
@@ -86,8 +90,10 @@ def create_app(configuration: Settings | None = None, database: Database | None 
         return {"status": "ok", "version": "0.3.0"}
 
     from src.content_sharing import router as content_sharing_router
+    from src.history.router import router as history_router
     from src.identity.router import router as identity_router
     from src.learning.router import router as learning_router
+    from src.materials.b2_router import router as materials_b2_router
     from src.materials.router import router as materials_router
     from src.memory.router import router as memory_router
     from src.model_gateway.router import router as gateway_router
@@ -99,8 +105,8 @@ def create_app(configuration: Settings | None = None, database: Database | None 
     from src.spaces.router import router as spaces_router
     from src.work.router import router as work_router
 
-    for router in (identity_router, projects_router, spaces_router, sessions_router, learning_router,
-                   practices_router, materials_router, memory_router, work_router, navigator_router,
+    for router in (identity_router, history_router, projects_router, spaces_router, sessions_router, learning_router,
+                   practices_router, materials_router, materials_b2_router, memory_router, work_router, navigator_router,
                    runtime_router, gateway_router, content_sharing_router):
         app.include_router(router, prefix="/api/v1")
 

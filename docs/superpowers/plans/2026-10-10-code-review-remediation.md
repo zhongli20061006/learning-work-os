@@ -173,6 +173,8 @@ ERROR:    Application startup failed. Exiting.
 
 ### P1-11 遗留死代码（会误导后续开发）
 
+> 2026-10-23 当前引用复核：下方是2026-10-10的历史调查，不能作为整文件删除清单。当前`Learning.tsx`和`Work.tsx`的首页/独立内容实现由App与测试入口使用，`LearningNode.tsx`也在正式依赖链中，须保留。当前无入口的候选仅为`Materials.tsx`整文件、Work中的旧`Work/Proposals/Tasks`子树及Learning中的旧`Memory`导出；本次尚未移除。清理仍需按当前代码逐项核对；本段其余旧条目保留历史含义。当前批次与实际验证入口为[开发计划](../../DEVELOPMENT_PLAN.md)和[验证记录](../../VERIFICATION.md)。
+
 - **位置**：[projects/context.py:10](backend/src/projects/context.py#L10) 引用了已被删除的模型（`Conversation/Exercise/LearningState/RoadmapVersion`）→ **import 即 `ImportError`**，且全仓库无人 import；`web/src/Learning.tsx`、`Materials.tsx`、`Work.tsx`、`Conversation.tsx`、`LearningNode.tsx` 无人引用（[App.tsx:6-8](web/src/App.tsx#L6-L8) 只引 3 个组件），它们调用的 `/conversations/...`、`/roadmaps`、`/learning-states`、`/exercises/...` 已无路由，`overview` 也不再返回 `roadmaps/conversations/exercises/learning_states`；`api.ts` 中约一半接口属于这批废弃调用。
 - **证据（读码 + 构建产物）**：这些组件的文案在 `dist` 产物中 0 命中 = 未被打包。
 - **修法**：删除（推荐），或移植到新契约并真正接线。删除时同步清理 `api.ts` 的废弃半区。

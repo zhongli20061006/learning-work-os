@@ -13,10 +13,16 @@ from src.models import (
     ExecutionRun,
     GraphVersionNode,
     LearningNode,
+    LearningNodeMaterial,
     MasteryState,
+    Material,
+    MaterialDocument,
+    MaterialParseResult,
+    MaterialRequest,
     Message,
     RunEvent,
     Session,
+    Space,
     UsageRecord,
 )
 
@@ -79,6 +85,46 @@ async def business_invariant_snapshot(session: AsyncSession, project_id: str) ->
          "cost": row.cost, "price_snapshot": row.price_snapshot}
         for row in await session.scalars(select(UsageRecord).where(UsageRecord.project_id == project_id).order_by(UsageRecord.request_id))
     ]
+    material_documents = [
+        {"material_id": row.material_id, "source_kind": row.source_kind,
+         "media_kind": row.media_kind, "original_relpath": row.original_relpath,
+         "source_sha256": row.source_sha256, "size_bytes": row.size_bytes,
+         "mime_type": row.mime_type, "parse_status": row.parse_status,
+         "current_parse_result_id": row.current_parse_result_id, "revision": row.revision}
+        for row in await session.scalars(
+            select(MaterialDocument).join(Material, Material.id == MaterialDocument.material_id)
+            .where(Material.project_id == project_id).order_by(MaterialDocument.material_id)
+        )
+    ]
+    material_results = [
+        {"id": row.id, "material_id": row.material_id, "source_sha256": row.source_sha256,
+         "parser_name": row.parser_name, "parser_version": row.parser_version,
+         "schema_version": row.schema_version, "result_relpath": row.result_relpath,
+         "result_sha256": row.result_sha256, "status": row.status,
+         "diagnostics": row.diagnostics, "source_run_id": row.source_run_id}
+        for row in await session.scalars(
+            select(MaterialParseResult).join(Material, Material.id == MaterialParseResult.material_id)
+            .where(Material.project_id == project_id).order_by(MaterialParseResult.id)
+        )
+    ]
+    material_requests = [
+        {"id": row.id, "space_id": row.space_id, "operation": row.operation,
+         "request_id": row.request_id, "request_hash": row.request_hash,
+         "result_refs": row.result_refs}
+        for row in await session.scalars(
+            select(MaterialRequest).join(Space, Space.id == MaterialRequest.space_id)
+            .where(Space.project_id == project_id).order_by(MaterialRequest.id)
+        )
+    ]
+    node_material_links = [
+        {"id": row.id, "node_id": row.node_id, "material_id": row.material_id,
+         "revision": row.revision, "created_in_space_id": row.created_in_space_id,
+         "created_by_user_id": row.created_by_user_id}
+        for row in await session.scalars(
+            select(LearningNodeMaterial).join(Material, Material.id == LearningNodeMaterial.material_id)
+            .where(Material.project_id == project_id).order_by(LearningNodeMaterial.id)
+        )
+    ]
     payload = canonical_payload({
         "project_id": project_id,
         "sessions": sessions,
@@ -88,6 +134,10 @@ async def business_invariant_snapshot(session: AsyncSession, project_id: str) ->
         "assessments": assessments,
         "runs": runs,
         "usage": usage,
+        "material_documents": material_documents,
+        "material_parse_results": material_results,
+        "material_requests": material_requests,
+        "node_material_links": node_material_links,
     })
     payload["invariant_digest"] = dependency_digest(payload)
     return payload

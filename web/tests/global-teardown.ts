@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, rmSync } from "node:fs";
-import { basename, relative, resolve, sep } from "node:path";
+import { basename, dirname, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 
 export default async function globalTeardown() {
   const candidate = process.env.PLAYWRIGHT_TEST_DATA_DIR;
@@ -27,11 +28,13 @@ export default async function globalTeardown() {
       throw new Error("Refusing to stop an unrecognized Playwright API process.");
     }
     const serverPid = Number(serverPidText);
+    const expectedServer = resolve(dirname(fileURLToPath(import.meta.url)), "test_backend_server.py");
+    const expectedServerLiteral = "'" + expectedServer.replaceAll("'", "''") + "'";
     const script = [
       `$processId = ${serverPid}`,
       '$server = Get-CimInstance Win32_Process -Filter "ProcessId=$processId" -ErrorAction SilentlyContinue',
       'if ($null -ne $server) {',
-      '  if ($server.Name -ne "python.exe" -or -not $server.CommandLine.Contains("E:\\learning work\\web\\tests\\test_backend_server.py") -or -not $server.CommandLine.Contains("--port 18765")) { exit 23 }',
+      `  if ($server.Name -ne "python.exe" -or -not $server.CommandLine.Contains(${expectedServerLiteral}) -or -not $server.CommandLine.Contains("--port 18765")) { exit 23 }`,
       '  Stop-Process -Id $processId -Force',
       '  Wait-Process -Id $processId -Timeout 10 -ErrorAction SilentlyContinue',
       '}',

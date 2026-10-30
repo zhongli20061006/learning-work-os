@@ -4,9 +4,16 @@ version = "0.3.0"
 description = "Local learning and delivery workspace"
 requires-python = ">=3.11,<3.14"
 dependencies = [
-  "fastapi>=0.115,<1", "uvicorn>=0.30,<1", "pydantic>=2.7,<3",
-  "pydantic-settings>=2.4,<3", "sqlalchemy>=2.0.30,<2.1",
-  "aiosqlite>=0.20,<1", "alembic>=1.13,<2", "httpx>=0.27,<1", "tzdata>=2024.1",
+  "fastapi>=0.115,<1",
+  "uvicorn>=0.30,<1",
+  "pydantic>=2.7,<3",
+  "pydantic-settings>=2.4,<3",
+  "sqlalchemy>=2.0.30,<2.1",
+  "aiosqlite>=0.20,<1",
+  "alembic>=1.13,<2",
+  "httpx>=0.27,<1",
+  "tzdata>=2024.1",
+  "python-multipart>=0.0.20,<1",
 ]
 
 [dependency-groups]

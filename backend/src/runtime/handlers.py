@@ -332,6 +332,12 @@ async def handle_coding(worker, run: ExecutionRun) -> None:
         material = (
             await session.get(Material, proposal.material_id) if proposal and proposal.material_id else None
         )
+        if material and str(material.source_path).startswith("upload:"):
+            raise AppError(
+                "UPLOADED_SOURCE_NOT_WRITABLE",
+                "Uploaded materials are read-only and cannot be used as a Work Coding source.",
+                409,
+            )
         if (
             not task
             or not material
@@ -561,7 +567,17 @@ async def handle_run(worker, run_id: str) -> None:
         run = await session.get(ExecutionRun, run_id)
         if not run or run.cancel_requested:
             raise asyncio.CancelledError()
-    if run.kind == "exercise":
+    if run.kind == "material_parse":
+        from src.runtime.material_handler import handle_material_parse
+        await handle_material_parse(worker, run)
+    elif run.kind == "practice_assist":
+        from src.runtime.practice_interaction_handler import handle_practice_assist
+        await handle_practice_assist(worker, run)
+    elif run.kind in {"node_practice_generate", "practice_review"}:
+        from src.runtime.practice_handlers import handle_practice_model
+
+        await handle_practice_model(worker, run)
+    elif run.kind == "exercise":
         await handle_exercise(worker, run)
     elif run.kind == "coding":
         await handle_coding(worker, run)

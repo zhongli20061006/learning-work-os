@@ -16,7 +16,9 @@ LEARNING_REVISION = "20261010_0007_learning_identity"
 LEARNING_ASSOCIATION_REVISION = "20261010_0009_learning_associations"
 TASK_ASSOCIATION_REVISION = "20261010_0010_task_associations"
 MASTERY_SCOPE_REVISION = "20261011_0011_mastery_scope"
-HEAD_REVISION = "20261012_0014_content_lifecycle"
+PRE_RESOURCE_REVISION = "20261012_0014_content_lifecycle"
+HEAD_REVISION = "20261016_0015_node_resources"
+CURRENT_HEAD_REVISION = "20261025_0018_material_library"
 STAMP = "2026-10-09T00:00:00+00:00"
 RETIRED = {"conversation", "roadmap_version", "learning_state", "exercise", "exercise_attempt"}
 
@@ -55,6 +57,35 @@ def test_content_association_migration_is_additive_and_retention_survives_unlink
         command.downgrade(migration_config(path), MASTERY_SCOPE_REVISION)
     with connect(path) as c:
         assert list(c.iterdump()) == baseline
+
+
+def test_node_resource_migration_preserves_old_rows_and_enforces_node_scoped_links(tmp_path):
+    path = legacy_fixture(tmp_path / "node-resources.db")
+    command.upgrade(migration_config(path), PRE_RESOURCE_REVISION)
+    with connect(path) as c:
+        old_tables = tables(c) - {"alembic_version"}
+        before = {name: [tuple(row) for row in c.execute(f'SELECT * FROM "{name}" ORDER BY id')]
+                  for name in old_tables if "id" in {column[1] for column in c.execute(f'PRAGMA table_info("{name}")')}}
+        node_id = c.execute("SELECT id FROM learning_node ORDER BY id LIMIT 1").fetchone()[0]
+        assert node_id
+    command.upgrade(migration_config(path), HEAD_REVISION)
+    with connect(path) as c:
+        after = {name: [tuple(row) for row in c.execute(f'SELECT * FROM "{name}" ORDER BY id')]
+                 for name in before}
+        assert after == before
+        assert c.execute("SELECT count(*) FROM learning_node_resource").fetchone()[0] == 0
+        insert(c, "learning_node_resource", id="resource-one", node_id=node_id, title="Reference",
+               url="https://example.test/guide", revision=1)
+        with pytest.raises(sqlite3.IntegrityError):
+            insert(c, "learning_node_resource", id="resource-duplicate", node_id=node_id,
+                   title="Duplicate", url="https://example.test/guide", revision=1)
+        with pytest.raises(sqlite3.IntegrityError):
+            insert(c, "learning_node_resource", id="resource-invalid", node_id="missing-node",
+                   title="Invalid", url="https://example.test/other", revision=1)
+        assert c.execute("SELECT node_id, title, url, revision FROM learning_node_resource WHERE id='resource-one'").fetchone()[:] == (
+            node_id, "Reference", "https://example.test/guide", 1,
+        )
+        assert_valid(c)
 
 
 def migration_config(path):
@@ -206,11 +237,18 @@ def test_work_identity_preserves_task_run_and_independent_learning_rows(tmp_path
             "SELECT user_id, node_id, competency_version, level, revision, source, confirmed_at, "
             "project_id, id, created_at, updated_at FROM mastery_state ORDER BY id")]
         preserved = tables(c) - {"task", "mastery_state", "project", "space", "alembic_version"}
+        preserved_columns = {name: [column[1] for column in c.execute(f'PRAGMA table_info("{name}")')]
+                             for name in preserved}
         before = {name: table_rows(c, name) for name in preserved}
     command.upgrade(migration_config(path), "head")
     with connect(path) as c:
         assert [tuple(row) for row in c.execute(f"SELECT {old_columns} FROM task ORDER BY id")] == task_before
-        assert {name: table_rows(c, name) for name in preserved} == before
+        after = {name: sorted([tuple(row) for row in c.execute(
+            'SELECT ' + ','.join('"'+column+'"' for column in preserved_columns[name]) + f' FROM "{name}"')], key=repr)
+                 for name in preserved}
+        assert {name: sorted(rows, key=repr) for name, rows in after.items()} == {
+            name: sorted(rows, key=repr) for name, rows in before.items()}
+        assert not c.execute("SELECT id FROM learning_graph_version WHERE goal IS NOT NULL").fetchall()
         # 0011 rebuilds mastery_state: the new column is additive and every value is kept.
         assert [tuple(row) for row in c.execute(
             "SELECT user_id, node_id, competency_version, level, revision, source, confirmed_at, "
@@ -450,7 +488,7 @@ def test_fresh_upgrade_has_domain_tables_and_retires_legacy(tmp_path):
                 "learning_node", "practice", "assessment", "mastery_state", "artifact_version", "agent_definition"} <= tables(c)
         assert RETIRED.isdisjoint(tables(c))
         assert {f"legacy_{name}" for name in RETIRED} <= tables(c)
-        assert c.execute("SELECT version_num FROM alembic_version").fetchone()[0] == HEAD_REVISION
+        assert c.execute("SELECT version_num FROM alembic_version").fetchone()[0] == CURRENT_HEAD_REVISION
         assert c.execute("SELECT count(*) FROM agent_definition").fetchone()[0] == 3
         assert_valid(c)
 

@@ -11,6 +11,8 @@ from src.dependencies import SessionDep
 from src.errors import AppError
 from src.lifecycle.access import require_run_access, visible_content
 from src.models import Approval, Artifact, ArtifactVersion, ExecutionRun, RunEvent
+from src.runtime.lifecycle import lifecycle_status, request_shutdown
+from src.runtime.progress import attach_chat_progress
 from src.runtime.queue import TERMINAL, approval_within_boundary, cancel_run, decide_approval
 from src.runtime.sandbox import probe_sandbox, runtime_status
 from src.serialization import serialize
@@ -20,6 +22,20 @@ router = APIRouter()
 
 class Decision(BaseModel):
     decision: str = Field(pattern="^(accept|decline)$")
+
+
+class ShutdownRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+
+@router.get("/runtime/lifecycle")
+async def lifecycle(request: Request):
+    return await lifecycle_status(request.app.state.db, request.app.state.settings)
+
+
+@router.post("/runtime/shutdown", status_code=202)
+async def shutdown(request: Request, body: ShutdownRequest):
+    return await request_shutdown(request.app.state.db, request.app.state.settings)
 
 
 async def _owned_run(session, run_id: str, *, action="read"):
@@ -46,6 +62,7 @@ async def probe(request: Request):
 async def get_run(run_id: str, session: SessionDep):
     run = await _owned_run(session, run_id)
     result = serialize(run)
+    await attach_chat_progress(session, [result])
     result["approvals"] = []
     for approval in await session.scalars(
         select(Approval).where(Approval.run_id == run.id).order_by(Approval.created_at)

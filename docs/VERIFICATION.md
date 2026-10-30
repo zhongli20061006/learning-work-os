@@ -1,6 +1,605 @@
 # Learning OS 验证与验收记录
 
+## v0.3.3 E1：工作区归并（2026-10-30；WAITING_FOR_USER_ACCEPTANCE）
+
+用户明确授权归并到固定主目录 `E:\learning work` / `codex/v033-learning-experience`，现已完成技术归并、0018环境复制、入口校正及相关验证。原0015数据库和全部旧目录保留；不合并main、不push、不启动R0/B3+。详细选取、数据核对、验证、失败修正、回退和验收步骤见 `docs/VERIFICATION.md` 的E1记录；本节为当前事实，下方旧目录与未实施段落按历史日期理解，不追认人工验收。
+
+两处原始非忽略文件238/303个，已保存ZIP、SHA256、完整差异、原index和本地保护引用。305个路径记录选取；主目录最新宪法优先，其余有效v033增量及既有安全修复保留，实际复制138个差异/新增文件。旧worktree仅脱离分支，源文件保持。个人PDF/PPTX和嵌套仓库不纳入提交。
+
+数据：0018一致性复制到主目录 `data/control/b2-acceptance-8c8be864c0c44ccbbb50e1cf7dcad8e8`，仅调整新副本3条Material.snapshot_path。67表核对，其余业务表保持；实际启动后仅runtime_state心跳改变。原0015数据库及WAL哈希保持，56表一致性备份已验证。资料原件/解析/应用关联文件按字节核对。
+
+验证：后端针对性64 passed，另1项受子PowerShell执行策略影响，在仅调整任务进程环境后定向重跑1 passed，共65项；Ruff、TypeScript和隔离构建通过；导航/资料库/Work浏览器22 passed。首次测试/构建有临时目录权限失败，改用工作区任务目录解决，未改全局设置或业务断言。实际18770页面资料库可见、0页面错误，3份既有资料原件和解析均HTTP200；旧正式/旧开发凭据均401。复制脚本曾改变新副本2个文本文件换行并触发409，现已从未改动的旧原件按字节恢复，全部关联文件复核一致。
+
+保护和日志：`E:\learning-os-protection\v033-consolidation-20261030-154403`。含BASELINE、SOURCE-DECISIONS、SOURCE-COPIED、FORMAL-BEFORE、DATA-COPY、ASSOCIATED-FILES-VERIFIED、LIVE-VERIFICATION、pytest日志、browser日志及实际页面截图。本地保护提交main=`a92a107b0d86d2db49e4526826676aed2c2d1f2c`，v033=`6ff75394f2ec348ba80fbf822c48625df2d38430`，均非验收稳定版本。
+
+验收：双击任一Learning OS桌面入口进入18770，核对既有项目的学习概览/地图/记录、资料库原件与解析、节点关联、Work历史。既有0018项目和Session应连续保留；如启动失败、历史缺失或原件打不开，反馈入口、操作和错误。原0015真实历史未并入新验收库；真实模型、付费Coding/Apply、原生沙箱本轮未调用。
+
+回退：先受控停止当前服务，保留新增业务数据和账务，再按保护清单恢复对应源码与环境绑定；不得整仓覆盖或用旧备份抹去增量。旧目录、正式库、保护目录及历史测试证据均保留。当前技术验证完成，WAITING_FOR_USER_ACCEPTANCE，不自动进入后续阶段、main合并或发布标签。
+
+
+## v0.3.3 E0：开发入口隔离交付（2026-10-30；WAITING_FOR_USER_ACCEPTANCE）
+
+1. **本批次完成内容**：用户在本聊天审阅限定建议后调用sliver-vibe-coding并回复“开始吧”，授权统一v0.3.3开发入口。新增本工作区独立桌面入口“Learning OS v0.3.3 启动.cmd”，绑定既有B2 0018验收库/18770；可选Vite使用5183→18770。预检拒绝缺失/越界验收记录、错误端口/旧Schema、缺失库和活动Run，不自动建库、迁移、恢复或取消任务。当前服务已实际启动；技术验证不代表人工验收。
+
+2. **修改范围**：新增`scripts/v033_environment.py`、`start-v033.ps1`、`install-v033-desktop.ps1`及`backend/tests/test_v033_entry.py`；本工作区`start-desktop.ps1`仅增加白名单EntryScript参数，默认仍调用原start.ps1，复用失败弹窗；Vite serve要求显式API绑定，build不要求API。更新README、ARCHITECTURE、DEVELOPMENT_PLAN、本总计划E0及本记录。桌面新增名字独立，原目录`E:\learning work`的238项非忽略文件和旧“Learning OS 启动.cmd”逐项保持；没有Settings/模型/迁移/业务API修改，没有移动工作树或更改共享Git结构。
+
+3. **本轮测试结果**：
+
+   - `backend/.venv/Scripts/python.exe -B -m pytest -q tests/test_v033_entry.py tests/test_schema_startup.py tests/test_python_launch.py tests/test_desktop_lifecycle.py tests/test_control_boundary.py --basetemp E:/learning-work-v032/.task-temp/v033-entry-final-regression -p no:cacheprovider`：exit0，**34 passed /25.51s**；包含13项入口用例、原Schema/Windows启动/生命周期和认证负向回归，仅使用隔离测试库。
+   - `ruff check --no-cache src tests migrations ../scripts/v033_environment.py`：exit0；`node node_modules/typescript/bin/tsc --noEmit --incremental false`：exit0；`npm run build -- --outDir <证据目录>/frontend-build`：exit0，381 modules、69 files，保留>500kB chunk与独立outDir不清空提醒。69项候选文件与现有web/dist逐字节一致，没有同步或覆盖正在使用的dist。
+   - 真实RED：前端未绑定时实际解析为旧8000，1 failed；中文桌面安装脚本首次9 passed/1 failed，确认PowerShell5把无BOM的UTF-8中文名读错，保留BOM后10 passed；复用桌面错误反馈的合同先1 failed后修正；活动Run三状态先3 failed后加拒绝；中间一项未使用导入和Vite空对象联合类型错误分别由Ruff/TypeScript发现并修正。最终上述34项及静态检查通过，未改弱断言。原失败夹具保留，摘要见test-summary.json。
+   - 独立只读复核：三个PowerShell AST均0错误；本批范围最终无未解决P1/P2。主线实际`start-v033.ps1 -Check`返回正确源目录、0018库、18770/5183、pending0；安装和`-NoBrowser -Detached`均exit0；再次执行复用同一instance `5a2482e465b6499aa30129760d8fb92d`和Worker PID52404。
+   - 本机HTTP：health、runtime/lifecycle、runtime/status、projects均200，managed=true、closing=false、pending0；Worker alive且解释器来自本工作区venv；页面根及JS/CSS均200并与本工作区dist哈希相符。缺少凭据、旧正式凭据、旧开发凭据访问新项目接口均401。Chromium1223真实18770资料库烟测：标题及3份既有资料可见，0 pageerror、0 API写请求，截图已目视核对。
+   - 三个数据库一致性备份/检查均integrity ok、外键违规0。启动后正式0015及默认开发0017所有表/Schema不变；0018验收库仅runtime_state心跳改变，66张非心跳表及Schema不变，Run仍4条、Usage仍0。未运行全量pytest/Playwright、模型、沙箱探针或任何迁移。`check_project_guardrails.py`本机技能目录仍未找到，未运行、未声称通过。
+
+4. **用户验收指南**：双击桌面“Learning OS v0.3.3 启动.cmd”，应进入18770；重复双击应复用当前服务。浏览器查看B2验收样例的Learning→资料库，应见3份既有资料，Learning/Work/项目入口仍可达。旧“Learning OS 启动.cmd”保留为旧正式环境，不用它验证本批。可从本工作区执行`start-v033.ps1 -Check`核对数据目录及版本。页面内“退出Learning OS”只关闭当前18770所属进程；再次从新入口打开应恢复同一验收数据。若进入8000/18832/5182、出现401/空白/个人历史或重复实例，请反馈端口、步骤和错误文案，不粘贴私有HTML、控制凭据或密钥。当前聊天绑定项目仍为旧目录，后续开发请在Codex选择本工作区；本轮全部执行均显式指定本工作区，没有修改Codex全局设置。
+
+5. **已知问题与未验证**：等待用户验收。当前sandbox_ready/execution_enabled/network_execution_enabled均false；本批不刷新探针，不能验收原生执行。开发Vite完整交互进程未另行启动，绑定/serve拒绝/显式代理和build已验证；可体验入口是已启动的18770生产前端。API health的version字段仍为历史0.3.0，本批以真实源码目录、Schema、实例及Worker解释器核对版本，不修改无关版本字段。此前三项性能/资源审查问题、混合未提交源码的归档及B0/B1/B2产品验收不在本批修复范围。
+
+6. **风险与回退**：保护及证据位于`data/control/v033-entry-isolation-20261030T054632Z/`：before精确文件前态、Git差异、旧桌面字节、源码哈希、三个一致性数据库副本与逻辑指纹；live-checks、browser-check、preservation-checks、test-summary及截图提供实际证据。无业务Schema/数据回滚需求；如撤回，只精确撤销本批文件改动及新增桌面入口，先通过当前应用受控退出；保留所有其他混合改动和业务/费用增量。不得整仓reset/clean、删除原目录或用保护库覆盖运行增量。未暂存/提交/推送，未建立已验收稳定检查点。
+
+7. **当前状态**：`WAITING_FOR_USER_ACCEPTANCE`。E0技术交付完成，18770 API/Worker保留运行供用户体验；未自动打开用户浏览器。停止，不开始其他修复、R0/B3+、正式切换或Git归档；B0/B1/B2统一产品验收状态保持。
+
+
+## v0.3.3 B2 上传资料库交付与验证（2026-10-25；WAITING_FOR_USER_ACCEPTANCE）
+
+用户批准 B2 全推荐包，B2 功能与自动验证已完成，当前等待人工验收。
+四表迁移 20261025_0018_material_library、单文件与目录上传、安全资料库、原件 HEAD/Range、不可变逐件结果、非模型 material_parse、幂等回执、节点多关联、删除恢复、reading/Work 门控、安全 DTO、生命周期与文件图和第二目录备份已实现。
+
+### 自动验证
+- B2 责任测试 9 passed：上传幂等、安全 DTO、原件 Range/HEAD、reading 门控、解析保留、节点多关联与重放、Work 拒绝、删除恢复、备份恢复、图片校验和损坏原件失败。
+- 后端非集成全量最终重跑：395 passed in 376.04s；先前一次环境隔离导致的 Gateway socket 时序波动已单独复验通过。
+- Ruff、TypeScript 无增量检查和 Vite production build 均通过。
+- 浏览器最终 10 组共 144 passed：B2/布局/导航 15、contextual 15、workspace 17、desktop+proposal+sandbox 21、navigation 25、fixture-model 6、runs/history 13、v032 planning 8、work-layout 18、misc 6。
+- 迁移：合成库 0015 到 0018 PASS；开发库副本 0017 到 0018 PASS，62 张旧表行不变、quick_check=ok、外键违规 0、四张新表为空。
+
+### 隔离人工验收环境
+已从开发库的 SQLite 一致性快照建立独立副本并迁移到 0018；未碰正式库。API、Worker 与 production 前端运行于 127.0.0.1:18770，使用独立 data/control 目录。
+验收样例项目含 2 个已确认节点、3 个上传资料（文本、代码目录、PNG）、3 个本地解析结果和 3 个节点链接；浏览器已打开资料库与节点两个页签。
+数据路径：E:\learning-work-v032\data\control\b2-acceptance-8c8be864c0c44ccbbb50e1cf7dcad8e8；运行摘要见该目录 control/acceptance-runtime.json。
+
+### 边界与未覆盖
+PDF/Office/图片的深度解析仍留给 B3/B4；B2 保留原件并显示真实 unsupported，不伪造结果。图片预览可用。
+当前原生沙箱探针未刷新，execution_enabled=false；B2 上传、解析、关联、删除恢复不依赖模型或沙箱执行。
+未正式切换数据、未公开发布、未 push、未进入 R0/B3-B9。最终状态：WAITING_FOR_USER_ACCEPTANCE。
+
+
+<a id="v033-b0b1-20261025"></a>
+## v0.3.3 B0+B1 技术实施与 B2 批准门（2026-10-25；WAITING_FOR_USER_ACCEPTANCE）
+
+1. **本批次完成内容**：完成 B0 保护基线与 B1-A/B/C 技术实施。B0: 建立保护提交 `f8f6d87ef8b73e81a744cf79416cbc0ad4f649ac`，覆盖 281 个非忽略工作树文件; ZIP SHA-256 `85097D9DD71D60C9C34D0ACD3256DE9E40AF6D9CD61982754E9B90AD4E9DF625`; 完整差异补丁 SHA-256 `BD3C18798E97E2EC1F9B2136D81B2CC967FA25350D9623BA0F39E95F6FD21252`; 正式库与开发库 SQLite 一致性副本 integrity_check=ok; 原数据目录 63,956 files / 8,273,675,940 bytes 哈希清单, 2 个权限锁文件和 89 个扫描时消失条目已逐项记录。B1: 四入口、旧 planning/reading 规范化、材料/路径深链、history 服务端分页前过滤、map active/planning 两态、无 Session 决策不选最近/首条、默认主区+Tutor、内部对照、覆盖式笔记、恢复默认、390/1024/1440 几何。B2 未实施。
+
+2. **修改范围**：B0 另建保护目录 `E:\\learning-os-protection\\v033-b0-20261025-192719`，不进入 Git。B1 代码修改集中在 `web/src/navigation.ts`、`App.tsx`、`DomainWorkspace.tsx`、`LearningWorkspace.tsx`、`learningWorkspace.css`、`LearningOverview.tsx`、`LearningRecords.tsx`、`learningOverview.css`、`HistoryCenter.tsx`、`historyTypes.ts`、`api.ts`、`backend/src/history/router.py`、`backend/src/history/service.py` 及责任测试。文档同步 master、phase-01、decision-log、PRODUCT、UX、API_CONTRACT、DEVELOPMENT_PLAN 与本记录。原目录 `E:\\learning work` 与嵌套仓库未写入; 正式 8000 和开发 18832/5182 未重启、未强杀、未覆盖 web/dist; 未调用模型、未迁移或切换业务库。
+
+3. **测试结果**：以下均为本轮实际命令。
+
+   - 后端 `pytest -q tests/test_history_api.py tests/test_v032_history.py tests/test_learning_planning.py --basetemp <isolated>`: exit 0，**42 passed / 37.67s**。其中新增 history Project/Space 分页前过滤用例先真实 RED 失败，首次断言发现返回错误体非预期字段后修正测试为检查 INPUT_INVALID 文本，再 GREEN。
+   - 后端全量 `pytest -q -m "not integration"`: 首次 basetemp 位于仓库 `data` 下，4 个 sandbox permission 用例因测试工作区落在私有 data 根被正确拒绝，结果 382 passed / 4 failed / exit 1；同一 4 项改用仓库外任务 TEMP/basetemp 后 4/4 passed / exit 0，随后全量重跑 386 passed / 249.88s / exit 0。原始失败与重跑目录均保留，不把前次失败抹掉。
+   - 后端 `ruff check src tests migrations`: exit 0，All checks passed。
+   - `node node_modules/typescript/bin/tsc --noEmit --incremental false`: exit 0。
+   - `npm run build -- --outDir <isolated>`: exit 0，69 files / 2,628,796 bytes，保留 916.44 kB 主 chunk 警告; 未写正在使用的 `web/dist`。
+   - 新增 `v033-learning-navigation.spec.ts`: 3/3 通过，覆盖四入口、旧 planning 规范化、返回地图清参、无 Session 节点不选历史且显式创建。
+   - 新增 `v033-learning-workspace-layout.spec.ts`: 1/1 通过，覆盖 1440x900、1024x768、390x844 几何、默认 65% 分屏、Tutor 展开、笔记覆盖不推主区、Esc 焦点回退、内部对照、上下/默认恢复、无横向溢出及布局零业务写。
+   - `v032-learning-workspace.spec.ts`: 10/10 通过（58.8s）；`v032-learning-map.spec.ts v032-learning-planning.spec.ts v032-planner-boundaries.spec.ts v032-learning-history.spec.ts`: 8/8 通过（52.5s）；`u1-navigation.spec.ts f1-space-context.spec.ts f2-node-practice.spec.ts history-center.spec.ts`: 19/19 通过（约 2.0m）；`work-layout.spec.ts`: 18/18 通过（约 2.1m）。
+   - 文档检查: 指定的 15 份真源/计划共 342 个本地链接与锚点扫描, 16 个历史缺失项全部位于忽略的旧 data/control 证据路径, 0 个本轮新增路径/锚点缺失; 本轮 32 个源码/测试/文档文件 trailing whitespace/tab 检查 0 错误。`check_project_guardrails.py` 仍不存在, 未运行、未声称通过。
+
+4. **用户统一验收指南**：在隔离体验环境打开当前 `codex/v033-learning-experience` 构建，不需要使用正式 8000。建议顺序: (a) 打开 Learning 项目 Space，确认主导航只有学习概览/学习地图/学习记录/记忆管理，资料与练习可从概览或地图进入; (b) 学习地图默认显示 active，点击路线共创后保存候选、刷新、拒绝或确认，再返回地图; (c) 从学习记录打开真实来源，确认暂停会话打开后仍只读且需显式继续; (d) 打开一个准确节点，确认默认主区+Tutor 左右分屏，输入未发送草稿后切上下/内部对照/仅 Tutor/恢复默认，确认草稿、Session 和内容归属不变; (e) 打开目标与笔记，确认覆盖而不把主区推下，Esc 回到按钮; (f) 在 390x844 检查资料/练习/Tutor/笔记均可触达且无横向溢出; (g) 打开一个无 session 节点深链，确认显示没有讨论和明确开始按钮，不自动选最近讨论。失败时反馈地址去掉凭据、对象标题、操作顺序和截图。
+
+5. **已知问题**：B1 尚未由用户实际体验验收；新四入口和布局只在隔离 Playwright/合成 API 验证，未证明真实个人历史与正式数据迁移。B1 仍不提供 B5 完整每活动持续讨论或 B6 服务端续学/记忆深化; 学习记录显示现有 Project/Space 真实投影，但不宣称聚合全部练习证据。Material 逻辑恢复、节点多关联、上传/解析和文件—数据库第二副本恢复均未实施，不能以 B1 绿灯代替 B2。`check_project_guardrails.py` 仍在项目及本机技能目录未找到，未运行、未宣称通过。Playwright teardown 失败仍可能删除临时库，KEEP_TEST_DATA 未实现。真实模型、RAG、图片外发、原生沙箱、正式切换与发布均未在本轮验证。
+
+6. **风险与回退**：保护提交、ZIP 和补丁不是用户验收检查点; 不提交/推送，不 reset/clean，不覆盖混合工作树或原目录。B1 前端改动可按 `f8f6d87e...` 与本轮当前快照的精确文件差异撤回; 无 B1 业务 Schema 迁移。B2 无迁移/数据改动。正式/开发数据库仍有本轮前后保护副本; 不得用旧库覆盖新增业务或费用记录。失败测试、初轮失败和重跑日志均保留在 `data/control/v033-*` 隔离目录，未以一次重跑掩盖原始失败。
+
+7. **当前状态**：`WAITING_FOR_USER_ACCEPTANCE`。B0 与 B1-A/B/C 技术完成，等待用户统一体验; B2 因 [决策记录 §9](superpowers/plans/2026-10-25-v0.3.3-decision-log.md#9-b2-集中待批合同推荐尚未批准) 的 C05、数据增量、逻辑恢复和权限后果未明确批准而保持未实施。用户回复完整推荐包、基础包或调整后，才恢复 B2 相关动作。不自动进入 R0、B3-B9、正式切换或公开发布。
+
+### 本轮失败与重跑保留
+
+- history 新过滤用例首轮 exit 1（分页前过滤尚不存在）; 实现后首轮又因错误体字段断言 exit 1，保留后改为检查 INPUT_INVALID 文本，最终 1 passed。
+- B1-A 首轮浏览器 2/2 失败: 默认仍落 map、旧 planning 历史点击 URL 未规范化；修正初始 tab 与 `go` 规范化后 2/2 通过，后续补无 Session 节点用例 3/3。
+- B1-C 首次回归 `v032-learning-workspace.spec.ts` 10 项中 3 失败: 旧文本按钮名、Work 导航遗漏项目阅读、planning URL 断言；修正后同套 10/10 通过。
+- B1-B 首次 `map/planning/boundaries/history` 8 项中 4 失败: 空地图路线共创入口、旧 planning 规范化和 history 返回未清参；修正后 8/8 通过。
+- 共享回归首轮 19 项中 8 失败，第二轮 4 项中 3 失败; 修复 Work memory/resources 白名单、Work 首页无 Project、独立 Work item 地址、节点精确 Session 和迟到响应清空后，最终 19/19 通过。
+
+### 保护基线详情
+
+- 保护目录 `E:\\learning-os-protection\\v033-b0-20261025-192719`; 保护 ref `refs/protection/v033-b0-20261025-192719`; 281 个非忽略文件。
+- B1 技术完成后另建非验收最终保护快照 commit `7cf22b853e373b88d89bf5f52c0c2681789aec5b` / ref `refs/protection/v033-b1-final-technical-20261025`; `working-tree-b1-final-technical.zip` SHA-256 `1F030E77FC7584F9E5C32E18D7B319C7B3C5584F23D9F6AB070FD5C6BB83F948`, `b0-b1-final-changes.patch` SHA-256 `4864CD6AFB8F2078F4D249D456AA8DCDC43345D8B5746D5C4970A475AA0EA75A`; 32 个本轮变化文件。此前技术快照 `ea1b471e...` 保留，最终快照仍不是用户验收检查点。
+- 数据副本: 正式库 `active-data/original-learning.db` integrity ok / head `20261016_0015_node_resources`; 开发库 `active-data/learning.db` integrity ok / head `20261023_0017_practice_workspace`。
+- 原数据哈希清单 `original-data-manifest.jsonl`; summary 记录 63,956 files / 8,273,675,940 bytes / 91 errors: 2 PermissionError (活跃 lock), 89 FileNotFoundError (运行临时路径扫描时消失)。这不是完整可读备份，缺失项不能声称已保护。
+- 其他文件: `working-tree-snapshot.zip`、`complete-source.patch`、`snapshot-files.txt`、`worktree-before-branch.json`、`worktree-after-branch.json`。切换新分支前后 status SHA 与 281 文件 entries SHA 完全一致，暂存仍为空。
+
+
+
+## v0.3.3 B2 独立计划文档整理（2026-10-25；仅计划审阅，WAITING_FOR_USER_ACCEPTANCE）
+
+1. **本批次完成内容**：形成 [B2资料上传、资料库与节点关联独立计划0.1](superpowers/plans/2026-10-25-v0.3.3-phase-02-material-library.md)，承接原§9及§1–5／16–18适用合同。包括四类待审模型、选择／目录／限流／事务、八组API、非模型解析／旧结果、统一关闭／逻辑恢复缺口、C05独立门、测试／样本／迁移／第二副本恢复与原要求迁移矩阵。推荐基础接入／节点关联两子批次，仅为待审建议，未改变现有执行顺序或授权。全部功能未实施。
+2. **修改范围**：新增上述B2计划；最小同步 [总计划0.3](superpowers/plans/2026-10-25-v0.3.3-master-plan.md) 的B2索引、[决策记录0.3](superpowers/plans/2026-10-25-v0.3.3-decision-log.md) 的技术与授权依据、[历史长计划](superpowers/plans/2026-10-25-v0.3.3-learning-experience-implementation.md) 前言、DEVELOPMENT_PLAN及本记录，共6份Markdown。原§9与全部0.1正文不改，B1计划／设计和PRODUCT／UX／ARCHITECTURE／API／DOMAIN生效合同不改；原E:\learning work未写入。
+3. **测试结果**：本轮未运行pytest、Ruff、typecheck、build、Playwright、上传／解析试验、迁移、服务、模型或业务数据库查询；只读核实实际代码、测试名及迁移源码链。内联Python（-X utf8 -，无落盘脚本）检查7份相关计划／设计／索引全文248处本地链接（含31处锚点）与本节4处新增链接，均有效、0缺失；不声称整份历史VERIFICATION旧证据已复查。条款覆盖／原§9十任务迁移／围栏／空白检查通过，15个已列后端测试函数名在真实测试源码中存在；这不是运行通过。状态字面扫描首次exit1：正文“未获实施授权”未匹配“未授权”，补明确状态句后exit0；没有业务失败被重跑掩盖。B2两段PowerShell仅用Parser::ParseInput语法检查，均exit0，未执行其中命令。原0.1正文SHA-256仍为32e212f259223d105932df024c296ff10be68149f67ad940821b000760c14c6b。506项原有源码／测试／文档／脚本／配置范围逐文件hash检查，除5份获准既有文档外501项未变，新增仅B2计划；两个目录HEAD／分支／worktree清单、空暂存及index哈希均未变。git diff --check和目标文档空白检查exit0。初次内存全量文档快照输出超工具限额，未建立该快照，后改用目标小文档快照与逐文件hash；一次rg对Windows未展开*.py路径返回exit2，改为目录加-g后exit0。check_project_guardrails.py在项目及两处本机技能目录仍无命中（rg exit1），未执行／未声称通过。
+4. **用户验收指南**：无需启动应用或操作数据。先读B2§1／3确认B0和B1前置、C05与两子批次建议，再读§4–7的四表／上传／API／逻辑恢复待审后果，最后核§9–10的真实样本、核心验收和第二副本恢复，配合决策记录§7–8。重点选择是否批准C05完整范围、是否接受两门及额外迁移／备份成本、是否纳入Material逻辑恢复；批准计划审阅不自动批准任何实施。
+5. **已知问题**：现有Material无逻辑恢复，Space旧导入无显式reading门控，material_parse未注册，旧共享／overview通用序列化会暴露路径，新原件/解析结果／节点链接未进旧文件影响图；已列为待审增量或实施停止条件，未在本轮修复。独立复核补明document／original／results显式space_id与HEAD／Range同校验，以及旧shared／overview对新资料的安全DTO分派；旧Material输出兼容仍须审阅。依赖版本／Windows wheel、实际运行库head、真实解析／资源行为、文件事务与恢复效果均未验证；旧脚本不证明新B2恢复，失败Playwright库保留开关仍未实现。
+6. **风险与回退**：只操作获准计划与必要文档入口，不动正式／开发服务、业务DB／原件、账务、依赖、web/dist、启动器、沙箱或全局配置。若撤回，只精确处理B2新计划及本轮master／decision／历史前言／索引／验证段，保留B1成果、原始正文、所有已有及后来工作；不整仓reset／clean，不覆盖旧库，不创建分支／worktree／检查点，不暂存／提交／推送。
+7. **当前状态**：`WAITING_FOR_USER_ACCEPTANCE`。B2仅处于计划审阅状态，**未授权、未实施、未验收**；C05、建议B2-A／B2-B与后续阶段均待明确批准。B1原验收／授权状态未改变。本轮交付后停止，不开展上传、解析、迁移或任何业务开发。
+
+## v0.3.3 计划文档重组与 B1 独立成文（2026-10-25；仅文档，WAITING_FOR_USER_ACCEPTANCE）
+
+1. **本批次完成内容**：建立 [唯一总计划0.2](superpowers/plans/2026-10-25-v0.3.3-master-plan.md)、[B1独立计划0.2](superpowers/plans/2026-10-25-v0.3.3-phase-01-learning-workspace.md)、[决策与授权记录0.2](superpowers/plans/2026-10-25-v0.3.3-decision-log.md)。B1拆为A导航兼容、B地图共创、C工作台，分别设任务、测试和人工门；附原§8九任务及几何／回归／共同合同迁移矩阵。明确四主入口、记录／记忆分离、active／候选分离、Tutor默认展开左右分屏、统一面板不合并Session、Work系统优化延后。计划修订不表示功能已实施。
+2. **修改范围**：新增上述3份计划；给 [原0.1长计划](superpowers/plans/2026-10-25-v0.3.3-learning-experience-implementation.md)前置历史说明，保留全部原始正文；同步DEVELOPMENT_PLAN、既有设计入口及本记录，共7份Markdown文件。B0／R0／B2–B9技术方案未重写，仍按原章节参考；没有把其详细计划全部提前拆分。实际修改位于既有E:\learning-work-v032；原E:\learning work未写入。
+3. **测试结果**：本轮只读核实源码／真实测试定义；未运行pytest、Ruff、typecheck、build、Playwright、服务启动、探针、迁移、模型或业务库查询。文档检查采用内联Python（-X utf8 -，未生成脚本）扫描本轮六份计划／设计／索引全文及本节链接，核相对路径、锚点、代码围栏、空白、占位及条款迁移；首次exit1发现既有DEVELOPMENT_PLAN的F1锚点f1-space与标题实际slug不符，精确改为f1space后复核exit0。六份正文186处本地链接（含21处锚点）及本节4处链接有效、0缺失；不把此结果扩大为整份历史VERIFICATION证据均可用。B1两段PowerShell代码仅经Parser::ParseInput语法检查，均exit0，没有执行命令。原计划正文SHA-256仍为32e212f259223d105932df024c296ff10be68149f67ad940821b000760c14c6b，确认历史技术内容按原字节保留。git diff --check与新文档空白检查通过；503项原有源码／测试／文档／脚本／配置范围逐项hash复核，除4份获准旧文档外499项未变，新增仅3份计划。两目录HEAD／分支、worktree清单、空暂存与index哈希均保持；不是对ignored运行数据的全量快照。独立只读复核指出符号应为LearningNode.focusMatchesNode，以及前端历史预览不能取消合法生成／阻止符合CAS的服务端落库，两处已修订。check_project_guardrails.py在项目和两处本机技能目录检索无命中（rg exit1），未宣称该工具通过。
+4. **用户验收指南**：无需启动服务或操作数据。先核总计划§1–3的范围、B0–B9／R0顺序与门，再读B1§3产品合同、§4／5／6三个独立子批次、§10迁移矩阵，最后看决策记录§4／5的技术缺口和授权台账。重点审阅Session绑定不足时B1／B5的边界、history同owner过滤建议、旧偏好恢复／默认展开及删除后来源审计边界；这些技术建议仍待相应批准，文档审阅不等于准许开工。
+5. **已知问题**：新的业务功能全部未实施，本文没有真实UI／模型／数据库运行结论。现有独立资料／练习缺完整活动当前Session；history没有Project／Space查询且learning过滤不含全部练习证据；GraphVersion仅三状态且能力基准比较存在原B7记录的风险；Memory删除会清来源；这些已静态核实并列入待审／停止条件。现有Playwright失败teardown也会删测试库，保留开关尚未实现；仅凭本轮未运行任何业务测试不能推定相关行为通过。旧历史证据在隔离副本的可用性限制沿前轮记录保留，不复制控制凭据或重写旧证据。
+6. **风险与回退**：未操作正式8000、开发服务、数据库／文件原件、账务、依赖锁、web/dist、启动器、沙箱或全局配置。仅精确撤回本轮新三文档、旧计划历史前缀、索引／设计入口及本记录，保留原正文和其他未提交／后来工作；不整仓覆盖、不用旧DB回滚数据。没有新分支／worktree、暂存、提交、推送或产品验收检查点。
+7. **当前状态**：`WAITING_FOR_USER_ACCEPTANCE`。**文档体系已整理，B1已独立成文并完成计划修订，等待用户审阅与批准。B1尚未开始实施，其他阶段也没有获得开工授权。** 本轮到文档审阅停止，不进入B0／R0／B1或其他阶段；R0原已确认的范围／上限保留但未执行。
+
+## v0.3.3 Learning 执行文档（2026-10-25；仅文档，WAITING_FOR_USER_ACCEPTANCE）
+
+1. **完成内容**：根据最新设计、grilling讨论和实际源码，形成[给DeepSeek的执行文档](superpowers/plans/2026-10-25-v0.3.3-learning-experience-implementation.md)，列出B0／R0／B1–B9、文件责任、接口与拟议存储、任务复选框、依赖、测试、费用、验收、风险和回退。R0的10题两组／最多20次／USD0.10范围已确认；资料真实关联与目标变化交接的具体批次继续标为待批准，不追认迁移或额外摘要费用。
+2. **修改范围**：新增上述执行文档；[原设计](superpowers/specs/2026-10-24-learning-experience-design.md)追加第19节讨论记录和最新入口；DEVELOPMENT_PLAN新增执行索引；本文件记录文档交付。PRODUCT／UX／DOMAIN／API正式合同、全部业务源码、依赖锁、迁移、图片及构建产物没有本次修改。
+3. **测试结果**：本轮未运行pytest、Ruff、业务浏览器、build、迁移、真实模型或沙箱。已做实际文件核对、公开官方资料／包版本元数据核对、SQLite内存连接的版本及FTS5编译选项只读检查；后者不等于已验证FTS索引或RAG效果。执行文档、设计和开发索引共92个本地链接命中、0缺失，本节新增2个引用也有效；代码围栏成对、无行尾空白，计划／设计无占位，1个嵌入Python示例通过AST语法检查。一次自定义条款扫描因未显式写出current_focus字段名返回1，补明字段后重跑为0。扩展扫描整份历史VERIFICATION时返回1：15处旧证据链接在隔离worktree不存在；逐项只查存在性后确认15处均仍在原E:\learning work对应位置，不复制旧控制文件／凭据，不改写历史证据。git diff --check与最终范围／附件哈希复核用于本轮文档验证，不引用旧业务绿灯。
+4. **用户验收指南**：无需启动服务或操作数据。优先读执行文档第1.2节授权表、第2节批次、第7节RAG试验、第9节资料关联、第14节学习交接；随后核对第17–19节测试、回退与交接入口。重点确认C04／C05的具体后果及数据增量是否纳入，批准文档不自动批准所有开发批次。
+5. **已知问题**：全部新功能仍未实施；真实语料／兼容样本、安装后的库行为、跨版本连续性、多模态预留和真实调用效果仍未验证。R0额度已确认但尚未执行，不能把它转给图片或交接。旧验证记录有15处证据引用需回原目录查看，是隔离副本的历史阅读限制，不阻断本次计划正文。check_project_guardrails.py在项目及两处本机技能脚本路径仍不存在，未宣称该工具通过。
+6. **风险与回退**：仅新增计划与三份文档的精确改动，未改正式8000／开发服务、Schema、原件、费用或控制凭据。若撤回，只调整本次计划／补充／索引／记录，保留混合工作树及用户后来改动；不使用整仓回滚，不提交／推送。
+7. **当前状态**：`WAITING_FOR_USER_ACCEPTANCE`。执行文档初稿已形成，停止等待审阅；未进入B0／R0或其它开发批次。
+
+## Learning 体验设计 v1.0 定稿（2026-10-24；纯文档批次，WAITING_FOR_USER_ACCEPTANCE）
+
+1. **完成内容**：将 v0.1 讨论稿并入一轮系统评审（21 项修订 R1–R21）与四项用户确认取舍（D1–D4），重写为 v1.0 正式版设计；在 PRODUCT、UX、DEVELOPMENT_PLAN 增加或更新指向该设计的索引，并在 VERIFICATION 记录本批次。未修改业务代码、接口、数据库、依赖或构建产物。
+2. **修改范围**：[设计正式版](superpowers/specs/2026-10-24-learning-experience-design.md)（重写）；[PRODUCT.md](PRODUCT.md) 与 [UX_V0_3.md](UX_V0_3.md) 各新增一条索引小节；[DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) 顶部小节改为 v1.0；本文件新增本节。两张预览图未改动。
+3. **测试结果**：本轮为文档批次，未运行 pytest、Ruff、类型检查、构建或浏览器测试，不能用旧批次结果冒充。实际执行三类检查：（a）对第 14 节代码依据逐条复核文件与方法级事实——`learning_graph.space_id` 可空唯一、独立条目提交候选要求 Space、`session.space_id` 非空、页签白名单与 capabilities 门控、材料导入仅接受本机目录、无 material↔node 关联、练习协助为幂等单 Run、网关 2 MB 请求体上限；（b）核对官方 Responses API 文档的文件与图片输入能力（文件输入不支持，`deepseek-flash` 支持 `input_image` 且仅限 user/developer 消息）；（c）扫描设计正式版全部 49 个相对链接与两张预览附件，逐一 `Test-Path`，结果 **49 项命中、0 项缺失**。以上均不能证明上传、PDF/Office 文本视图、按页看图或活动讨论已实现。
+4. **用户验收指南**：打开设计正式版，优先核对第 4 节（独立条目能力矩阵）、第 9.1 节（资料承诺线 T1／T2a 与未承诺项）、第 10.2 节（每个活动一个 Session）、第 11.3 节（续学状态分层）、第 5.5 节（旧地址承接表），再看第 13.3 节合同变更清单与第 17 节开放问题。验收标准是"设计条款可否被实施与验收"，不是页面效果；本次不要求启动服务或操作业务数据。
+5. **已知问题**：设计目标尚未实现——上传入口、PDF 原页与文本抽取、Office 文本/结构视图、按页看图、活动讨论、续学派生均为待做项；节点目标与笔记区的几何缺陷仍未修复；第 17 节 8 项开放问题待用户确认。真实解析效果、真实模型图片调用与性能预算均未验证。
+6. **风险与回退**：仅文档与索引变更，不触及数据库、正式 8000、`web/dist` 与运行进程。需要撤回时按文件精确撤销本次四处文档改动，不回滚混合工作树、不使用 reset/clean。若发现设计条款与既有真源冲突，先改文档再谈实施。
+7. **当前状态**：`WAITING_FOR_USER_ACCEPTANCE`；本批次到文档审阅停止，未编写正式实施计划，未进入开发。
+
+## v0.3.2 Python创建入口移除（2026-10-24；WAITING_FOR_USER_ACCEPTANCE）
+
+1. **完成内容**：用户再次明确指出节点“Python测试工具”仍残留。本轮实际移除节点按钮/说明，以及练习页手工Python创建表单、模板状态和提交处理；不是折叠或CSS隐藏。当前节点继续保留“生成节点练习”。原有Python练习与尝试/点评、历史和受门禁保护的执行能力保留，数据库和后端API未改。
+2. **修改范围**：新工作树LearningNode.tsx、DomainWorkspace.tsx，3份相关浏览器测试，以及现有产品/UX/阶段文档。旧测试不再通过被删除入口创建题目，改为准备已有题目验证同一节点绑定与历史读取；迟到Session响应不能改写当前页签的断言保持。未展开其他页签/资料/路线重构。
+3. **测试结果**：`run_checks.py browser-python-removal-red v032-learning-workspace.spec.ts --grep "removes manual Python"` exit1，正确失败于按钮仍存在；实现后`browser-python-removal-green v032-learning-workspace.spec.ts contextual-learning.spec.ts u1-navigation.spec.ts --grep "removes manual Python|node workspace keeps|saved Python practice|late explicit node binding"` exit0，**4 passed/25.8s**。覆盖节点/练习页没有创建控件，已保存Python题目打开/刷新、节点绑定、Tutor草稿/布局及迟到ACK导航保护。`build-python-removal` exit0，含TypeScript检查、输出隔离candidate；保留905.09kB主chunk警告。`node …/python-removal-review.cjs` exit0，实际5182中用户截图节点和练习页均核对通过，0业务写入、0页面异常。源码检索无这两处控件、对应表单状态或默认solve模板；未跑无关后端套件，也未调用模型/探针/执行。
+4. **验收指南**：刷新当前5182页面，进入节点“动手练习”，应只见关联练习和“生成节点练习”，没有“Python测试工具”。返回地图→练习页，应没有手工Python表单及起始/答案/测试模板。已有Python题目仍可选中并恢复。若旧字样还在，反馈页面端口和截图，不发送私有入口凭据。
+5. **已知问题**：本轮仅移除明确要求的创建入口，三个旧页签/资料整合/路线共创重构仍待确认。旧文档中的显式Python入口保留描述属于历史规则，由本条新授权覆盖；不把用户要求解释成删光所有Python历史或执行能力。真实模型与执行能力未在本轮验证。
+6. **风险与回退**：只动前端和测试/文档，不迁移或删除数据，不改正式8000/dist。两工作树原有修改保留，无暂存/提交/推送；必要时精确撤销本次前端差异，保留其他改动及新增业务记录，不使用reset/clean或覆盖旧库。
+7. **状态**：局部清理已实施并验证，WAITING_FOR_USER_ACCEPTANCE；停止，不自动开始其余R1/R2或V6。
+
+## v0.3.2 首轮体验反馈与地图跳转修复（2026-10-24；WAITING_FOR_USER_ACCEPTANCE）
+
+1. **完成内容**：用户指出Python手工表单仍在、保留新路线后地图打不开，建议合并三个旧页签并重构路线交互。本轮先修复已确认流程的地图返回缺陷：带候选版本的规划深链切到地图时遗留version，导航校验拒绝、路由不变；现在切顶层页签清理节点/版本，仅进入规划时保留显式指定版本。未将本次反馈记为验收通过；导航/资料/规划重构仍为待审阅方案。
+2. **修改范围**：仅新工作树`web/src/DomainWorkspace.tsx`两处导航状态清理、`web/tests/v032-learning-planning.spec.ts`新增因果用例，及本记录/活动计划/DEVELOPMENT_PLAN。没有后台、数据库、API、依赖或正式dist修改。当前18832由用户重新启动，本轮未重启API；5182已退出，本轮仅用既有Vite和18832代理恢复隔离前端。
+3. **测试结果**：实际5182只读复现：带version点击地图保持planning，不带version能跳转；全程0业务写入。新用例经过有效目标与显式确认弹窗的夹具修正后，RED准确失败于URL仍为planning；修复后`run_checks.py browser-feedback-route-green v032-learning-planning.spec.ts v032-planner-boundaries.spec.ts v032-learning-history.spec.ts` exit0，6 passed/31.0s。覆盖保存新候选、深链返回、清理参数、刷新、旧active/候选/工作区revision保持及0额外业务写入。`typecheck-feedback`与`build-feedback` exit0（构建隔离输出），保留907.38kB主chunk警告。实际验收页面再次只读确认URL变为map且移除version。证据`data/control/v032-merged-20261024/feedback-audit-before-fix.json`、`feedback-audit.json`及上述命令同名日志。后端未变，不重跑旧384项冒充本轮证据。
+4. **用户验收指南**：刷新5182，在带具体版本的路线共创页点击“能力地图”或“返回能力地图”，应看到已启用地图/无已启用路线时的明确空态，地址不残留规划version，刷新仍在地图。保存候选本身仍不等于启用，只有明确确认才替换active；候选保留可回看。若失败请反馈入口及截图，勿提供访问凭据。
+5. **已知问题**：Python表单只是折叠仍存在；项目阅读/Session与导师/记忆与成果三入口仍在；图四仍为两栏大表单，这些均未修好。当前只完成地图返回修复；待设计的资料页、导航和路线流程不借旧V1–V5授权自动开工。真实模型/正式历史/沙箱边界保持。
+6. **风险与回退**：只改变前端页签目标清理，不写业务数据；原8000/正式源码数据不动，无提交/推送。需要回退时对照本次两处差异及新增用例精确撤回，保留工作树其他修改；不reset/clean或覆盖数据库。恢复前端只影响5182，不属于正式切换。
+7. **当前状态**：局部缺陷已修复并技术验证，WAITING_FOR_USER_ACCEPTANCE。推荐方案见活动计划§9.3，交互重构未执行；等待用户确定后续产品范围。
+
+## v0.3.2 V1–V5合并交付（2026-10-24；WAITING_FOR_USER_ACCEPTANCE）
+
+1. **本批次完成内容**：用户明确“嗯，接下来全部做完后我统一验收”，合并V1–V5的开发和技术验证，最终保留一次人工验收；V0及旧批不补写验收通过。已实现真实关系SVG地图（包含分组、前置箭头、缩放/平移/定位/列表）、路线讨论与手工编辑/不可变候选/差异比较/明确确认、节点资料视频与可调Tutor工作台、三种交互练习（预测选择/分步操作/代码修改）、选中代码提问及AI建议先对比再接受、精确历史来源恢复。成功运行提示4秒收起，失败/审批/待审阅仍可达，轮次条固定紧凑间距；节点和Work隐藏重复上级页签，Work原有操作保留在可发现入口。仅合成环境已部署，正式8000未切换。
+
+2. **修改范围**：全部修改限`E:\learning-work-v032`、`codex/v032-learning-workspace`。前端由`LearningWorkspace/LearningNode/NodeResourcePanel`负责节点壳和资源，`LearningMap/learningMapLayout`负责真实图，`LearningPlanner`负责规划，`PracticeWorkspace/PracticeCodeEditor/PracticeStep`负责动手练习，`App/DomainWorkspace/navigation/HistoryCenter/RunStatus/RunTray/ConversationTimeline`负责必要导航及恢复。后端`learning/planning`、`practices/interaction`、相应模型/严格合同/Worker处理器及`history/service`负责持久化、归属、CAS、幂等、上下文冻结、答案隔离和历史投影；不凭模型输出自动授权或写掌握度。冻结迁移0016/0017仅升级合成库；`verify_domain_upgrade.py`及迁移测试更新当前head/新增可空列预期，新增合成升级恢复验证脚本。仅新增并精确锁定六项CodeMirror模块，旧依赖版本未变。相关产品/架构/领域/API/计划/README同步。合并基线240文件（原236项+快照前新建4项任务文件），逐文件SHA、原差异和合成一致性备份在`data/control/v032-merged-20261024/`；新增和改动清单见`final-protection.json`。原工作树源码/依赖/dist/正式库与启动器未改，不提交/推送。
+
+3. **测试结果**：以下为本轮实际证据，日志、退出码和命令都在上述control目录。不同集合有交叠，不加总为独立用例数。
+
+   | 检查及命令（均在新工作树/隔离数据） | 实际结果和证明边界 |
+   | --- | --- |
+   | `run_checks.py backend-final`：通过新venv上下文运行`pytest -q -m "not integration" --basetemp …/backend-final` | exit0，**384 passed /195.43s**。初轮375通过5失败来自旧迁移head/列假定，保留原日志；修正验证责任后55项迁移回归和全量通过。不是付费模型/原生执行集成证据。 |
+   | 规划最终窄改后`pytest tests/test_learning_planning.py tests/test_v032_history.py tests/test_runtime_handlers.py -q` | exit0，**37 passed /16.91s**；冻结已保存讨论、排除后续消息/未发送草稿、生命周期与历史来源。原97项owner回归早于最后窄改，不冒充最终全量。 |
+   | `run_checks.py ruff-final`：`ruff check src tests migrations`；`run_checks.py build-final`：`npm run build -- --outDir ../data/control/v032-merged-20261024/frontend-candidate` | 均exit0；构建含TypeScript检查，没有覆盖正在使用的dist。保留主JS907.41kB、超过500kB警告。初构建子进程0但外层打印GBK报错，已保留并修正输出编码后再次exit0。 |
+   | 地图纯布局测试、各owner职责浏览器组、原Work18项 | 布局5通过；V1新增9、地图/规划4、规划边界/历史5、V4原2等组通过，具体日志保留。真实SQLite/API与浏览器；模拟模型仅证明供应商适配边界。 |
+   | `run_checks.py browser-verified`：职责组合44项；3个失败原样单独复现 | **41通过3失败，exit1**；Vite到隔离API出现ETIMEDOUT。未改代码/断言/超时单独复跑3项**3通过 /20.9s，exit0**。宿主连接异常根因未确定，不能写原44项一次全绿。更早旧导航测试10个失败的中止记录也保留；已按新可见入口适配并复验。 |
+   | `run_checks.py browser-ai-green v032-practice-workspace.spec.ts --grep "AI collaboration"` | exit0，**1通过 /26.0s**；真实选中片段→解释→diff→拒绝→重新建议→接受→刷新→interactive_review→刷新恢复，4个真实Worker Run，仅外部Gateway MockTransport。第一次测试定位器错误（有diff却未找到）修正为相对定位，生产代码未为绿色修改，失败保留。 |
+   | `run_checks.py browser-fixture-green f2-node-practice.spec.ts v032-practice-workspace.spec.ts` | exit0，**6通过 /37.7s**；兼容旧文本生成/点评/刷新、无效深链、迟到ACK保护，以及新三种交互/CAS/AI协作。初轮5通过1失败因旧测试寻找已收起的节点控件；改走目标笔记抽屉和显式旧API默认模式，保留原笔记/点评/刷新/归属断言后通过。 |
+   | `verify_v032_upgrade.py --source …/synthetic-before.db --destination …/upgraded-verified-v2.db --synthetic` | exit0；0015→0017，原55表22行逐旧列保持，quick_check/外键、恢复、可弃副本降级重升通过，源备份未变。初次脚本模块路径失败保留；正式历史未复制，此结果不能证明正式资产迁移。 |
+   | `node data/control/v032-merged-20261024/app-review.cjs` | exit0；真实5182/18832中5节点地图、节点Tutor、练习编辑与布局、具体候选恢复、非代码选择可用。实际B站公开课程BV1et411b73Z第1/2集，播放时间均超过2秒、paused=false、readyState4、error=null，均观察到全屏；外部控制头0、页面异常/API错误/禁止写入0。首次未滚动显示播放器控制条的探测超时保留，未伪称播放通过。截图`review-map.png/review-node-practice.png/review-planning.png/review-video-*.png`。文档跨域加载受站点策略限制，外部出口保持。 |
+   | `python -B …/final_audit.py` | exit0；原236源码、77保护文件（含原dist/凭据/index/venv配置）、55非心跳表及Schema不变；正式同一实例。两工作树0暂存，交叉凭据401。合成head0017、quick_check ok、外键违规0，message/execution_run/run_event/usage_record/approval均0；Worker alive，无模型密钥/probe/执行。测试用模拟运行独立保存在各测试库，不伪造到验收库。 |
+
+4. **用户验收指南**：当前服务已经运行，无需安装或启动正式版本。打开新目录[私有验收入口](../data/control/open-v032-review.html)（前端5182、API18832），不要用旧8000判断本次效果。页面预置两个明确标为“合成验收”的项目，未复制个人历史。
+
+   - 进入“C++ 入门 · 0.3.2 合成验收”的学习Space，能力地图应看到5个节点和真实包含/前置关系，可缩放、拖动、全览、切列表，选择节点查看目标；无关系节点不画假线。
+   - 双击“读懂并修改 hello.cpp”进入节点：上级页签和大标题收起，右侧Tutor可见；“目标与笔记”按需打开。拖动分隔条或聚焦后按方向键，切换左右/上下、独占/还原，预期不丢草稿、不重建讨论。
+   - “资料 / 视频”选择公开课程第1/2集，点击播放或全屏；若当前网络或站点阻止，使用“外部浏览器打开”。链接和选择会保存，跨域视频进度不会自动同步，不支持登录课程或完整浏览器。
+   - “动手练习”打开“预测、排错、修改：让程序输出6”，依次选择预测、勾选步骤、修改hello.cpp，可切“思考记录.txt”、撤销/重做，检查当前步骤并刷新验证恢复；结果注明规则检查，未编译运行。Python创建表单不再常驻，保留显式测试工具入口。
+   - 返回地图进入“路线共创”，已有未确认的手工候选；改目标/节点/关系、保存为新候选、刷新、对比。确认前active地图不变；明确确认后新地图启用，旧版本和历史仍可读。讨论/生成/提示/建议/点评按钮接真实Run，但本开发实例没有模型密钥，本轮没有替你配置或消费；真实教学质量和两轮真实AI打磨未验证。可以先验手工交互；不要把空对话误作失去正式聊天记录。
+   - 切换“学习方法 · 0.3.2 合成验收”，看到非编程的选择/步骤练习，无默认Python编辑表单。检查独立Learning/Work入口、Work原工具及历史中心列表/详情/来源定位。验收库没有个人历史；completed/paused/redacted以及规划/练习Run精确恢复由隔离回归证明，真实历史副本未授权。
+   - 预期：切布局不跳走，成功通知收起后仍可找Run，失败/审批/待审阅不消失。若出现白屏、练习未保存、旧候选覆盖新输入、来源错位或视频失败，反馈**端口/项目/入口、操作步骤、可见错误和截图**即可；不要发送私有入口HTML正文或凭据。
+
+   若服务已退出：先确认18832/5182没有未知进程。在新建的专用PowerShell终端中进入`E:\learning-work-v032`，仅为该终端设置`LEARNING_OS_DATA_DIR=E:\learning-work-v032\data`、`LEARNING_OS_PORT=18832`、`LEARNING_OS_GATEWAY_URL=http://127.0.0.1:18832/api/v1/gateway`、`LEARNING_OS_API_ORIGIN=http://127.0.0.1:18832`；保持无继承模型密钥、无.env，运行既有`.\scripts\start.ps1 -NoBrowser -Detached`。在同一环境的web目录运行`npm run dev -- --port 5182 --strictPort`，再打开私有入口。不要运行setup、自动迁移或默认8000命令；原实例不属于停止范围。
+
+5. **已知问题**：组合测试的3个ETIMEDOUT独立复跑通过，原因仍未知；保留完整失败，不能声称所有浏览器一次通过。构建主chunk907.41kB警告不阻断本地验收。真实模型的教学质量、真实两轮路线/出题/协作、付费费用及原生沙箱/Python/C++执行未验证；本轮没有新增C++执行器。公开视频本轮两集实测成功，不保证未来站点、登录课程或所有资源可内嵌。正式历史副本/资产迁移及正式切换未验证、未授权。人工产品验收尚未发生；已知技术证据未见阻断合成界面验收的问题。
+
+6. **风险与回退**：没有已验收稳定提交；两工作树均保留混合未提交修改、同源HEAD`4a6b7aa`、无暂存/提交/推送。原目录和正式8000仍可用，本次开发数据独立，退出新页面只停止所属18832/Worker，不应停止原8000。撤回代码须按本批before.json/source-before和精确diff逐项核对，保留其他改动，不给整仓reset/clean或旧库覆盖命令。新合成库head0017不能直接搭配旧0015源码运行；如需恢复，先保存验收期间新增的状态/数据/费用，再决定修复或在独立目录恢复合成备份。迁移降级演练只对可弃副本，不意味着可自动降级有新数据的开发/正式库。开发实例私有入口与凭据留control、未进入普通源码/报告；不对外发布。
+
+7. **当前状态**：V1–V5已合并实施并完成上述技术验证，**WAITING_FOR_USER_ACCEPTANCE**。到此停止，等待统一体验反馈；不自动执行V6正式迁移/切换、真实模型调用、探针/执行、正式历史复制或Git提交/推送。用户实际验收与下一步授权分别记录。
+
+
+## v0.3.2 V0隔离基线交付（2026-10-24；WAITING_FOR_USER_ACCEPTANCE）
+
+1. **本批次完成内容**：用户明确“开始吧，先把v0做了”，本批仅执行[v0.3.2计划V0](superpowers/plans/2026-10-23-v0.3.2-learning-workspace.md#v0保护基线分支与隔离运行环境)。已保护现有混合工作树，在`E:\learning-work-v032`建立`codex/v032-learning-workspace`，带入完整当前实现236项（186 tracked+50必要untracked，首次冻结3,460,385字节），逐项SHA256一致。新目录有独立CPython3.11.4 venv、锁定web依赖、全新合成库、API18832/Worker及Vite5182。合成主题“V0 合成验收 · C++”含两个Space、一个手工确认的合成节点和一个空节点Session及关联元数据。新UI/地图可视化/视频/路线共创/交互练习尚未实施，V1–V6无开工授权。
+2. **修改范围**：原目录只更新本记录、DEVELOPMENT_PLAN和v0.3.2活动计划3份文档，并精确同步到新工作树；233项非本批文档源文件相对开工前保持。原Git仍为`feat/v03-domain-upgrade`、HEAD`4a6b7aabf445f94916a751edcb9a23d2f32a8fc4`，原61项tracked修改/53项untracked的路径状态及index不变，新目录同一HEAD、61项tracked修改/50项必要untracked。两处均0暂存，无提交/推送。独立嵌套仓库、原data/凭据/个人output/旧dist/旧依赖未复制；没有产品、接口、数据库结构或启动器源码改动。证据保存于原`data/control/v032-v0-20261024/`并镜像到新`data/control/v032-v0/`，不含正式正文或控制凭据明文；新实例自行生成的启动HTML留在私有control目录。
+3. **本轮测试结果**：以下均为本轮实际执行结果，命令/退出码摘要保存在`test-summary.json`，具体日志/JSON及截图同目录。既有业务源码未改，本批复用因果相关回归和实际运行检查，不新增镜像测试。
+
+   | 检查/实际命令 | 结果与边界 |
+   | --- | --- |
+   | 新backend：`uv sync --locked --python C:\Users\g\AppData\Local\Programs\Python\Python311\python.exe --cache-dir D:\pip_tmp\learning-os-uv` | exit0；新venv来自既有3.11.4，fastapi/sqlalchemy/uvicorn/pydantic_settings模块均位于新目录，uv.lock哈希不变。 |
+   | 新web：`npm ci --cache D:\pip_tmp\learning-os-npm` | exit0，194 packages；package-lock.json哈希不变，没有新包或升级。 |
+   | 新backend：通过基础Python与新venv启动合同执行`pytest -q tests/test_schema_startup.py tests/test_python_launch.py --basetemp E:\learning-work-v032\.task-temp\v0\pytest-basetemp` | exit0，7 passed in3.71s；覆盖旧库拒绝自动升级、空库初始化及真实Windows服务子解释器/失败关闭，仅在隔离测试目录写入。 |
+   | 新web：`node .\node_modules\typescript\bin\tsc --noEmit --incremental false` | exit0，无诊断；未构建/复制dist，不能据此称完整构建或全量业务回归通过。 |
+   | 已有`scripts/start.ps1 -NoBrowser -Detached`，独立进程变量；Vite现有入口，host127.0.0.1/port5182/strictPort | exit0；数据/18832网关/Vite代理一致，Worker alive、pending0；新旧实例不同，无控制头/旧凭据访问新实例/新凭据访问旧实例均401。子进程清除继承模型密钥和代理，没有改全局环境。 |
+   | Chromium1223实际页面烟测（`v0_browser.cjs`，通过新5182和真实18832） | exit0，6项：独立Learning、独立Work、项目列表、合成地图、节点与Tutor输入、项目Work；无pageerror/API错误。仅创建空合成节点Session及association/context_snapshot/retention等关联数据，未发送对话/生成/运行；message/execution_run/run_event/usage_record/approval全部0。 |
+   | `v0_verify.py verify`逐项文件/Git/Schema/逻辑表指纹/健康核对 | exit0；236项源/新目录一致，原233项源及77项dist/index/控制/venv保护哈希未变；正式Schema和55张非runtime_state表一致，原8000同一实例/Worker仍在线。新库head0015、quick_check ok、外键违规0，无模型密钥/DPAPI/probe，三项执行开关false。 |
+
+   首次使用原venv直接执行复制器出现目标`.env.example`的PermissionError；核对目标ACL和基础Python写入打开正常，未修改权限。改由已核验3.11.4基础解释器执行同一标准库复制器后236项全部核验通过；原因未定位为产品代码缺陷，失败/恢复记录保留于`copy-first-attempt.json`。安装/测试/启动未失败，未借故修改原环境。独立只读复核未见V0阻断；类型检查空日志的退出码补入实际命令记录，没有为复核重跑检查。
+4. **用户验收指南**：当前新实例已启动，无需先启动正式应用。用浏览器打开`E:\learning-work-v032\data\control\open-learning-os-5182.html`（不要复制其中令牌或使用正式8000的凭据），确认地址端口5182；该文件只用于本机授权跳转。左侧选择“V0 合成验收 · C++”→“学习”，应见现有地图列表及“认识 C++ 程序入口（合成节点）”；进入节点，目标、导师输入与返回能力地图可达。切到“工作”Space，应见原Work主工作区/新建主会话；全局Learning、Work、项目入口仍可访问。此轮只验收环境，页面外观仍是原版本；不要以此验收V1功能，也不需要点发送/生成/探针/代码运行。另打开原桌面入口或原8000窗口，应仍见原个人项目/历史。若出现401、无法连接、个人历史出现在合成库、端口跑到8000或空白报错，请反馈端口、页面步骤与错误文案，勿发送私有HTML/令牌。阅读本节及活动计划V0勾选项即可核对保护与授权边界。
+5. **已知问题与未验证**：V0没有实现用户反馈的新交互，旧布局/常驻页签/地图列表仍可见，待V1及以后另行开工；不是本批回归。新库只有合成内容，没有迁移个人历史；没有配置模型密钥，真实模型/视频/新编辑器/代码执行未验证。执行门禁保持关闭，未重新探针。API18832根路径没有SPA（新dist未生成），用户页面应走5182私有入口。未跑全量pytest/Playwright套件或生产构建，不声称发布可用或用户验收通过。首次复制PermissionError已在最终逐项校验中排除来源缺失；未发现V0交付阻断。
+6. **风险与回退**：原保护基线`source-before.json`、`tracked-diff-before.patch`、`documentation-baseline/`及冻结源文件`export/`均保留；这是保护快照，不是已验收稳定提交。新工作树与原仓库共享Git对象/refs，但独立index、源码目录、依赖、data、凭据和端口；避免两处重复处理同一未验收改动。若暂不用新环境，先在5182页面点“退出 Learning OS”关闭它自己的18832 API/Worker，再按`data/control/v032-v0/vite-process.json`记录的PID与创建时间核对后关闭Vite；该页面退出不负责独立Vite。保留新工作目录和合成数据，不递归删除、不整仓reset、不用任何旧库覆盖正式增量。不动原8000进程、桌面快捷方式和正式data。文档如需调整只对照3份前态撤销本批精确差异；无需数据库回滚，本批只在全新开发库初始化现有0015。若服务已停止，后续重启必须显式使用V0计划的18832/5182、数据目录、代理设置及去除继承密钥的子进程环境，不能在新目录用默认8000启动来替代。
+7. **当前状态**：V0技术执行、隔离运行和限定检查完成，`WAITING_FOR_USER_ACCEPTANCE`。停止；本批人工验收与V1开工均未记录。用户仅确认V0通过时才可建立明确来源的开发检查点，不自动进入V1；旧v0.3.1各批待验收状态保持。
+
+## v0.3.2 执行计划文档交付（2026-10-23；WAITING_FOR_USER_ACCEPTANCE）
+
+1. **本批次完成内容**：用户确认grilling五项推荐并要求写具体执行文档。新增`docs/superpowers/plans/2026-10-23-v0.3.2-learning-workspace.md`，写明确认/未授权边界、当前实现、工作流前后变化、唯一责任、分支/环境保护、路线/练习持久化与请求合同、V0–V6分批任务、测试/用户验收、费用上限、迁移/回退和需求覆盖。产品方向确认不等于整份实施方案或正式切换获批。
+2. **修改范围**：新计划1份，DEVELOPMENT_PLAN和本记录同步入口/状态，v0.3.1活动计划§16增加来源冻结/指向新计划，共4份文档；新计划是v0.3.2唯一活动批次真源，既有PRODUCT/UX/领域/API合同在具体实施获批后同步，未把未来能力写成当前实现。3份原文档及Git状态已保存于`data/control/v032-planning-20261023/`。
+3. **本轮实际检查**：读取真实源码/脚本/数据库模型与锁文件，核对启动器要求新工作树自己的CPython3.11.4 venv、现有草稿类型限制、图版本目标缺口及Attempt来源约束；据此修订计划，不照搬“共用旧venv/随意存JSON/无Run的Attempt”。官方B站外链播放器和MDN嵌入/全屏/站点限制已查阅；CodeMirror直连文档返回403，改查同域官方指南/参考搜索索引，未安装或验证本机构建。纯文档采用路径/相对链接、需求覆盖、占位与状态扫描、精确差异和213项源码/配置/index哈希核对，实际退出码与计数保存到本批`documentation-verification.json`；不能据此宣布业务、视频或新编辑器已通过。未运行pytest/Playwright/build、模型/探针、服务启动或迁移。
+4. **用户审阅指南**：先读新计划第0节的重要限制、第1节确认记录、第3节页面/工作流、第5节批次和第8节整条验收脚本。重点确认公开文档/B站公开视频边界、无新增C++内置执行器、独立Learning/Work旧入口保护、逐批停止，以及下一拟授权仅V0。无需启动应用或操作正式数据；反馈文档章节和希望修改的产品后果即可。
+5. **已知问题与未验证**：执行计划尚未获审阅通过，全部新功能仍未实施；真实视频可播放/分集/全屏、CodeMirror本机构建、规划/交互迁移、模型教学质量、全链恢复与真实执行均未由本轮验证。历史v0.3.1待验收/宿主异常及沙箱门禁不变；未把缺口掩盖为已支持，也没有开始旧源码/历史目录清理。
+6. **风险与回退**：本轮只改文档，原代码/正式库/dist/服务与Git暂存保持；回退只对照本批原文档基线撤销精确差异，保留其余脏改。新增计划如需退出，先移至用户可检查的归拢位置，不默认删除。将来V0需精确带入当前未提交实现；V3/V4迁移仅隔离环境，V5副本/费用验证及V6正式切换各有明确授权边界。没有建立已验收稳定检查点、分支或提交。
+7. **当前状态**：执行文档已编写供审阅，`WAITING_FOR_USER_ACCEPTANCE`；计划本身`PLAN_REVIEW_PENDING`，V0开工授权尚未记录。停止，不创建分支/worktree、不执行任何实现批次。用户只确认文档时不自动开始V0。
+
+## 学习地图、路线修改与轮次条补充反馈（2026-10-23；方案待确认）
+
+- **用户反馈**：缺少真正可视化地图总览；轮次条按参考图改为紧凑短刻度；制定路线应可多轮打磨，生成后应有修改方案入口。本次作为前一轮练习/通知反馈的补充，不补写任何旧批验收通过。
+- **源码核对**：地图在`DomainWorkspace.tsx`仅通过`activeVersion.nodes.map`呈现capability-list，未用已有GraphEdge画关系；候选页只显示节点及确认/拒绝。后端`learning/router.py`已有候选提交、版本确认/拒绝、contains/prerequisite边与DAG校验，`domainApi.candidate`目前仅供Space创建流程使用；不能把后台有接口称为用户已有编辑功能。生成接口可绑定Session，仍缺少前端路线共创界面及指定草案继续修订的明确合同，不能称为已实现多轮打磨。轮次条`styles.css`使用ticks的flex:1/space-between及item的flex:1 1 0，导致少量刻度被拉满容器；现有稳定消息ID跳转和长对话分组逻辑应保留。
+- **本轮实际修改/边界**：仅更新DEVELOPMENT_PLAN、本记录与活动计划§16，保存3份前态到`data/control/v031-learning-experience-design-20261023/map-timeline-feedback/`。未改业务源码、正式数据、前端dist或运行服务，未重新出图/出路线、调用供应商、执行模型/探针/迁移或跑业务测试。计划重排为A界面与地图总览、B路线共创与修改、C交互练习（原B）；这是未批准方案修订，不是扩大既有授权。
+- **预期及停止**：A以页面证据核对紧凑刻度、关系图全览及旧节点路径，B验证讨论/修改/对比/明确确认后的新版本与旧历史保护，C另验实际练习交互。现有问题尚未修复，设计和首批范围待用户确认。
+
+## 用户实际体验反馈与设计核对（2026-10-23；方案待确认）
+
+- **实际反馈**：用户提供三张页面截图，指出成功运行条仍占顶部、C++节点练习退化为长篇书面提交、手工Python入口仍常驻。用户明确选择“AI生成多样可操作练习”与“代码/文件为中心的AI协作工作区”结合。原F2测试记录继续只证明当时的文本评阅合同，不代表这一产品预期已实现或验收通过；F3及其他批次验收状态不据此补写。
+- **本轮只读源码证据**：`App.tsx`的watchedRuns保留最多8项终态并全部在content之前渲染；`RunStatus.tsx`始终渲染摘要，无成功自动收起或通知关闭逻辑。`DomainWorkspace.tsx`的所有无coding_config题型共用“你的回答”textarea；`practice_handlers.GeneratedQuestion`仅含type/title/instructions/difficulty，Gateway出题规则明确要求文本提交；`create_review_attempt`也只接受非空submission.text。`LearningNode.tsx`与练习页均无条件提供手工Python创建入口。该因果链与截图一致，未调用模型重新出题。
+- **变更与验证边界**：只更新DEVELOPMENT_PLAN、本记录及活动计划§16设计草案；保存这3份原文档基线于`data/control/v031-learning-experience-design-20261023/`。Git核对为61项修改、52项未跟踪、0暂存；未改业务源码、数据库、正式dist，未执行测试/构建、供应商调用、探针、重启或迁移。后续文件/链接/精确差异检查只证明本轮文档，不证明问题已修复。
+- **当前状态**：产品方向已确认，设计与首批实施范围待确认；通知与练习问题尚未修复。不继续文件清理、不退役旧源码、不把方向选择扩成全部开发授权。
+
+## 文件整理C1首批归拢（2026-10-23；WAITING_FOR_USER_ACCEPTANCE）
+
+1. **本批次完成内容**：用户在完整文件梳理报告和精确11项范围问题中选择“执行首批归拢（推荐）”。已将11个ignored位置（10个目录、1个文件）按原相对层级移至`data/control/待手动删除_项目整理_20261023/`：883个原有文件、234,510,113字节，含226个测试数据库。0直接删除，磁盘空间尚未释放。目标另附`说明.txt`和`原路径清单.json`两个辅助文件，故目标共885个文件；这些数字不包含审计目录。前次三项修复及旧批产品验收仍待用户。
+2. **修改范围**：仅移动批准清单内的`.task-temp/audit-fixes-20261023-{backend,browser,build}`、`backend/.pytest-sandbox-network`、`.pytest_cache`、`.ruff_cache`、`pytest-of-u1-{green,red,regression}`、`backend/tests/__pycache__`和`web/tsconfig.tsbuildinfo`，并同步本记录、DEVELOPMENT_PLAN及活动计划§15。此前审计已对README和旧审查工单作事实注记，原文档基线保留。完整11项映射、逐文件SHA256、预检、即时移动日志与验证结果位于`data/control/file-hygiene-audit-20261023/`；没有业务源码、Schema、依赖、正式库、备份、恢复资产或运行资源改动。
+3. **本轮实际验证**：在项目根执行`backend/.venv/Scripts/python.exe -B data/control/file-hygiene-audit-20261023/c1_verify.py preflight`，exit0；检查全部绝对路径/同卷/目标不存在/无重解析点，11项均ignored且tracked=0，883个文件大小及SHA256吻合，无可识别的pytest/Playwright/Vite进程。`c1_relocate.ps1`按LiteralPath逐项移动，日志11项MOVED；其外层命令将未设置的LASTEXITCODE误判为非0并exit1，未发生移动失败，也未重复移动。随后独立`c1_verify.py verify` exit0：11个原位置退出、全部883文件大小/哈希匹配；213个源码/配置/Git index和75个静态资源/控制文件哈希未变，移动期间Git状态一致（61项修改、52项未跟踪、0暂存）。正式库以mode=ro、query_only和显式只读一致性事务获取前后指纹：Schema及55张非runtime_state表的13,787行一致，quick_check=ok、外键违规0；仅runtime_state心跳变化。前后健康HTTP200、同一正式实例、managed=true、closing=false、pending_runs=0。未跑pytest/build来重新制造缓存，未调用模型、探针或业务清理器；本轮文件证据不证明业务全量回归或真实执行能力。
+4. **用户验收指南**：打开上述待手动删除目录，核对说明、原路径清单和保留的backend/.task-temp/web层级；空的`.pytest-sandbox-network`目录也应存在。完整可读报告为`data/control/file-hygiene-audit-20261023/文件梳理报告_20261023.md`。正式服务保持运行，可刷新已有授权页面（或沿原桌面入口打开），只读查看Learning、Work及已有历史；预期入口和历史可正常打开，不要求生成练习、提交任务或删除业务记录。若页面打不开、历史缺失或清单数量不符，反馈入口、操作和可见提示，保留归拢目录，不要提供凭据或私有正文。
+5. **已知问题与未验证边界**：含重解析点的另外11个候选目录全部保留；混有恢复/验收证据的历史data/control大目录尚未逐子树审定。旧Materials/Work/Memory退役仅为C2建议，未实施。人工页面体验与回迁实际执行未验证；尚不能宣称全项目无效文件已清完或业务健壮性已由本批证明。旧沙箱门禁和前次宿主异常未由本批改变。
+6. **风险与回退**：测试或构建可重新生成原缓存位置；需要恢复时仅按`原路径清单.json`逐项移回，原位置已有新内容须先保留、比对，不覆盖。逐文件证据、移动日志和验证结果保存在归拢目录之外，用户手动删除归拢目录后仍可阅读审计事实，但被删夹具将不能靠清单恢复。没有数据库变更，不需旧库覆盖或Git reset；没有建立已验收稳定检查点，不stage/commit/push。最终删除由用户手动执行。
+7. **当前状态**：授权C1已实施并通过文件/运行/数据保护验证，`WAITING_FOR_USER_ACCEPTANCE`。停止等待用户检查；不自动执行C2、扩展历史文件整理或补写此前产品验收通过。
+
+## 现状审查三项修复交付（2026-10-23；WAITING_FOR_USER_ACCEPTANCE）
+
+1. **本批次完成内容**：用户在三项P2审查及限定修复批建议后回复“OK开始吧”。节点Tutor自动保存ACK只确认已提交文本，保留后来编辑的dirty，并拒绝把旧Session的响应写入当前状态；程序内退出复用节点已有leave guard。独立复核发现重叠保存会被单个boolean提前解除阻止，新增因果失败门后改用未完成请求计数，全部请求返回前继续阻止退出。练习Attempt列表逐条验证来源，只过滤`CONTENT_LIFECYCLE_CLOSED`条目；合法答案/点评完整保留，全隐藏为200空列表，归属/结构错误仍拒绝。未据此宣布产品验收通过。
+2. **修改范围**：业务owner仅`web/src/LearningNode.tsx`、`web/src/DomainWorkspace.tsx`、`backend/src/practices/router.py`；测试为`web/tests/contextual-learning.spec.ts`、`backend/tests/test_node_practice.py`；同步API_CONTRACT、DEVELOPMENT_PLAN、本记录及v0.3.1活动计划§14，共9个责任文件。没有Schema/迁移、依赖、启动器、沙箱、全局设置或三栏布局改动。Git现有混合工作树、嵌套仓库与个人材料保留，未stage/commit/push。
+3. **本轮实际验证**：
+   - 后端在`backend`运行`.\.venv\Scripts\python.exe -m pytest -q tests/test_node_practice.py -k 'attempt_history or review_rejects_hidden_source or forged_run_link' --basetemp <本批.task-temp>/red`：RED为3 failed/3 passed/13 deselected，exit1，失败均是原列表410。修复后同一筛选为6 passed/13 deselected，exit0。随后`tests/test_node_practice.py tests/test_f3_session_lifecycle.py tests/test_lifecycle.py tests/test_history_api.py`合并回归115 passed/58.99秒，exit0；覆盖混合来源、独立Assessment来源隐藏、全隐藏不泄露、历史记录保留、跨Project/Space与伪造Run仍404。旧单条隐藏用例的410改为200[]源于本批明确列表合同，其“来源隐藏后模型不调用”断言保留。
+   - 浏览器新增旧ACK和保存失败退出两项先RED（2 failed/exit1），最小修复后2 passed/18.7秒/exit0。独立复核追加的重叠保存用例先RED（1 failed/exit1，仍有首请求未ACK时错误弹出放弃确认），计数修复后通过。最终源码的职责分组：`contextual-learning.spec.ts f2-node-practice.spec.ts f3-lifecycle.spec.ts`为21 passed/1.3m，`work-layout.spec.ts`为18 passed/1.3m，`desktop-lifecycle.spec.ts`为11 passed/33.9秒，均exit0；50个不同相关用例，单worker、不自动retry。所有模型/停机替换仅在测试外部边界，真实隔离API/SQLite/前端保留，没有真实模型、原生任务或正式停机调用。
+   - 中间失败完整保留：初轮49项为48 passed/1 failed，原因是本批选用.task-temp路径，而既有F2模型夹具强制要求data/control下的命名隔离目录；只纠正调用进程的`LEARNING_OS_TEST_TEMP`，未改夹具断言。一次最终定向组合为2 passed/1 failed，Playwright工作进程异常退出code=3221226505，未形成业务断言失败；原因未证实。随后50项组合前9项通过后Vite5174停止监听，余41项失败，组合exit1；不计作全绿。检查Windows应用错误日志未得到可用原因；当时可用内存约2729MB，此数不证明故障原因。之后按上述21/18/11职责分组完成，未修改生产环境、测试断言或依赖。失败日志和trace保留，不能声称宿主稳定性已修好。
+   - `python -B -m ruff check --no-cache src tests migrations`、`node ./node_modules/typescript/bin/tsc --noEmit --incremental false`均exit0；`npm run build -- --outDir ../data/control/v031-audit-fixes-20261023/frontend-candidate`含tsc-b，exit0，JS为`index-CcFepEu_.js`845.71kB/gzip254.45kB，保留既有>500kB chunk提示。默认Git配置`git diff --check` exit0，LF/CRLF提醒保留。独立静态复核最终无重要未解决代码问题；测试末尾追加等待本地已保存文案，避免服务器已写入而浏览器未收到ACK时过早退出。
+4. **用户验收指南**：本批未启动正式服务。沿原桌面入口，或项目根执行`.\scripts\start.ps1`，打开并刷新`http://127.0.0.1:8000`。Projects→Learning Space→已确认地图→节点讨论，连续编辑草稿，等待保存后刷新，应恢复最终文本；节点原消息/笔记与学习状态不变。未保存退出提示时先取消，应保留当前输入；明确确认后才进入原退出流程；保存/发送中不应放行退出。若需手测保存失败，可用一次性测试会话，不用重要草稿。练习历史过滤的隐藏/混合来源已由隔离API测试证明；若要手测正文隐藏，仅用一次性会话，隐藏正文不可页面恢复，其他会话合法提交应继续可读。确认Learning/Work独立入口与Work主辅三栏仍可访问。反馈页面入口、步骤和可见提示即可，不提供密钥或私有正文。
+5. **已知问题与未验证**：本批三项的因果失败门及相关回归已通过；测试宿主异常退出和Vite停止原因仍未知，不能据分组通过宣布环境稳定。当前正式服务未启动，未做新构建的正式HTTP/浏览器smoke；真实供应商、Python/Codex执行与Apply未验证，也未重跑过期沙箱探针。旧计划入口滞后、大bundle等既有事项未扩入本批。所有旧批产品验收状态保持。
+6. **风险、保护与回退**：`data/control/v031-audit-fixes-20261023/baseline/`保存9个责任文件及Git状态，属于保护快照而非已验收检查点。正式SQLite及关联WAL/SHM、AGENTS、启动/服务脚本、沙箱、依赖锁、Git index等本机实际存在的10个保护文件哈希在同步前后均一致，没有正式数据或费用变化。8000无监听时保存旧`web/dist`71文件并核对备份哈希，再叠加同步候选62文件、原子切换生成入口；62项全部匹配且旧资源路径全部保留，未手改生成代码或删除资源。回退只能按基线撤销本批精确差异，并按`pre-sync-dist/`恢复旧资源；保留其他脏改和后续业务/费用，不整仓reset、不覆盖数据库。证据与清单均在本批私有控制目录。
+7. **当前状态**：三项修复、相关技术验证与本机静态资源同步完成，`WAITING_FOR_USER_ACCEPTANCE`。正式API/Worker保持未启动；下一次沿原启动器启动才加载新后端并提供新静态入口。没有产品验收完成、Git稳定检查点、推送或发布，不进入下一批次。
+
+## v0.3.1 修复批 F2/F3 合并交付（2026-10-18—19；WAITING_FOR_USER_ACCEPTANCE）
+
+1. **完成内容与审查结论**：F1已校正Space内容边界/节点历史路径，仍待产品验收。本批完成F2按已确认节点版本目标生成coding/quiz/writing题目、文本回答与逐次AI点评；取消普通节点默认Python，旧Python unittest仍是显式执行能力。F3接通Project/Space管理及Session改名、归档、恢复、正文隐藏；并修复普通chat回答快照永久阻止归档和Task→Proposal来源Session活动Run漏检。S5并非全部现成：Project/Space impact/状态接口原已存在，Session可恢复归档及其UI此前缺失，本批新增，不将其补写为旧批已验收。
+2. **修改范围**：主要责任为practices、runtime/practice_handlers、context、Gateway用途登记、learning证据校验；lifecycle/access/graph/sessions、sessions/router与content_sharing委派；前端DomainWorkspace/LearningNode/NodePractice、App/HistoryCenter/LifecycleManagement、navigation与共享API/类型/Run标签。具体文件及内容哈希在`data/control/v031-f23-20261018/batch-file-manifest.json`；同步产品/UX/架构/领域/API/活动计划。本批无新表或迁移，AGENTS、既有启动器、沙箱实现、共享样式与依赖锁定文件哈希均与本批基线一致，未改三栏设计。清单按本批基线精确重算，保留原有未提交修改。
+3. **技术验证**：后端全量`BASE -m pytest -q --basetemp ../.task-temp/f23/full-final` **344 passed / 164.24秒 / exit0**；BASE为固定项目基础解释器且进程内`__PYVENV_LAUNCHER__`指向现有venv。Ruff `backend/src backend/tests backend/migrations`通过。初次使用venv redirector及data/control下pytest夹具时330 passed/5 failed；四项为私有目录被沙箱正确拒绝，一项为解释器Job上下文拒绝，调整测试宿主/任务临时目录后相关44 passed；未放宽安全断言。随后一次全量341 passed/1 failed（Session GET新增只读生命周期字段，create响应未投影），统一session_value后上述344全绿。F2 15个后端新用例、F3归档恢复/间接来源/自动回答例外及其负向、历史redacted元数据因果测试均包含其中。
+
+   前端最终`npm run build -- --outDir ../data/control/v031-f23-20261018/frontend-dist-final`含typecheck退出0，342 modules，JS `index-BcykAJad.js` 845.54kB（gzip254.34kB）；保留已有>500kB chunk非阻断提示。最终分组Playwright通过学习/F2/F3 **18 passed / 1.0m**、F1/U1导航 **17 passed / 50.3秒**、Work/历史/运行/既有工作流 **56 passed / 2.8m**。最后修正文案“代码测试暂不可用；文本AI点评不受影响”，相应F2及Python沙箱门禁补验 **5 passed / 19秒**（含3项F2重复，合计93个不同相关用例）。补验首次在page.reload发生ERR_CONNECTION_RESET，1 failed/4未运行；独立重跑上述5项通过，未修改业务来掩盖连接异常。此前85项组合80 passed/5 failed，定位后修复Session草稿被清、地址互斥及旧入口断言；随后27项组合21 passed/6 failed，其中两个导航时序问题已修，其余后半段出现Vite5174连接拒绝，不能计为全绿。后续采用独立隔离分组复验，不掩盖环境异常。新增ACK晚到后编辑与AI点评后笔记保留均先RED后GREEN；所有模型模拟仅替换供应商HTTP边界，真实API/SQLite/Gateway/Worker保留，不据此宣称真实模型质量。
+4. **人工验收入口**：本地8000前后端已同步并留运行；使用桌面Learning OS启动入口或刷新已有授权页面。可直接检查合成项目“v0.3.1 F2 合成验收（2026-10-19）”中的真实C++题目和点评，或自行使用当前节点。Learning→任一已确认能力地图→节点→“生成节点练习”→填写回答→“提交AI点评”，核对题目与节点目标、每轮提交/反馈、停止/失败反馈、刷新及返回原节点；原笔记和用户自评不得变化。Python项目可从明确手工测试入口及已有练习继续，原Session草稿/提交记录仍可访问。Projects卡片/结构→管理项目或管理Space，检查改名、影响预览、归档/恢复、标记删除及阻断说明；设置与用量→历史与运行记录→会话→管理会话，检查改名、归档、恢复仍暂停。删除会话正文不可页面恢复，只在明确一次性试验会话上验收；不要用重要历史做删除测试。检查两个Project/Space隔离、深链接刷新/返回、Work三栏与原Proposal/Task/Run/Artifact入口。失败反馈应包含入口/操作/可见提示，无需发送密钥或私有正文。
+5. **已知问题与边界**：Project/Space只暴露deleted_pending标记删除及恢复，未接终态逻辑finalize或永久GC；Session正文隐藏后保留审计与索引，不开放正文恢复。通用AI点评不执行代码或验证本机环境，C++原生执行仍属backlog；教学质量需用户实际验收。当前runtime/status报告`sandbox_ready=false`、`execution_enabled=false`：保存的探针checked_at为`2026-10-16T08:01:50.620568+00:00`，已超过现有24小时有效期。本批没有重跑原生探针、没有重做沙箱或放宽门禁；Python测试/Codex执行的真实验收受此阻断，文本出题/AI点评不依赖沙箱且已真实通过。历史大数据性能、iframe任意站点兼容和真实Codex/Coder/Apply未由本批证明。既有折叠/资料/状态/时间轴继续保留，不重做或扩为v0.3.2。后续优先以本批实际使用反馈作为v0.3.2起点，范围另行确认。
+6. **风险、保护与回退**：源码保护基线保存215文件及Git状态，混合脏工作树未stage/commit/reset。`pre-sync-20261019`在正式服务停止且无活动Run时一致性备份0015：56表/13,124行，备份/恢复副本逐表指纹一致、integrity ok、外键违规0；27关联文件及旧前端69文件均已保存/校验。无数据库结构改变；回退仅按基线撤销本批精确差异、保留已有脏改和新业务/费用，不整仓reset、不自动用旧库覆盖增量。真实供应商验证最多两次，使用合成Project/Space并保留唯一Usage账本，不自动重试。
+7. **当前状态与停止点**：F2/F3技术实施、相关自动验证、本机同步及授权两次真实DeepSeek验证完成，`WAITING_FOR_USER_ACCEPTANCE`。没有据此宣布F1或本批用户产品验收通过，不提交或进入v0.3.2。真实Codex/Python执行因现有探针过期仍未验证，见第5项；该限制不被服务健康或模拟测试覆盖。
+
+**正式同步与真实证据**：同步前确认正式服务已停止、无排队/活动/待验收Run，head与源码0015相同；候选62文件逐项哈希验证后叠加到web/dist，保留旧哈希资源。原启动器`.\scripts\start.ps1 -NoBrowser -Detached`恢复API/Worker，未改启动脚本/全局配置、未迁移。根页面引用`index-BcykAJad.js`，health/history/根页面/JS/CSS均HTTP200；管理实例ready，Worker在线。正式浏览器6项只读检查通过（Practice、真实反馈、刷新、Project管理、独立Work与通用Learning），没有业务写请求或页面异常；截图和`formal-browser-evidence.json`保存在本批控制目录。
+
+合成Project/Space仅作授权验证并保留，未清理原用户数据；两次供应商请求分别node_practice_generate和practice_review均succeeded/settled，总input1802/output2403 tokens（合计4205）。ProviderConfig无价格日期/单价，cost=null表示未知，不是免费；唯一账本保留。逐次Attempt/Assessment、原节点目标快照及结果均可重开，AI评价未确认、无自动掌握更新；核对供应商输入不包含confirmed_memory。没有第三次模型请求或自动重试。证据`real-f2-evidence.json`、`post-sync-data-verification.json`、`test-summary.json`。正式同步/真实验证后54张受保护表的全部原记录保持逐行一致（排除本次合法更新的runtime_state与budget），integrity ok、外键违规0；1份答案/1条评价保留。原生探针不在本批重新执行。
+
+
+
+## 桌面启动与程序退出（2026-10-14；WAITING_FOR_USER_ACCEPTANCE）
+
+1. **本批次完成内容**：用户提出桌面一键启动、程序内退出，并在具体六项方案后回复“OK”，授权当前整批及正式服务短暂切换。桌面已安装 `C:\Users\g\Desktop\Learning OS 启动.cmd`；后台启动正式 8000，重复启动复用实例。左侧底部退出按钮保护未保存编辑、确认待停止任务，取消排队/执行 Run，关闭本应用 API/Worker/已登记执行子进程，保留历史、已完成/待验收成果和账务。服务停止后显示可关闭页面，重启访问原历史。附带修复旧自动保存响应清除较新编辑的竞态；无收费调用、Apply、迁移或全局设置改动。C 产品验收仍 pending，不由本次授权倒推通过。
+2. **修改范围**：scripts/start.ps1、serve.py、新 start-desktop.ps1/install-desktop.ps1 负责启动；新 runtime/processes.py、lifecycle.py、api_service.py 及 main/router/worker/queue 负责认证、实例归属、取消和收尾；App.tsx/api.ts/DomainWorkspace.tsx 负责按钮、提醒和退出页面。新增后端 lifecycle 与前端 desktop-lifecycle 测试；同步 README、产品/UX/架构/API/开发计划、本记录和活动计划。Vite 在隔离 artifacts 构建后经绝对路径检查切换 web/dist，正式已加载 `index-KHgFtz0c.js`；未手改生成物，保护本批之前的脏工作树和未跟踪 learning work/。
+3. **测试结果（均为本轮实际证据）**：
+   - 缺失退出接口先 RED，实际 SPA fallback 返回 HTML 200，JSON 合同失败；实现后定向回归 39 passed。新增 Windows 短命父进程及 PID 快照复用用例后，lifecycle 9 passed。后端全量 `BASE -m pytest -q --basetemp backend/pytest-of-desktop-lifecycle-20261014-final --tb=short`：**280 passed，131.28 秒，退出 0**。BASE 为项目固定 CPython 3.11.4，进程内设置项目 venv launcher；TEMP/TMP 仅本批可写目录。Ruff `src tests migrations ../scripts/serve.py` 退出 0。
+   - 后端第一次全量 12 failed/268 passed（临时目录子进程权限错误），第二次 4 failed/276 passed（夹具位于私有 control，原沙箱正确拒绝）；改为项目已忽略的 backend/pytest-of-* 专用夹具位置后，相关 64 passed，再全量 280 passed。没有削弱断言或放宽私有数据边界。
+   - 前端退出/较新编辑保护先 RED/GREEN；初版全量 39 passed。真实正式退出发现健康请求每 2 秒被中止、重发，连续无法获得连接拒绝；延迟拒绝回归先 RED（10 秒无退出提示），改为单请求 8 秒、总检查期限 60 秒后 targeted 10 passed，并新增超时不冒充停止的负向用例。最终 `npm run test:e2e -- --workers=1 --max-failures=1 --trace=off --reporter=line`：**41 passed，2.0 分钟，退出 0**，日志 `data/control/desktop-lifecycle-20261014/browser-final.log`。中间一轮 2 passed/39 failed，Vite5174中途无监听；停止原因未证实，单独重跑全量通过，不归因为某个未证明的进程终止来源。
+   - `npm run build -- --outDir artifacts/desktop-lifecycle-20261014-final`（含 tsc -b）退出 0；保留已有 >500 kB bundle 非阻断警告。三个 PowerShell 脚本解析无错误，实际 Windows PowerShell 5.1 Detached 启动及桌面入口运行通过；git diff --check 退出 0。
+   - `verify_isolated.py` 对隔离 8016 真实启动/复用、原生 MXC 离线/L0/联网共 **29 项检查**、Python 正确练习、45 秒长任务与排队任务取消、已观察短命父子清理及重启保存进行了验证。退出约 **0.89 秒**，登记的 **50 个子进程身份**均停止，另一个 Python 保留；重启后成功/取消状态与 usage=[] 保留。没有用 UI mock 证明原生进程退出；证据 `isolated-evidence.json` complete=true。
+   - 正式 `verify_formal_desktop.mjs` 实际调用桌面 CMD、正式管理 API 和静态页面，无 runtime/任务接口 mock。实际正式 probe 29 项通过，API/Worker 解释器/token 身份一致；最终退出 **3.272 秒**，旧启动器/API/Worker及收据子进程身份全部停止，再调用桌面 CMD 启动新实例，Learning/Work/Projects及原 Space Session API可读。最终重验复用本轮已通过的正式 probe 缓存，没有补写为新探测；证据 `formal-desktop-evidence.json` complete=true。中间重启验证因同路径 hash 导航未重载 App 失败，只修诊断脚本显式 reload 后通过。真实用户桌面双击与产品体验仍须人工验收。
+   - 正式源/库 head 均 `20261012_0014_content_lifecycle`。切换前无活动 Run/待恢复 Apply；SQLite 在线一致性备份和第二副本恢复演练通过（55表 schema/行数、integrity/FK、备份/恢复哈希一致，source_unchanged=true）；119关联文件及旧62文件前端已备份验 hash。最终对账 **54业务表、10,454历史行、119关联文件完全保留**，原40用量记录及总额不变，integrity=ok、FK违规0；日常 Codex config.toml/auth.json/共用codex.exe哈希不变。没有业务记录追加或数据副本替换。旧8014/5175在正式切换前已无监听，结束原因未验证，未按陈旧PID额外终止。
+4. **用户验收指南**：双击桌面「Learning OS 启动.cmd」，应打开正式页面且可访问原项目/历史；再次双击应复用实例。点击左下角「退出 Learning OS」，有未保存编辑或待停止任务时先确认；取消确认应保留页面，确认后先显示停止中，随后显示已退出，可关闭标签。再次双击应恢复原历史。已有页面请刷新加载新按钮。若出现启动弹窗、持续无法确认退出、退出失败或历史缺失，请反馈弹窗/页面文字和发生步骤；无需提供控制凭据或密钥。
+5. **已知问题**：表单编辑保护较保守，部分已保存表单仍可能提示确认；大 bundle 警告保留。完全脱离且未被观察到的祖先链、启动器被外力强杀/断电、退出期间真实收费供应商费用收尾未验证；正常受控流程、实际长任务取消和负向权限路径已验证。本轮发现的退出页面和旧草稿响应问题已修复，无已知阻断当前正常验收的缺陷。一次并发回归中测试 Vite 停止原因未知，最终单独全量已通过；不宣称全系统进程永不发生外部退出。
+6. **风险与回退**：退出会取消未完成任务，不自动验收/应用文件；未保存编辑经确认可丢弃。浏览器和日常 Codex不在正常退出清理范围，系统浏览器实际在退出后仍存活。执行前16文件内容基线在 `data/control/desktop-lifecycle-20261014/pre-change`，不是已验收检查点；正式一致性备份/关联文件/旧生成前端在 pre-sync（含 old-live-dist）。回退须只恢复本批明确文件/生成前端、移除新桌面入口，保护原有脏修改；queue.py本批前无改动，其基线可核对父HEAD4a6b7aa。不得整仓覆盖或自动以旧库覆盖新业务/账务；数据库恢复另行确认。正式已从桌面受控链重启，保留运行供人工验收。
+7. **当前状态**：**WAITING_FOR_USER_ACCEPTANCE**。本批技术实施/验证完成，用户产品验收待确认；C验收仍单独pending，无Git提交/推送/发布，不自动开始下一批或收费验证。
+
+本批私有证据目录：`data/control/desktop-lifecycle-20261014/`。启动日志：`data/control/launcher/*.stdout.log`；不把凭据、数据库或日志正文纳入Git。
+
+最终摘要诊断 `final_check.py` 首次因 Windows 默认 GBK 读取 UTF-8 HTML 报错；只将诊断读取显式设为 UTF-8 后重跑。该错误未计为业务验证通过，最终结果保存为 `verification-final.json`。
+
+## C 正式运行同步与无模型 Python 验证（2026-10-13；待用户验收）
+
+用户在上一批修复交付后回复“OK，继续下一步吧”。分别记录 B-W/截图修复获用户认可与
+C 正式同步获授权；不补写用户具体重试操作、整个 v0.3 全面验收或收费 Coding 授权。
+
+1. **本批完成内容**：正式 8000 已从已验证 start.ps1 启动链重启 API/Worker，并加载含练习
+   默认代码修复的新静态前端。正式原生 MXC 探测通过，execution_enabled 与
+   network_execution_enabled 均 true；真实 Python 的 API 与页面提交路径通过。原数据库
+   0014 保留，没有 Schema 迁移或数据副本替换；只追加标记明确的「C 正式沙箱验收」合成项目、
+   一个练习及五次无模型提交。没有自动验收/应用原文件，没有提高预算或调用收费模型。
+2. **修改范围**：本批业务源码不变；Vite 生成前端到 web/artifacts/c-frontend-20261013，再
+   经路径与文件哈希校验切换至 web/dist。更新 README、PRODUCT、UX_V0_3、ARCHITECTURE、
+   DEVELOPMENT_PLAN 的当前运行事实，以及本记录和活动计划；产品/接口/领域规则未变。
+   data/control/sandbox-windows-c-20261013 保存明确文件清单的已验收 B-W 内容检查点、正式
+   备份、恢复演练、摘要对账与本批验证器。保护此前脏文档和未跟踪 learning work/，无 Git
+   提交/推送/发布。不同日期的既有段落保留历史含义，最新运行状态以本节为准。
+3. **本轮实际测试与证据**：
+   - 切换前 metadata 检查：源码迁移 head 与正式库均为 20261012_0014_content_lifecycle；
+     无 queued/running/awaiting_approval Run，无待处理文件应用恢复。只停止核实归属的旧正式
+     启动进程树，8014/5175 隔离实例与日常 Codex 不在停止范围。
+   - 后端 `-m pytest -q --basetemp <本批进程临时目录>/regression`：**271 passed，122.88 秒，
+     退出 0**；Ruff src/tests/migrations/serve.py 退出 0。前端 `npm run build -- --outDir
+     artifacts/c-frontend-20261013`（含 tsc -b）：退出 0。使用本次 TEMP/TMP，没有全局变量改动。
+     本轮未重复全量浏览器 30 项；上一批的 30 项属于上一批，新正式页面证据见下。
+   - SQLite 一致性备份与第二副本恢复演练 verify_s6_backup.py 退出 0：55 表 schema/行数一致，
+     source_unchanged=true，备份/恢复 integrity=ok、foreign_key_check 空、SHA-256 相同。
+     104 个关联文件（约 3.01 MB，材料、Scratch/应用文件、原配置与控制凭据）在受保护目录
+     完成备份和第二副本恢复哈希检查；没有输出秘密内容。旧前端 62 文件完整备份并逐一验 hash。
+   - 正式从 start.ps1 -NoBrowser 启动：API PID **39056**、Worker PID **7372**、父服务
+     PID **30164**；同一基础 CPython 3.11.4、项目 venv、sandboxed=false、elevated=true。
+     新正式 probe 的 offline/readonly/online 共 **29 项检查**全部通过，API/Worker identity
+     一致。旧 probe 原 ready=false 未冒充成功，已由正式新结果替换；native 失败不降级绕过。
+   - verify_formal.py 退出 0：正确提交 succeeded（三项测试），错误提交 failed（三项真实断言），
+     联网提交访问管理 API 返回 401 后 succeeded。SSE seq 检查通过；浏览器控制凭据不能
+     当 Run Bearer 使用。基础 Learning/Work/Projects API 可读。原模型密钥仍配置，本批未调用。
+   - verify_browser.mjs 直接打开正式 8000 静态页面，**没有 mock runtime/任务接口**，退出 0。
+     页面实际加载 index-17JzgvOC.js；默认模板 POST 与编辑框相同，不再传空代码，三测/零
+     import errors，模板 pass 未实现故 failed；改为加法后 Run
+     `8df74169-7a75-40b3-981a-6ec2c4de149f` succeeded，三项真实测试通过。用户无需转到 Vite 验收。
+   - 同步后对账：**54 个既有业务表、10,408 条历史行摘要、104 个关联文件哈希均保留**；
+     仅允许 runtime_state 的 worker/probe 更新和本批新增记录。Schema 相同，integrity=ok，
+     外键违规 0；原 **40 条用量记录及总额不变**。原私有入口/环境配置不变，未覆盖业务历史。
+   - 日常 config.toml/auth.json/共用 codex.exe 前后哈希相同；不修改全局 Codex、WSL、Python、
+     系统用户/ACL/防火墙，不执行 elevated setup。final_check.py 与 git diff --check 最终退出 0。
+   - 诊断自身失败如实记录：第一次停机前 PowerShell 引号解析错误，工具退出 0 但检查未完成，
+     未计成功；再次查明旧 PID 仍在，改为参数化 SQL 后验证/停机/备份成功。final_check 初次
+     在 -I 下未显式加入诊断模块目录，退出 1；只修正诊断 import 路径后重跑退出 0，未改产品。
+4. **用户验收指南**：刷新或重新在浏览器打开
+   [正式 8000 私有入口](../data/control/open-learning-os-8000.html)。以后正常启动仍用
+   scripts/start.ps1；已有服务可用 scripts/open.ps1 建立连接，Ctrl+C 停止所属 API/Worker。
+   当前重试回到 **8000**；原 8014/5175 隔离数据保留，不合并进正式库。
+   - 「设置与用量」应显示 Worker/沙箱就绪；原项目、Session、Learning/Work 条目仍可访问。
+   - 项目「C 正式沙箱验收」→ 学习分区 →「加法与正式执行验收」，提交
+     `def add(a,b): return a+b` 应通过三项测试；改为 `return a-b` 应显示真实测试失败。
+   - 首次默认模板仍含 pass，失败属于未实现，不应出现由空提交导致的 add 导入错误。
+     本次手工 Python 不调用模型。看到旧页面时重新打开私有入口/刷新；若失败反馈端口、Run ID
+     与错误文字，不发送控制凭据、密钥或完整私有日志。
+5. **已知问题与边界**：C 的技术同步完成，用户产品验收仍 pending；完整真实收费 Coder/
+   Apply 没有测试，不能据此宣布它们验收完成。固定 CPython 3.11.4、当前 CLI/UAC 上下文
+   的兼容与关闭控制台/强杀父进程回收限界继续保留；正常停止使用 Ctrl+C。之前可信测试环境
+   token 暴露的轮换未执行，仍需独立授权；本批未新增凭据输出。大前端 chunk 警告非本批阻断。
+6. **风险与回退**：B-W 验收后内容检查点在本批 checkpoint/manifest.json（16 个明确文件，
+   父 HEAD 4a6b7aa；文档包含当时授权上下文，验收指 B-W 实现，不指 C 已验收）。采用本地
+   内容快照以保留既有脏文档，未把混合增量提交；它不同于 C 的产品稳定检查点。
+   正式一致性备份与关联文件/恢复验证在 pre-sync，旧 dist 在 pre-sync/web-dist 和
+   pre-sync/old-live-dist。需要回退时只恢复本批前端/启动版本，保留本批新增项目/练习/Run 和
+   用量；正式 DB 不自动用旧备份覆盖，先处理增量并另行确认。原启动链会重新遇到沙箱不可用，
+   属可回退边界，不以不隔离执行维持绿色。
+7. **当前状态**：**WAITING_FOR_USER_ACCEPTANCE**。正式 8000 的 Python 执行已技术验证，
+   日常 Codex 三文件保护核对一致；停在 C 产品验收，不进入收费 Coding、Apply 或公开发布。
+   证据入口：本批 verification-final.json、formal-status.json、formal-api-worker.json、
+   formal-browser.json、history-reconciliation.json、备份报告、保护 hash、构建和测试日志。
+
+## B-W 截图验收反馈：默认代码显示与提交不一致（2026-10-13；修复待重试）
+
+用户在本批验收中提交失败截图（8014），属于当前 B-W 的反馈，不是正式同步 C 或下一批授权。
+已核对原 Run `4e001149-5689-4237-a54e-4a08492a80d4`：PracticeAttempt 的提交代码长为 0，
+任务 solution.py 为空，stderr 为 `cannot import name 'add' from 'solution'`。编辑框当时显示
+默认 starter_code，但 runPractice 发送原始空 practiceCode；原测试先点击练习选择器，恰好初始化
+状态，未覆盖自动选择首题路径。沙箱已执行 Python，本次根因在前端显示/提交值不同步。
+
+1. **完成内容**：统一 Practice 的编辑框、运行、提示请求和草稿保存使用同一个有效代码值，
+   保留既有默认模板显示方式；不修改答案、测试、网络或执行权限。此处局部修复是解决本批
+   用户实际验收阻断，未新增页面或产品交互，B-W 尚未获用户验收通过。
+2. **修改范围**：web/src/DomainWorkspace.tsx、web/tests/sandbox-network.spec.ts；本记录、
+   活动计划与 README 同步修复版验收入口。后台/数据库/启动器本轮未改，正式 web/dist 未重建。
+   忽略目录 data/control/sandbox-windows-bw-20261013/ui-feedback 保存本轮前端基线、日志与
+   原生浏览器验证；隔离构建输出 web/artifacts/bw-ui-20261013。原未提交修改均保留。
+3. **实际测试**：
+   - `npm run test:e2e -- sandbox-network.spec.ts --workers=1 --trace=off --reporter=line`：
+     RED 1 failed / 1 passed，退出 1，明确显示界面模板与实际 POST 的空 code 不同；GREEN
+     2 passed，13.1 秒，退出 0。新增断言自动选择默认练习的 POST 与编辑框相同，手工修改后
+     POST 使用修改内容，保留 sandbox_ready=false 的停用断言；没有通过模拟结果证明沙箱可用。
+   - `npm run typecheck` 退出 0；同入口全量 `npm run test:e2e -- --workers=1 --trace=off
+     --reporter=line` **30 passed，约 1.3 分钟，退出 0**。这些是本轮新结果，测试 API/数据独立。
+   - `npm run build -- --outDir artifacts/bw-ui-20261013` 最终退出 0。首次使用继承的 D:/pip_tmp
+     因 esbuild 临时文件删除拒绝而退出 1，失败保留；仅改本次进程 TEMP/TMP 为任务目录后重跑
+     成功，没有更改全局环境或业务断言。既有大 chunk 提示仍为非阻断警告。
+   - 修复版 Vite 5175 → 原隔离 API/Worker 8014 的真实浏览器验证 verify-browser.mjs 退出 0。
+     使用用户原练习：默认模板实际提交非空、运行三项测试/无导入错误，因 pass 未实现而 failed；
+     编辑为正确加法后实际 POST 与编辑框一致，Run `02888a43-41c3-461e-9ca1-e1c760d0ddae`
+     succeeded，三项真实测试/0 errors。没有 mock runtime 或任务接口，模型 usage records=[]。
+     用户原失败 Run 未覆盖，新验收 Run 单独保留。
+   - git diff --check 退出 0；正式 web/dist/index.html 哈希不变，正式 8000 PID 28252 与隔离
+     8014 PID 41896 未重启。本轮仅新起隔离 Vite 前端（5175）。后端未改，未重复引用旧 pytest
+     作为本轮验证；未调用模型或操作正式业务数据。
+4. **用户重试指南**：打开
+   [修复版隔离私有入口](../data/control/sandbox-windows-bw-20261013/acceptance-data/control/open-learning-os-5175.html)，
+   地址应为 `http://127.0.0.1:5175/`；它代理原 8014 API，因此已有隔离项目与历史仍可访问。
+   进入原「B-W 原生执行验收」的学习分区 →「加法与沙箱边界」，在 Python 编辑框粘贴：
+
+   ```python
+   def add(a, b):
+       return a + b
+   ```
+
+   点击运行，预期三项测试通过；默认模板中的 pass 未实现时仍应真实失败，但应是断言失败，
+   不再出现因提交空代码导致的 add 导入错误。8014 的静态前端与正式 8000 尚未加载此修改，
+   本次重试使用 5175 私有入口。若异常，反馈 Run ID/界面端口/错误文字，避免发送控制凭据。
+5. **已知问题**：本轮已知原因已修复并取得实际浏览器/Worker 证据；用户产品验收仍未完成。
+   5175 为临时开发前端，停止后需在 web 目录设置本次进程 LEARNING_OS_API_ORIGIN=
+   http://127.0.0.1:8014，再运行 `npm run dev -- --host 127.0.0.1 --port 5175 --strictPort`。
+   真实付费 Coding/Apply 与正式切换仍未执行；此前凭据暴露及固定解释器限界见下方 B-W 报告。
+6. **风险与回退**：ui-feedback/baseline 保存本轮两个前端文件的原始内容；可精确撤销这两个
+   文件的本轮差异和新增文档段落，保留此前 B-W 修改与用户数据。停止本次 Vite 即恢复使用原
+   静态前端；不以 Git/旧库覆盖验收或正式数据。未创建已验收检查点、提交或发布。
+7. **当前状态**：**WAITING_FOR_USER_ACCEPTANCE**，等待本批修复重试；B-W 人工验收仍
+   pending_after_reported_failure，正式 C 未批准。保留 5175/8014 隔离服务供体验，停止后续实施。
+
+## B-W Windows 启动链与权限接入（2026-10-13；隔离交付待用户验收）
+
+用户在 B-W 具体方案后回复“继续”，授权本批项目启动链、权限及隔离 API/Worker 验证。
+正式服务同步 C、付费 Coding、全局 Codex/Python/WSL 设置及 elevated 初始化仍未授权。
+本节不补写 W1 或整个产品已获人工验收。
+
+1. **本批完成内容**：start.ps1 使用现有 pyvenv.cfg 对应的基础 CPython，保留项目 venv
+   依赖；serve.py 的 API 与 Worker 使用同一启动合同，避免再次进入 venv redirector Job。
+   共享校验位于 runtime/python_launch.py：固定当前验证的 CPython 3.11.4，检查基础路径、
+   venv、依赖来源和 Windows token，不匹配时失败关闭。没有替换解释器、重建 venv 或改变全局环境。
+   MXC 权限改为普通文件只读、当前任务按 L0 读/L1 写、正式及当前 data/backend/data、
+   项目/任务 .env、用户 .codex 与显式 CODEX_HOME 拒读。data 中仅当前 scratch 任务可例外访问，
+   control、备份、数据库/WAL/SHM、密钥和浏览器控制凭据保持拒读。联网与文件授权仍分离。
+   新探测包含 offline/readonly/online，指纹加入基础解释器文件身份、Python/venv/token 与策略。
+   **已在实际隔离 API/Worker 跑通，正式 8000 未加载本批完整启动链，未写正式 ready。**
+2. **修改范围**：scripts/start.ps1、serve.py；runtime/codex.py、sandbox.py、worker.py，
+   以及新的同责任模块 python_launch.py（统一启动校验与身份，供启动器、App Server 和指纹复用）。
+   worker.py 只增加非秘密启动身份到 heartbeat；handlers.py、业务路由、前端、Settings、
+   Provider、预算与 Schema 未改。新增 test_python_launch.py，更新现有 runtime/sandbox 测试；
+   同步 README、ARCHITECTURE、API_CONTRACT、本记录与活动计划。忽略目录
+   data/control/sandbox-windows-bw-20261013 保存诊断、保护基线、新隔离数据库及验收入口；
+   .task-temp/sandbox-windows-bw-20261013 为本批进程临时目录。原有脏文档和未跟踪
+   learning work/ 保留；未提交、推送或发布。
+3. **本轮实际验证**：
+   - RED：启动/权限定向首次 8 failed / 9 passed，退出 1；随后修正诊断 Win32 参数，真实旧
+     子进程用例明确失败于 sandboxed=1，退出 1。GREEN：同责任定向 42 passed，退出 0。
+   - 基础解释器 + 项目 venv 上下文运行 `-m pytest -q --basetemp <本批临时目录>/regression`：
+     **270 passed，123.29 秒，退出 0**。随后补充基础二进制身份与指纹用例，最终
+     test_python_launch.py / test_sandbox_network.py / test_runtime.py **43 passed，10.19 秒，退出 0**。
+     全量结果在新增该用例之前取得，不写成 271 项全量已跑。Ruff src/tests/migrations/serve.py
+     最终退出 0；git diff --check 退出 0。前端未改，未构建、未重跑浏览器，不覆盖正式 web/dist。
+   - 最终项目入口 `acceptance.ps1 -NoBrowser → scripts/start.ps1 → serve.py → API/Worker`，
+     本机 8014、新独立数据库，从空库按已有迁移初始化，未复制或迁移正式库。API/Worker
+     identity 一致，用户 g、elevated=true、sandboxed=false、原 .venv 依赖、同基础 Python。
+     **29 项原生探测**通过：离线/L0/联网文件与环境边界、PowerShell、普通读、私有目录/
+     单文件拒读、写入边界、localhost/HTTPS 与管理 API 401。旧上下文保存的 probe.ready=true
+     仍被新指纹判为 execution_enabled=false；新探测后隔离服务执行/联网 readiness=true。
+   - verify_bw.py 最终退出 0，真实 Worker 的七类提交：正确代码 succeeded、错误代码 failed、
+     普通读取/六个合成私有文件拒读/子进程拒读/环境过滤 succeeded、联网 HTTPS 与管理 API
+     拒绝 succeeded、200,000 字节输出截断导致报告不完整 failed、15 秒超时 failed、取消 cancelled。
+     检查 Run 与真实 SSE 的递增 seq；输出不足时没有假成功。所有合成私有哨兵哈希不变、
+     目录外未写入。后续 verify_aliases.py 退出 0：真实宿主链接创建成功，Worker 通过该链接
+     与 ../ 路径读取私有合成文件均被拒绝。
+   - verify_lifecycle.py、verify_exception.py、prepare_ctrlc.py/verify_ctrlc_result.py 最终均退出 0。
+     超时/取消先确认子 PID 在宿主确实 alive，结束后确认进程消失，再等到原延迟写入时点检查文件不存在。
+     API 异常退出与真实终端 Ctrl+C 均在 Worker/子进程已运行时触发，所属父/API/Worker/子进程
+     消失、无延迟写入；所属 App Server 无残留。正式监听 PID 始终 28252，公开健康检查 200。
+   - 管理接口匿名/假 Bearer 返回 401，浏览器控制凭据不能当 Run Bearer 使用；原有认证、预算、
+     取消、Apply 前源文件保护和哈希冲突拒绝由本轮后端回归覆盖。**真实付费 Coding/Apply 未跑**，
+     不能用模拟边界或 native command 检查替代完整模型交付验收。隔离 usage records=[]，无模型密钥配置。
+   - 日常 Codex config.toml/auth.json/共用 codex.exe 的前后哈希相同。WSL 不再改动；没有
+     系统 setup、账号/ACL/防火墙初始化。保护文件核对不等于日常 Codex 全功能验收。
+   - 诊断失败保留：一次把 SSE 当 JSON 解析失败，修正为按真实 text/event-stream/seq 检查后重跑；
+     一次 Ctrl+C 准备尚未确认子进程已启动就触发停止，准备器超时，未计为通过，后续确认 alive 再重跑。
+4. **用户验收指南**：8014 隔离服务已运行，浏览器打开
+   [隔离私有入口](../data/control/sandbox-windows-bw-20261013/acceptance-data/control/open-learning-os-8014.html)。
+   若本批服务已停止，在普通 PowerShell 新进程执行下面命令；关闭该终端前用 Ctrl+C：
+
+   ```powershell
+   powershell -NoProfile -File 'E:\learning work\data\control\sandbox-windows-bw-20261013\acceptance.ps1'
+   ```
+
+   在「设置与用量」应见沙箱/Worker 就绪、模型密钥未配置；不要混用正式 8000 入口。
+   进入 Projects 的「B-W 原生执行验收（最终）」→ 学习分区 →「加法与沙箱边界」。提交
+   `def add(a,b): return a+b` 应通过三项测试；`return a-b` 应展示真实失败输出。
+   查看已有成功/失败/联网/取消记录，切换 Learning/Work 基本入口应仍可用。
+   本次只验收手工 Python，不点击 AI 生成/Coding/Apply；没有真实模型链验收授权。
+   如异常，反馈 8014 端口、操作步骤、Run ID 与错误文字，不发送控制凭据或密钥。
+5. **已知问题与未验证边界**：内部 __PYVENV_LAUNCHER__ 约定只验证当前 CPython 3.11.4，
+   升级解释器需独立兼容验证。当前身份 elevated=true；不同 UAC 身份、不同 Windows/CLI 版本
+   尚未验证，其探测指纹不能沿用。宿主强杀父进程/断电/关闭控制台窗口的回收未验证，使用 Ctrl+C。
+   正式服务切换和真实 Coding/Apply、浏览器产品体验仍待各自批准/验收。
+   现有 scripts/verify_execution.py 仍引用旧 exercises 路由，本批未扩张修复它；验证使用
+   本批专用 verify_bw.py 的当前 Practice API。直接 venv 入口的原生诊断不作为新启动链验收入口。
+
+   **凭据暴露记录**：一次 pytest 失败展开了可信测试子进程继承的环境，工具输出含
+   `ANTHROPIC_AUTH_TOKEN` 的敏感值。已停止这类输出，后续测试只传
+   白名单变量，本批诊断日志已脱敏并检查未含继承的敏感值；已产生的对话工具输出不能靠仓库
+   回退消除。未自动轮换凭据，轮换该环境 token 需用户另行授权；不在记录中再次写出值。
+6. **风险与回退**：本批未触及数据库结构或正式数据，验收数据库与模型密钥独立，正式 8000
+   保持原进程。保护基线位于 data/control/sandbox-windows-bw-20261013/baseline；worker.py 与
+   原测试原本为干净文件，可按本批精确差异恢复；新增 helper/test 单独移除。
+   两份原本脏文档应保留此前增量，仅撤销本批新增段落，不能整仓 checkout 或覆盖正式 DB。
+   无用户验收稳定检查点/提交；开发前快照不冒充已验收检查点。普通文件广泛读取是用户已确认的
+   权限取舍，私有目录、执行级别、网络、审批和资源门保持独立。
+7. **当前状态**：**WAITING_FOR_USER_ACCEPTANCE**。B-W 已实施并在隔离环境技术验证，
+   用户验收仍 pending；正式 C 未批准、未开始，付费 Coding 未批准。停止后续实施，保留 8014
+   供本批体验。详证 data/control/sandbox-windows-bw-20261013/ 下 api-worker.json、
+   worker-aliases.json、worker-lifecycle.json、service-exception.json、service-ctrlc.json、
+   acceptance-status.json、verification-final.json 及测试日志。
+
+## W1 实测与 Windows MXC 复核（2026-10-13；当前诊断交付待验收）
+
+用户明确批准 W1，随后要求“实在不行就回 windows 试试”；本轮 Windows 复核只覆盖独立的
+无模型、合成资料沙箱验证，不授权业务修改、正式重启、全局配置或 elevated 初始化。
+详细因果证据与下一批提案见[活动计划最新记录](superpowers/plans/2026-10-09-v0.3-domain-upgrade.md)。
+
+1. **完成内容**：普通 PowerShell 的 external.json 仍失败，因此纠正前一轮将沙箱标记
+   倾向归因于 Codex 工具的推断。项目 .venv/python.exe 与 Python 3.11.4 自带的 venv
+   转发启动器哈希相同；同版本基础解释器保留项目 venv 上下文后，WSL 身份与严格 stdio nonce
+   回传成功。Windows MXC 的同 argv/env 对照中，venv 转发入口退出 1 / native MXC unavailable，
+   基础解释器入口退出 0。Windows App Server 的离线/L0/联网文件与环境保护、网络分离及
+   输出/超时/取消均在独立合成环境取得真实通过证据，**没有接入正式产品**。
+2. **修改范围**：仅本记录、活动计划，以及忽略目录
+   `data/control/sandbox-wsl-w1-20261013` 中的诊断/源码/安装包/合成材料/结果。
+   WSL 的新 Linux Codex 安装在 `/home/g/.local/share/learning-os-w1-20261013`，
+   下载 111,435,698 字节、解压 294,451,848 字节，版本 0.162.0-alpha.17.2，SHA-256 与
+   官方发布元信息相符。没有改业务源码、项目启动器、正式库、日常 Codex 或 WSL 配置；
+   没有新服务、全局安装、提交/发布。安装和证据保留，没有删除已有用户资料。
+3. **实际检查与退出码**：
+   - `host_launch.py external` 内部身份启动返回 4294967295 / Wsl/E_ACCESSDENIED，stdio 未跑；
+     `base-python` 与 `base-with-venv` 均退出 0，后者 sys.prefix 指向项目 .venv、FastAPI/
+     SQLAlchemy 可发现，TokenIsSandboxed=0。没有改变 token 或系统策略；仅独立诊断进程使用
+     CPython 启动器已有的进程环境约定。当前证明的是该固定 3.11.4 上下文，非任意 Python 版本。
+   - Linux 包校验/安装/版本检查退出 0；真实 App Server 初始化及 config/read 成功，原生
+     command/exec 返回 `bwrap: Can't mkdir /run/WSL: Read-only file system`，验证器退出 1。
+     同版本源码 3 个 Git blob 已与发布树核对：WSL 互操作 mask 在文件挂载之后追加，
+     与 /run 父目录 deny 冲突；增加只读子路径仍失败，保留失败并停止，不关闭 mask。
+     Linux 文件/互操作/网络/资源用例均未运行到，不能称 WSL 原生边界通过。
+   - Windows `windows_mxc_probe.py` 基础入口退出 0；venv 入口控制组内部/脚本退出 1。
+     `windows_verify.py` 文件阶段最终退出 **0**：离线 L1、L0 各 15 项文件/环境断言及两次
+     PowerShell 校验通过。resource 阶段最终退出 **0**：联网 L1 同样 15 项通过；
+     离线 localhost/HTTPS 拒绝、联网 localhost 与无凭据 pypi HEAD=200；stdout 20,000 字节
+     被截为 1,024；1,500 ms 超时实测约 1.56 秒/exit 124；显式 terminate 返回 exit 1。
+     两类操作均有子进程已启动、Windows PID 不再存在、5.5 秒后没有延迟写入的独立证据。
+   - 诊断自身失败也保留：初次 stdio bootstrap 因 Python readline 预读吞掉 initialize 而
+     超时，固定双行输入证明内核管道为空但消息仍在 TextIO 缓冲；改为逐字节读 bootstrap 后
+     握手成功。补充用例的一次取消检查误将 2 秒轮询超时当作 10 秒总期限，退出 1；修正为
+     在原总期限内继续等待并回收 pending task，最后重跑退出 0。没有放宽实际命令超时/输出上限。
+   - `verification-final.json` 的日常三文件/WSL 配置/哨兵/语法/子进程检查均 true；
+     Linux 与 Windows 本批 App Server 均无残留。模型、setup、业务 Run、正式重启次数均 0。
+     没有业务实现变化，因此未重跑 pytest/Ruff/前端/浏览器；不引用旧通过冒充本轮结果。
+4. **用户验收指南**：阅读活动计划的启动器根因、Windows 验证范围和待批准 B-W 方案。
+   本轮只需确认继续采用 Windows 的产品方向和下一批范围；不要求操作正式数据库或启动模型。
+   现有应用的执行按钮仍可能停用，因为正式启动链与权限组合尚未修改；这不代表本轮已放行。
+5. **已知问题**：WSL 仍有原生 mask 准备冲突；正式 API/Worker、真实 Python/Coder/Apply
+   仍未恢复或验收。本轮启动上下文 elevated=1，目标日常启动身份及更新后的服务入口须在下一批
+   真实验证。CPython 的 __PYVENV_LAUNCHER__ 是启动器内部约定，源码明确不是普通用户配置；
+   本轮验证其因果，不将临时诊断直接当作稳定业务启动实现。联网模式未访问正式管理 API/Gateway，
+   认证/预算/业务路径还需要后续隔离 API 集成证明。
+6. **风险与回退**：日常 config/auth/共用程序哈希与保护基线一致；Ubuntu /etc/wsl.conf
+   哈希一致，全局 .wslconfig 仍不存在，Linux 默认 .codex 配置/登录文件仍不存在。
+   没有改 Windows 用户/ACL/防火墙或执行 elevated setup；这些文件核对不证明日常 Codex
+   全功能已验收。仅本批新增目录/证据和文档需要按精确范围回退，保留未知业务增量；不整仓回滚、
+   不注销 Ubuntu、不停止全部 WSL/Docker。正式 DB 无本轮写入，不能用旧库覆盖。
+7. **当前状态**：本轮诊断 **WAITING_FOR_USER_ACCEPTANCE**。
+   WSL W1 为 **BLOCKED_AT_NATIVE_STARTUP**；Windows 候选为 **VERIFIED_IN_ISOLATION**。
+   推荐 Windows MXC 的项目启动链修正与权限接入，但 B-W 未批准，正式运行同步 C 未批准。
+   elevated A/R 的原阻断/未批准状态保留，不把本次成功写成正式产品 ready 或用户已验收。
+
 ## W1 安装前置排查（2026-10-13；等待普通启动对照）
+
+本节为当时的历史判断；外部结果与启动器因果已由上面的最新记录纠正，当前不再等待外部命令。
 
 用户对上一轮 W1 方案明确回复“OK，开始吧”，授权 W1；W2/W3、宿主 elevated、
 系统/发行版设置或正式切换没有获准。当前进展见
@@ -772,3 +1371,119 @@ S5-A～S5-E 已完成技术实施与隔离验证。后端全量 202 passed，S5/
 串行 Playwright 全量回归 `npm run test:e2e -- --workers=1`：30 passed；并行执行时出现的共享隔离数据竞争通过串行复跑排除为环境并发因素。
 
 当前状态：`WAITING_FOR_USER_ACCEPTANCE`。
+
+## Work 体验纠偏 R1 技术验证（2026-10-15；等待用户验收）
+
+本记录只覆盖 Work R1；三栏 R2 尚未实施。独立桌面启动批次与 C 正式同步批次仍各自等待验收，本节不替它们补写验收。
+
+1. **本批次完成内容**：Work 的 AI 目标可保存/恢复到当前 Project/Space 的 Work Session；无材料时 AI 起草与手工 Proposal 表单可继续；提交 Python、Tutor、Proposal 等 Run 后默认留在工作区显示紧凑状态，详情由“查看详情”主动打开，后台状态仍持续跟踪。Run 的取消、审阅和 Apply 人工门保留。没有调用真实模型；没有 Schema 迁移。
+2. **修改范围**：主要为 `web/src/useProposalRequestDraft.ts`、`DomainWorkspace.tsx`、`App.tsx`、`RunStatus.tsx`、`useRunMonitor.ts`、`RunPanel.tsx`、`api.ts`、`domainApi.ts`、相关 Learning/Work 调用点与浏览器测试；产品与合同同步至 PRODUCT、UX、API、Domain、Architecture、Development Plan 和本文件。正式 API/Worker 未重启，正式数据库未写入。原阅读标注用例等待成功状态后再导航，避免把仍在进行的刷新误当成操作完成。
+3. **测试结果**：完整 `npm run test:e2e -- --workers=1 --max-failures=1 --trace=off --reporter=line` **58 passed / 3.4m**；`npm run typecheck` 退出 0；`npm run build` 首次因默认 `D:\pip_tmp` 权限失败，TEMP/TMP 改为 `data/control/work-r1-20261014/build-temp` 后构建退出 0（JS 764.21 kB gzip 230.35 kB，CSS 70.46 kB gzip 17.79 kB，仍有 >500 kB chunk 提示）。真实隔离浏览器 Python 运行 succeeded（1 test passed），详情默认关闭且可手动打开/关闭，模型调用 0、用量记录 0，隔离服务已请求关闭。正式 C++基础页面只读检查通过：材料数 0、目标输入及保存/生成入口可用、请求没有任何变更方法或模型调用。前端同步报告保留旧 61 项资源并增加 62 项新资源，入口原子替换；API/Worker 未重启，数据库未改。测试证据和报告在 `data/control/work-r1-20261014/`。首轮全量浏览器曾有 1 项由于未等待操作完成就点导航而超时；用例现在等待“标注已保存”，随后完整 58 项通过。构建默认临时目录失败也已按项目规则重试通过。
+4. **用户验收指南**：用桌面启动入口打开本地正式页面 `http://127.0.0.1:8000/`（如该页面已开先刷新），选择项目与 Work Space，进入“Proposal 与 Task”。不选材料，输入“AI 方案目标”，选择“保存到新工作会话”，等待“目标草稿已保存”；刷新后选择刚才的会话，确认原目标恢复。可再修改目标保存，观察不会重复创建会话。点击 Python/AI/Work 的运行操作时，应只看到紧凑状态；点击“查看详情”才展开结果，关闭后后台状态仍更新。请反馈具体页面步骤、实际看到的状态、是否丢失文本或弹出详情。正式页面目前已加载新前端；真实模型回答质量本轮未验证。
+5. **已知问题**：R2 真实左/中/右三栏布局未实施；用户产品验收仍待进行。真实模型调用/回答质量与付费调用未测。正式界面检查仅覆盖无材料项目的入口状态，未点击保存或生成以避免写入正式业务数据；保存/刷新/冲突路径由隔离端到端测试覆盖。正式 `data/learning.db` 由正在运行的服务持锁，本轮哈希复核被系统拒绝；正式页面检查记录到 0 个变更 API 请求，且本批无数据库/后端数据写入代码，因此没有据此声称文件哈希已验证不变。旧临时目录和隔离测试数据按项目约定保留。
+6. **风险与回退**：本批无数据库迁移或正式业务记录写入。`web/dist` 入口更新前的原 `dist` 已保存在 `data/control/work-r1-20261014/pre-sync/web-dist/`，旧哈希资源均保留；同步报告为 `data/control/work-r1-20261014/frontend-sync.json`。若需回退，只按本批变更精确恢复旧入口和 R1 源文件、保留新增资源/业务数据及其他脏改动；不要整仓 reset、删除历史会话或覆盖数据库。未创建 Git 提交，验收前不建立稳定检查点。
+7. **当前状态**：`WAITING_FOR_USER_ACCEPTANCE`。请先实际体验并确认 R1；等待期间不实施 R2、不调整桌面启动批次或 C，也不做额外部署/迁移。R1 验收与 R2 授权须分别明确。
+
+## Work R1 补修交付：AI 总时限与材料入口（2026-10-15）
+
+用户明确批准本补修，并在重启处理问题中选择“等待当前任务结束后再重启”。本记录不表示 R1 或此前 C/桌面批次已通过产品验收，不授权 R2。
+
+1. **本批次完成内容**：模型网络调用新增 180 秒总时限，覆盖响应头、非流式响应体和 SSE；保活不重置期限。超时明确失败，已发送但未确认的用量为 unknown_usage、预算预留保留，不自动重试；用户取消仍走取消路径。收到终态事件不再等待 EOF。收起的 Run 状态显示错误摘要。无材料时说明材料是本地项目代码快照，提供当前 reading Space 的既有导入页入口；返回方案页保留目标，无 reading 能力时提供同项目阅读 Space 路径说明。
+2. **修改范围**：`backend/src/model_gateway/service.py`，`backend/tests/test_gateway.py`、`test_runtime_handlers.py`；`web/src/DomainWorkspace.tsx`、`RunStatus.tsx` 与 Proposal/Run 相关浏览器测试；同步 PRODUCT、UX、API、Architecture、Development Plan、活动计划和本记录。无 Schema/迁移、权限/沙箱/预算规则或 Session 生命周期修改。
+3. **本轮测试结果**：Gateway 三项因果用例先 RED（保活长期等待、响应头等待、终态后仍等 EOF），修复后 GREEN；空材料导入与收起态错误摘要两项浏览器用例也先 RED 再 GREEN。最终后端相关 `pytest -q tests/test_gateway.py tests/test_runtime_handlers.py tests/test_runtime.py` 为 **67 passed / 18.91s，退出 0**；Proposal 与 Run 浏览器相关套件 **19 passed / 54.0s，退出 0**；`npm run typecheck`、选定 Python 文件 Ruff 均退出 0；隔离构建 `npm run build -- --outDir artifacts/work-r1-ai-timeout-20261015` 退出 0（JS 764.81 kB / gzip 230.53 kB，CSS 70.46 kB / gzip 17.79 kB，仍有 >500 kB chunk 提示）。一轮后端测试目录误放 `data/control`，权限用例按规则拒绝该私有路径；改用仓库忽略的 `.task-temp` 后通过，未弱化断言。新增 Worker 用例曾误写事件属性名 event_type，改成实际模型字段 type 并按 seq 核对后通过。正式新前端只读浏览器检查通过：材料说明、导入入口和返回路径可用，**0 变更 API 请求、0 模型调用**。本补修没有重跑全量后端/浏览器，也没有调用真实付费供应商；模拟仅证明本地边界和持久化流程。
+4. **用户验收指南**：从桌面入口打开正式 `http://127.0.0.1:8000/` 并刷新。进入项目 Work Space 的“Proposal 与 Task”，零材料应显示来源说明与“导入项目材料”；点击后打开原有“导入本地项目快照”，返回方案页目标应仍在。选择自己的本地项目目录导入后，材料下拉应出现该快照。仅按目标起草可继续不关联材料。未来由用户主动发起的 AI 调用若持续不完成，180 秒后应显示失败和总时限/未知用量说明，不自动新建 Run；详情仍需点击查看。请反馈具体步骤、Run 短 ID、状态和可见错误。人工验收仍待用户实际体验。
+5. **已知问题/未验证**：这次修复限制本地长时间等待，不证明供应商已恢复健康。没有新发真实收费模型请求，因此真实成功率和回答质量未验证。旧第二条请求由旧代码在 02:06:56 UTC 因上游流结束无终态而 failed；第三条在正式应用退出流程中 cancelled，未被重放。R2 三栏布局尚未实施；材料仅列导入快照，目标/聊天/Proposal 不会自动变成材料。
+6. **部署、风险与回退**：等待期间检测到正式服务通过既有 `POST /runtime/shutdown` 正常退出（退出记录 clean/requested 均 true）；本补修工具未发送最初这次退出请求。停机后核对活动 Run 为 0、正式 Schema 与源码均为 0014，制作一致性 SQLite 备份 `data/control/work-r1-ai-timeout-20261015/pre-sync/learning.sqlite` 和旧 `web/dist` 快照后同步新资源、原子替换入口，并通过 `scripts/start.ps1 -NoBrowser -Detached` 启动。首次工具启动继承 Codex 的额外 bundled PowerShell 路径，使权限指纹改变，旧探测按规则失效并停用原生执行；只读核对去掉该路径后的指纹与原记录完全一致，因此在活动 Run 为 0 时受控退出该实例，只在启动进程的 PATH 中排除该额外目录后再启动。未改全局 PATH、Codex 配置、沙箱策略，也未伪造/覆盖探测记录。最终实例 `4b325d0fb16a48f29d6362d84ba6f4ea`，API/Worker 存活、execution_enabled/network_execution_enabled/sandbox_ready 均 true，待执行 0；未执行迁移或新原生探测。重启后只读对账 **54 个历史表、10,488 行逐行哈希保持，完整性 ok、外键违规 0、新增模型用量记录 0**。证据在本批私有目录的 `frontend-sync.json`、`formal-smoke.json`、`runtime-final.json`、`history-reconciliation.json`；未来从 Codex 工具重启需保留这个进程环境边界，普通桌面启动不继承工具的额外目录。回退仅审阅本补修前文件快照与精确差异，恢复旧前端入口/补修代码后受控重启，保留全部新增业务数据和用量；不要用旧数据库覆盖增量，不整仓 reset。未建 Git 提交，既有脏修改保留。
+7. **当前状态**：`WAITING_FOR_USER_ACCEPTANCE`。技术实施、隔离验证及本地正式同步完成，等待用户产品验收；停止，不自动进入 R2，不追加收费模型验证或其他功能。
+
+## Work R2 三栏交付（2026-10-15；产品验收待用户确认）
+
+用户本轮明确要求“继续做R2吧”，授权本批；不倒推 R1、C 或桌面批次已验收。源码基线与私有证据在 `data/control/work-r2-20261015`，工作树此前已有大量未提交修改，本批未提交、未推送，也未建立冒充用户验收的稳定检查点。
+
+1. **本批次完成内容**：项目 Work Space 已改为实际三栏：左侧现有导航/项目/Space 下集中主会话历史与“新建主会话”；中间默认主对话，消息区滚动、输入固定在底部，页签保留 Proposal/Task、项目阅读、记忆与成果；右侧辅助讨论可选择既有会话或明确新建，收起不丢草稿。主辅使用同一 Project/Space 的不同 Session，独立发送、草稿保存和刷新恢复，打开区域不调用模型。窄屏可切回主区，选主历史后显示主区。导航/退出保护两侧未保存或提交中的编辑，运行详情继续默认收起。主栏显式点击历史及 Origin 继续保留原恢复语义；刷新恢复只读，辅助暂停历史须另点恢复，完成历史只读。
+2. **修改范围**：`web/src/App.tsx`、`DomainWorkspace.tsx`、新增 `WorkDiscussion.tsx`、`domainApi.ts`、`styles.css`；新增 `web/tests/work-layout.spec.ts`，原 proposal-request/run-details/workspace 测试仅调整获批的新默认页签/标题路径。App 提供左栏挂载点，领域工作区保留主 Session 责任，辅助组件管理独立 Session；共享 ID 引用在异步提交前检查排他。未改后端、Schema、Session 类型、沙箱或全局 Codex 配置。同步 PRODUCT、UX、ARCHITECTURE、API_CONTRACT、DEVELOPMENT_PLAN 与活动计划。
+3. **本轮测试结果**：最终 `npm run test:e2e -- --workers=1 --trace=off --reporter=line` **71 passed（2.7 分钟），退出 0**，日志 `full-e2e-reviewed-final.log`。其中 11 项 R2 用真实隔离 API/SQLite 验证实际列位置、底部位置、主辅消息/草稿归属、显式创建、刷新恢复、CAS 冲突、迟到保存、跨项目拒读、暂停/完成限制、窄屏及并发选同会话；其余覆盖独立 Learning/Work、Origin、方案目标、运行默认收起、审阅、沙箱开关和退出协议。`npm run typecheck`、`npm run build -- --outDir artifacts/work-r2-20261015`、`git diff --check` 均退出 0。实际检查桌面 1440×900、手机 390×844 渲染。
+
+   保留真实失败：初始缺失历史区域 RED；刷新/Origin 初始化取消后标记未重置；窄屏选主历史后仍显示辅助区；输入底部位置断言 698.375 < 876；只读复核指出的并发选同会话丢辅助输入、发送前旧轮询回填文本，两项均先 RED 再 GREEN（`review-races-red/green.log`）。原轮询用例曾因断言重试掩盖短暂回填，已改等待旧响应交付后直接读取值。首轮完整回归为 62 passed/7 failed，其中 1 个 Origin 回归、后 6 项伴随测试 Vite 断开；断开根因未确认，未修改断言规避。修正后完整 70 项曾通过，最终增加竞态用例并修复后 71 项通过。一次窄屏测试误在 760px 寻找仅 640px 以下显示的菜单按钮，已纠正测试路径；后续因果 RED 与 GREEN 单独保留。首次构建因 `D:/pip_tmp` 的 esbuild 临时文件删除拒绝失败，改用本进程专用 `.task-temp/work-r2-build` 后通过，未改全局环境。构建仍有大于 500KB 的 chunk 提示。后端 pytest/Ruff 和新真实原生执行未运行：本批没有后端改动，未把旧原生结果当本轮新探测。只读复核确认两项竞态修复后无剩余重要阻断；不替代测试或用户验收。
+4. **用户验收指南**：保存当前编辑后刷新正式页面，或从桌面启动入口打开现有实例；进入 Work → 项目 Work Space。左侧打开/新建主会话，中间应显示当前会话与底部输入；右侧选另一个历史或“新建辅助讨论”，两侧输入不同草稿，收起/重开右区及刷新后应各自恢复。分别发送时只进入所选会话，主区保持，详情须手动点击；发送会真实调用模型并沿用现有预算，本批工具未代发。进入“Proposal 与 Task”确认原目标草稿/方案入口，进入“项目阅读”确认材料导入入口；窄屏打开辅助后可关闭返回，左侧选主历史应回到主区。失败迹象包括会话互换、草稿丢失、横向溢出、输入滚出底部、自动弹详情；请反馈步骤、会话名/Run 短 ID 与可见错误。
+5. **已知问题/未验证**：没有发现阻断本批体验的未解决问题；真实供应商回答成功率、质量、收费 Coder/Apply 未在本批验证。既有材料仍须导入快照，聊天/目标/Proposal 不自动变成材料。新建 Session 响应完全丢失仍不具幂等保证，不自动重放创建。极短屏幕与全部缩放比例未穷举；布局检查覆盖上述桌面/手机和 760px 切换。最终用户体验尚待确认。
+6. **正式同步、风险与回退**：构建在独立目录完成，制作在线一致性 SQLite 只读源备份、旧前端快照 `pre-sync/learning.sqlite`、`pre-sync/web-dist`；保留旧散列资源，新增资源校验后原子替换入口，没有直接手改 dist 生成内容。正式只读浏览器脚本阻止非 GET/HEAD/OPTIONS API 请求，实际尝试写入 0、阻止写入 0；验证真实三栏、原历史/主辅读取、收起/展开、方案/材料入口。加载 `/assets/index-DBDvy6lf.js`，API/Worker 保持实例 `4b325d0fb16a48f29d6362d84ba6f4ea`，无重启；execution_enabled/sandbox_ready 仍 true（本轮读取状态，不是新原生探测）。正式前后 **54 表、10,500 行逐行哈希完全一致，完整性 ok、外键违规 0、业务写入及新增模型调用 0**，Schema 保持 0014。证据 `frontend-sync.json`、`formal-smoke.json`、`history-reconciliation.json`、桌面/手机 PNG。回退只按 R2 写前快照及精确差异恢复本批前端/文档和旧生成入口；新增 WorkDiscussion/work-layout 文件只在确认属于本批时处理，run-details 测试撤销本批增加的页签点击行。保留此前脏改和全部新增业务/费用，不整仓 reset，不用旧数据库覆盖当前数据。静态资源切换期间已打开页面继续旧资源，刷新才加载 R2。
+7. **当前状态**：`WAITING_FOR_USER_ACCEPTANCE`。R2 技术实施、最终回归、本地正式前端同步及只读检查完成；等待用户实际体验并明确验收，停止，不自动进入后续批次、提交或新增收费验证。
+
+### R2 用户体验启动复检（2026-10-15）
+
+用户要求“把服务拉起来我看看全流程能不能跑通”，授权启动并准备人工体验，不表示 R2 验收通过。检查时 8000/8014 无监听；正式 Schema 与源码仍匹配 0014，使用既有 `scripts/start.ps1 -Detached` 启动。仅在本次进程 PATH 排除 Codex 附带 PowerShell 目录，沿用此前已确认的启动环境边界，未改全局环境或源码。新实例 `01e4b76ec4724121b7dc042439fbce3f`。
+
+初始 API/Worker 正常但旧探测不匹配，执行按规则禁用；通过既有 `/runtime/probe` 重跑实际原生检查，离线 9、只读 9、联网 11 项全部通过，共 29 项，无模型调用。最终健康 ok、Worker 存活、execution_enabled/network_execution_enabled/sandbox_ready 均 true、待执行 0；模型密钥配置存在，只读核验未发供应商请求。正式 R2 界面只读复检通过，实际 API 写入/阻止写入均 0；完整 AI/Coder/Apply 闭环仍由用户实际体验，未记为已跑通。
+
+本次证据为 `data/control/work-r2-20261015/startup-probe-20261015.json`、`startup-status-20261015.json`、`startup-ui-20261015.json/png`。复用旧私有 UI 检查脚本时也重新生成了 `formal-smoke.json` 与 `formal-desktop.png`，这两个文件现对应本次启动实例，不冒充旧实例的原始记录；上节旧实例数据是当时交付记录。没有新增开发批次、迁移、收费模型验证或 Git 提交，仍待用户验收。
+
+## v0.3.1 U0：现状审查与正式实施方案制定（2026-10-15；仅文档）
+
+1. **本批次完成内容**：按用户U0授权完成只读技术预审，形成 [现状审查报告](superpowers/plans/2026-10-15-v0.3.1-current-state-audit.md) 与 [分阶段实施方案](superpowers/plans/2026-10-15-v0.3.1-implementation-plan.md)，覆盖U1–U6的责任文件、复用/差距、局部方案、数据库/安全边界、依赖、测试、可操作验收和回退。未实施任何U1–U6功能。前序聊天已发现的材料上下文、草稿竞态及Work衔接问题列入backlog，不自动扩展本版。R1/R2/C/桌面用户验收状态原样保留。
+2. **修改范围**：新增上述两份规划文档；DEVELOPMENT_PLAN仅增加U0入口；本记录仅追加U0证据。用户允许新建分支且要求不切换工作区，因此创建codex/v031-u0-20261015引用，指向4a6b7aa，活动分支仍feat/v03-domain-upgrade。没有提交/推送；该引用不包含混合未提交修改，不能当成已验收检查点。私有保护基线/诊断摘要在data/control/v031-u0-20261015，不纳入Git。
+3. **本轮实际检查**：Git根/分支/最近提交/状态、包配置、相关源码/API/模型/迁移、当前真源及测试入口只读核对；SQLite通过mode=ro和连接级query_only查询Schema元数据，退出0，正式revision为20261012_0014_content_lifecycle、55表；服务GET检查退出0，19:12左右health=ok、Worker alive、pending_runs=0、execution/network/sandbox_ready=true，实例仍01e4b76ec4724121b7dc042439fbce3f。读取原probe，不是重跑沙箱；未读Key正文。相对链接/代码引用核对、git diff --check及原修改基线哈希核对完成；独立文档复核指出的迁移head回退、逐批检查点、20轮刻度与iframe网络限界已写清。首轮原文哈希核对把本次追加段的分隔空行误计入原文，校正比较边界后原文哈希一致，未恢复覆盖文件。初次rg使用Windows通配路径、两处候选模块不存在以及命令输出截断未作通过证据，改按真实目录/责任文件继续核对。T0文档批次未运行pytest/Ruff/e2e/build/probe或启动脚本，未调用模型，不引用旧71项为本轮回归。check_project_guardrails.py在本机相关技能和项目未找到，未声称其通过。
+4. **用户验收指南**：阅读报告第3–8节，核对U1–U5真实定位与能力边界；阅读方案第2节批次依赖、第3–9节验收/回退及第10节产品决定。重点确认通用首页不扩成完整独立AI、历史首版搜索/最近语义、节点链接/主聊天时间轴范围，以及U5-A1/A2保留验收门。无需启动程序或修改业务数据；需要纠正时反馈文档条目。确认U0文档和授权U1须明确，不自动连续开发。
+5. **已知问题与未验证**：当前没有业务深层路由、统一历史API、桌面折叠rail、节点URL表/iframe或消息时间轴；它们是规划目标。真实供应商/收费Coder/Apply、任意网站嵌入、200轮性能和未来副本迁移尚未在U0验证。旧节点focus恢复缺陷有本聊天前序受写入拦截保护的页面证据，本轮只读复核代码，未重新点击新建。已确认产品交互不重设计，平台限制明确保留。
+6. **风险与回退**：本轮只修改文档，未修改业务代码、Schema、正式业务数据、dist、配置/密钥或全局环境。49个已有文件保护基线及50项状态在baseline.json；除两个获准追加的现有文档外，原文件哈希保持，原文可通过去除本次新增块复核。回退只删除两份本轮新文档并撤销DEVELOPMENT_PLAN/本记录的本次新增块，保留此前所有修改；分支引用若需移除应先确认无人使用，不自动删除。未来U5-A另需一致性备份/副本恢复、正式迁移授权及增量保全，不能用Git回退覆盖数据库。
+7. **当前状态**：**WAITING_FOR_USER_ACCEPTANCE**。U0审查/规划文档交付，等待用户确认正式方案；U1尚未开工、无实施授权，不自动进入后续批次、正式同步或收费验证。
+
+## v0.3.1 U1：导航修复与 Learning 通用化（2026-10-16）
+
+1. **本批次完成内容**：按用户“开始U1吧”的明确授权，实现导航地址状态、逻辑父级返回/浏览器历史/面包屑分工、深层路由刷新只读恢复、Space来源返回、通用Learning首页和最近学习入口；兼容旧`type=node`焦点并修复节点恢复与异步切换时的会话串用/意外跳转。最近列表只保存并验证有限的路由元数据，不保存消息正文或密钥。保留Python地图、节点、练习、评估、笔记与历史。没有新增API端点、数据库表或迁移，没有实现独立无Project AI、U2–U6、正式服务同步或真实模型调用。用户于2026-10-16明确确认U1验收通过，并另外授权U2；这不补写此前其他批次验收。
+2. **修改范围**：前端主要责任文件为`web/src/navigation.ts`、`RecentLearning.tsx`、`App.tsx`、`DomainWorkspace.tsx`、`Learning.tsx`、`LearningNode.tsx`、`Work.tsx`；旧focus兼容涉及`backend/src/agents/context.py`、`serialization.py`、`sessions/router.py`。新增/更新`web/tests/u1-home.spec.ts`、`u1-navigation.spec.ts`及隔离测试harness，并调整现有导航/空间测试以显式表达路由。产品与架构真源、活动计划及本文件同步U1语义。工作区含此前批次未提交修改，上述共享文件有混合差异；本记录只把U1相关行为归入本批，不把整文件或整个Git状态都归为U1。正式`web/dist`、正式服务与数据库未触碰。
+3. **测试结果**：最终单worker定向浏览器回归 **27 passed / 1.5m，退出0**，覆盖U1首页/路由、Learning/Work独立入口、Project/Space往返、Proposal材料页签路由、三栏与窄屏回归；命令：
+
+   ```powershell
+   npm run test:e2e -- tests/u1-home.spec.ts tests/u1-navigation.spec.ts tests/workspace.spec.ts tests/work-layout.spec.ts tests/proposal-request.spec.ts --workers=1 --grep 'U1 |S1-W independent Work|S1-L independent Learning persists|S2-LA opens|S2-WT opens|S1-P Projects creates|project creation and Learning / Work navigation preserve project stage|empty proposal materials explain|three actual columns|narrow screens can return from auxiliary discussion'
+   ```
+
+   `npm run typecheck`退出0；隔离输出目录构建退出0（335 modules transformed，仍有chunk大于500 kB警告；没有写入`web/dist`）。U1相关后端回归日志记录101 passed，旧focus定向用例3 passed、12 deselected；Ruff定向检查退出0。日志/隔离构建位于`data/control/v031-u1-20261015/`。一次并行浏览器运行发生共享隔离API/SQLite竞争与请求取消，未作为通过证据；改为单worker后以最终27项结果作为本批浏览器证据。测试仅覆盖隔离API/SQLite及指定浏览器路径，不等同全量回归或产品验收。没有启动模型、Codex执行器或沙箱，也没有使用正式数据库。
+4. **用户验收指南**：当前正式前端没有同步U1版本，因此正式页面不能验证这批交互。若后续获准打开隔离预览或同步环境，请按以下路径实际体验：根入口（分别保留旧偏好与清空偏好）应进入通用Learning首页；创建/继续学习条目后刷新和直接打开深层地址，应恢复相同内容；分别用逻辑“返回上一级”、浏览器后退/前进、面包屑，确认三者目标符合来源；从Project Space打开关联Learning/Work内容后应返回原Space；从地图打开已有节点和旧Session，刷新/重复进入不得新建替代Session或跳错地图。还应确认Projects创建/查看结构、Work独立入口和Proposal阅读页签可用，原Python地图/练习/笔记仍在。反馈实际入口、步骤、页面结果及是否丢失草稿/历史即可；本轮自动化结果不要求用户代为判断技术正确性。
+5. **已知问题与未验证**：用户对产品交互尚未验收。未在正式或隔离运行应用中进行人工页面体验；未做正式前端同步、正式API/Worker重启、正式数据库读取/写入或迁移。真实模型回答/费用、Codex执行与沙箱、本版之外的长对话时间轴性能均未验证。构建保留大chunk提示；该提示不影响构建退出状态，但性能影响未在本批测量。单worker回归不是全量E2E，窄屏/各类历史数据组合仍需实际验收。
+6. **风险与回退**：无Schema变化和正式业务数据写入；不需要数据库回滚。U1前保护快照及文件清单在`data/control/v031-u1-20261015/`。当前分支`feat/v03-domain-upgrade`未切换，未提交；工作树包含许多此前修改和一个嵌套仓库，故回退必须对照U1前快照逐项审查并仅撤销确认属于U1的差异，保留其他批次/用户改动，禁止整文件从HEAD覆盖、整仓重置或清理未跟踪项。用户验收前不建立稳定Git检查点。
+7. **当前状态**：U1验收已由用户明确确认通过。该确认不表示U2验收通过；U2另有明确实施授权并见下方独立交付记录。
+
+## v0.3.1 U2：统一历史与基础设置（2026-10-16）
+
+1. **本批次完成内容**：实现设置四分类与只读统一历史：Learning条目、Learning/Work/通用Session、Task、Run及可见Artifact可按类型筛选、元数据搜索、创建/更新时间排序、稳定游标分页；列表显示可读标题/来源/关联，详情支持返回原Session或来源；Run从设置入口只读打开现有详情。模型API与Key、用量/价格/预算、执行环境仍复用原配置来源；历史区域独立加载，通用偏好区未添加新配置。保留Learning最近入口及Work Space局部会话历史。没有数据库表、迁移、第二套配置系统、真实模型调用、正式前端/服务同步或正式数据库访问。
+2. **修改范围**：后端新增`backend/src/history/router.py`、`service.py`，由`backend/src/main.py`注册；`backend/src/identity/service.py`新增只读默认Workspace查询，避免空库GET通过身份初始化产生写入。前端新增`web/src/HistoryCenter.tsx`、`historyTypes.ts`，更新`Settings.tsx`、`App.tsx`、`api.ts`、`RunPanel.tsx`、`RunStatus.tsx`及`styles.css`。新增`backend/tests/test_history_api.py`与`web/tests/history-center.spec.ts`，更新Settings相关浏览器断言。API/架构/产品/UX/开发计划/本活动计划与本记录同步U2语义。工作树含既有混合未提交改动；共享文件差异不整体归入U2。`web/dist`、正式服务、正式数据库、迁移目录均未改。
+3. **测试结果**：
+   - 后端隔离回归：`tests/test_history_api.py tests/test_domain_api.py tests/test_lifecycle.py tests/test_control_boundary.py`，**96 passed / 51.01s，退出0**；隔离目录使用`data/control/v031-u2-20261016/pytest-final`，未连接正式库。包含跨Workspace/生命周期隐藏、归属、超过旧overview条数分页、游标边界、Run payload不泄露、Key掩码指示及GET不写身份等检查。
+   - Ruff：`ruff check src/history src/main.py src/identity/service.py tests/test_history_api.py`，All checks passed，退出0。前端`npm run typecheck`退出0。
+   - Playwright：`history-center.spec.ts` **2 passed**，覆盖暂停Work Session筛选、只读返回精确Session/刷新历史位置，以及Runtime读取失败时历史和设置仍可用；`workspace.spec.ts`设置密钥/预算/执行/偏好用例 **1 passed**（串行重跑）。一次并行运行出现`Failed to fetch`；改为串行后该Settings用例通过，暂未证明并行失败的具体根因，不把失败运行算作通过。
+   - Vite构建在独立目录`data/control/v031-u2-20261016/frontend-dist`退出0（336 modules）；保留既有大于500kB的chunk提示，没有写`web/dist`。合成隔离库2 Project、18 Session、1 Task、103 Run、2 Artifact的`EXPLAIN QUERY PLAN`显示Project、Space、Session、Task、Run及Artifact归属过滤使用现有单列索引；5次热请求中位：all首30条30.12ms（首样本85.23ms）、session 17条28.79ms、run首30条30.20ms、第二页Run 30.03ms。仅代表本机小型合成数据。另有一次诊断脚本因启动路径未包含backend模块、一次只读EXPLAIN诊断使用了错误复数表名而退出非零；已修正后重跑成功；两次失败均未改应用或正式数据，不作为通过证据。
+4. **用户验收指南**：当前正式前端未同步U2，需使用获准的隔离预览/随后另行获准的同步环境体验，不能在当前正式页面验证本批。打开“设置与用量”，确认默认“历史与运行记录”；分别筛选Learning、Work、会话、Task、Run、成果，搜索标题/来源，切创建/更新时间升降序，翻页并选择记录。确认人类可读标题、详情来源/关系/状态/时间；打开暂停Session应返回准确Project/Space/Session，且不resume、不丢主辅草稿；Run详情应只读，不能触发取消、审批或Apply。再访问“模型与 API”“执行环境”“通用偏好”，确认单一Runtime错误不遮蔽历史/模型、密钥只显示掩码状态、原预算/未知费用仍在、偏好页未新增未确认选项。继续确认Learning最近快捷入口和Work左栏会话列表仍可用。反馈使用环境、筛选/搜索/分页步骤、记录可读标题和实际结果；不要粘贴API Key或完整私有正文。
+5. **已知问题与未验证**：历史服务目前按Workspace投影并全量收集记录，在内存搜索、排序后分页；大数据量/正式数据延迟尚未验证，分页限制响应大小但不限制全量扫描量。代表性测试仅覆盖103 Run/18 Session；超大历史响应性能与SQLite并发负载未测。真实正式资源中Settings/API行为和页面布局尚未人工体验；构建的大chunk提示保留。Artifact类型筛选及Run详情只读控件已有实现/后端投影检查，但未覆盖每种Artifact生命周期状态的浏览器验收。并行浏览器失败的根因仍不确定。没有已知阻断本批的后端归属/序列化问题；产品验收仍待用户。
+6. **风险与回退**：无Schema迁移和正式业务数据写入；正式库及其WAL/SHM不在本批操作路径，`web/dist`未触碰。不需要数据库回滚。隔离日志、性能库、临时构建与Playwright/pytest文件保留在`data/control/v031-u2-20261016/`。回退需对照U2前保护基线，仅移除确认属于U2的History组件/API/只读默认Workspace helper/样式和精确真源段落；共享`App.tsx`、`api.ts`、`Settings.tsx`、`RunPanel.tsx`、`RunStatus.tsx`、`styles.css`含此前改动，不得整文件从HEAD恢复或整仓重置。保留所有既有用户Session、Run、成果、费用和未提交修改。用户验收前不建立稳定Git检查点。
+7. **原交付状态**：U2技术完成后曾标记`WAITING_FOR_USER_ACCEPTANCE`。用户于2026-10-16随后明确要求合并U2–U6，全部完成并同步前端后统一验收；U2验收现并入该统一门，相关代码、测试和风险记录保留。此授权不等同于U2产品验收已通过，也不单独授权U5-A正式数据库切换。
+
+## v0.3.1 U2–U6：合并实施与综合回归（2026-10-16）
+
+1. **本批次完成内容**：U2历史中心与设置四分类、U3全局左栏/Work右栏折叠、U4 Learning Tutor/Work主辅聊天响应状态与停止/明确重发、U5-A节点资料持久化和受限网页阅读、U5-B离散式消息时间轴、U6综合技术回归已实现。U1仍按此前用户确认通过记录。代码和自动化测试的技术覆盖不代表产品验收；U2–U6统一人工验收尚未进行。真实供应商、收费Coder/Apply、真实用户页面操作没有验证。
+2. **修改范围**：业务实现包括Learning、Work、Projects/Space与History前后端、Run进度、节点资料模型/API及唯一迁移`2026-10-16_node_resources.py`（head `20261016_0015_node_resources`）；共享文件同时包含此前批次和用户未提交改动，不能按整文件回滚。正式部署的业务数据/静态资源分别写入`data/learning.db`（受控0014→0015迁移）与`web/dist`（候选文件叠加）；备份/对账证据位于`data/control/v031-formal-sync-20261016`，启动器及私有入口元数据位于现有`data/control`，服务配置未改。旧哈希资源保留。
+3. **测试结果**：
+   - `backend\.venv\Scripts\python.exe -m pytest -q --basetemp backend\.venv\v031-u6-pytest-20261016`：**297 passed / 1 failed / 331.35s**。唯一失败`test_service_children_keep_venv_dependencies_without_redirector_job`；当前Windows执行宿主让测试继承venv redirector Job，服务启动器正确fail-closed拒绝继续，因此正向脱离Job未能在此宿主证明；未改弱隔离条件。
+   - `ruff check src tests migrations`：All checks passed。`npm run typecheck`退出0。隔离`npm run build -- --outDir ...`退出0（340 modules）；输出`data/control/v031-u6-20261016/frontend-dist-unified-acceptance`，JS 821.29kB、gzip 247.37kB，Vite保留>500kB chunk提示；没有覆盖`web/dist`。
+   - 单worker完整Playwright：**101 passed / 1 worker process 异常退出 / 9.2m**，整体退出非零。异常发生于`U4 node Tutor reports a running wait until its persisted text-delta evidence arrives`，worker退出码`3221226505`；该用例单独隔离重跑**1 passed / 18.6s**。所以不记全量100%通过。全套中的History、U1路由、U3几何/偏好、U4主辅与事件流、U5-A、U5-B、Work流程和Settings用例通过；Vite代理有一次隔离API `ETIMEDOUT`日志，最终Settings测试仍通过。
+   - 修正的练习重开用例遵循U1深链刷新后显式返回地图再进入节点，隔离重跑1 passed/16.7s；项目切换失败提示隔离重跑1 passed/20.6s；Run事件保留用例隔离重跑1 passed/21.3s；Space S2-B/S2-C定向重跑2 passed/15.1s；U3短屏首次几何修复定向重跑1 passed。`git diff --check`检查时退出0（Git仅提示既有LF/CRLF工作副本转换提醒）。
+   - U5-A一致性副本演练见`data/control/v031-u5a-rehearsal-20261016/rehearsal.json`：源revision `20261012_0014_content_lifecycle`只读在线备份后升级到`20261016_0015_node_resources`；54张既有表行数与SHA-256不变，Usage及RunEvent摘要不变，新资源表0行；备份/迁移/恢复副本integrity均ok，外键违规0，restore snapshot匹配；`formal_database_written_by_rehearsal=false`。这是副本证据，不是正式迁移。
+   - 正式同步：受控停机/干净退出；备份与恢复、备份副本迁移、正式迁移后54张旧表逐表指纹对账通过；候选62文件哈希匹配，根页面和JS/CSS均HTTP 200；重启后Worker在线且无活动Run，DB integrity ok、外键违规0。
+4. **用户验收指南**：打开`http://127.0.0.1:8000`（正式本地服务已启动）。从Learning通用首页检查创建/继续及旧Python地图、节点、练习、笔记和Session刷新恢复；在“设置与用量→历史与运行记录”检查类型筛选、搜索、排序、分页、可读标题、详情与返回原会话；折叠/恢复全局导航和Work辅助栏并检查草稿、Session及滚动位置；在节点资料面板保存链接、刷新/重启恢复、切换上下/左右与拖动比例并验证外部打开兜底；检查20轮常显时间轴、长对话定位与生成中阅读历史不跳底。查看Work主辅对话状态与原Proposal→Task→Run→Artifact入口。当前执行环境页面应显示沙箱执行不可用：`execution_enabled=false`；可验收其失败反馈/禁用边界，但真实Codex Run/Apply闭环暂不能验收。不要分享API Key或完整私有正文。
+5. **已知问题**：历史查询仍是全量收集后在内存过滤/分页，大数据性能未知；iframe不保证任意站点可嵌入或阻断所有子请求，外部浏览器兜底可用。全量Playwright曾有1个worker异常退出（退出码`3221226505`），相关用例隔离复测通过，宿主稳定性仍未完全解释；后端Job脱离正向路径未由测试宿主证明。正式服务重启后，状态接口报告`sandbox_ready=false`/`execution_enabled=false`；保存的探针虽为ready（2026-10-15 06:26 UTC），其fingerprint与当前环境不匹配。为遵守本次只读健康检查范围，没有触发会写`RuntimeState`并创建隔离探针文件的重新探测。真实供应商响应、Codex/Coder/Apply、费用和人工页面操作仍未验证；API健康响应版本字段仍为`0.3.0`，不代表该批全量验收。
+6. **数据风险与回退**：本轮正式备份及恢复验证见`data/control/v031-formal-sync-20261016/backup-manifest.json`：0014快照55表/12,837行，备份与恢复副本逐表指纹一致，integrity均ok、外键违规0。当前副本迁移和正式迁移见`shadow-migration/migration-manifest.json`与`formal-migration-manifest.json`：迁至0015，54张原有非版本表指纹不变，新资料表为空。旧`web/dist`的66文件快照在`frontend-dist-before-sync/`；候选62文件已哈希匹配同步，入口引用资源已HTTP验证，保留6个旧的未引用文件，没有删除。正式库已继续运行，用户后续可能新增资料/业务/费用；禁止直接downgrade或用0014备份覆盖增量，回退须保留0015并先对账。Git分支和混合脏工作区不变、未stage/commit；人工验收前不建稳定检查点。
+7. **当前状态**：`WAITING_FOR_USER_ACCEPTANCE`。U2–U6统一产品验收尚未发生；正式API/Worker运行于`http://127.0.0.1:8000`，0015数据库和候选前端已同步并完成只读健康/静态检查。等待用户实际体验。沙箱执行门禁当前关闭；不调用模型/执行器、不直接回滚数据库、不提交/清理混合工作树。
+
+## v0.3.1 修复批 F1：Space领域边界与节点历史恢复（2026-10-16）
+
+1. **本批次完成内容**：Space主页面只在当前Project及Space经验证后渲染内容，默认限定当前Space的原生/明确关联内容；修复切换期间旧内容闪现和迟到Space列表响应覆盖。已确认的personal/project层记忆沿既有父级继承语义保留；Session/node层候选按来源Space过滤，其他Space候选经显式项目选择器打开并显示来源。Learning Proposal转交Work Space和明确关联的独立Work任务保留。历史节点Session恢复精确节点、已确认版本及Tutor，普通Session维持普通会话；旧Focus缺少`node_revision_id`时，仅凭同Space、同一已确认地图版本的成员关系在内存补齐，轮询刷新也沿用只读归一化。导航遵循Projects→Project→Space→Node父级。用户验收尚未发生。
+2. **修改范围**：前端`web/src/App.tsx`、`DomainWorkspace.tsx`、`domainTypes.ts`、`types.ts`、`HistoryCenter.tsx`、`historyTypes.ts`；后端`backend/src/history/service.py`扩展既有历史结果的精确节点路由；测试`backend/tests/test_history_api.py`、`web/tests/f1-project-navigation.spec.ts`、`web/tests/f1-space-context.spec.ts`，并将`web/tests/workspace.spec.ts`中S2-B用例改为先用面包屑返回Projects再选择另一Project。同步本文、[活动计划](superpowers/plans/2026-10-15-v0.3.1-implementation-plan.md)和[开发计划](DEVELOPMENT_PLAN.md)。其他混合修改保持原状。无新端点、表或迁移；正式数据库head仍为`20261016_0015_node_resources`。
+3. **测试结果**：
+   - 后端`tests/test_history_api.py tests/test_contextual_learning.py`：**32 passed**；`ruff check src/history/service.py tests/test_history_api.py`通过。
+   - `npm run typecheck`退出0；隔离`npm run build -- --outDir data/control/v031-f1-20261016/frontend-candidate`退出0，340 modules transformed。候选JS 827.64 kB，仍有Vite大于500 kB chunk提示。
+   - F1、U1导航、History、Workspace、Work三栏相关浏览器回归组合共54项：首次为**53 passed / 1 failed**；唯一失败是S2-B旧用例在来源Space页直接寻找目标Project卡片。修正用例遵循真实父级面包屑并定向重跑后**1 passed**。因此最终证据分为53项组合通过加修正用例单独通过，不声称一次54项全绿。
+   - 另一次包含完整`contextual-learning.spec.ts`的74项组合在U5-A资料用例后遇到隔离Vite端口`5174`拒绝连接，后续浏览器未能运行，故取消且不计作通过。F1旧Focus专用回归单独重跑**1 passed**；其首次失败真实暴露了Tutor定时Session刷新覆盖内存归一化的问题，修正后通过。`git diff --check`退出0（保留Git已有LF/CRLF提醒）。测试使用Playwright隔离数据库/API，没有调用真实模型或执行器。
+4. **用户验收指南**：打开`http://127.0.0.1:8000`。从Projects进入Project和多个Space，确认Space正文只出现当前Space的节点、Session、任务/成果和明确关联内容；跨Space候选只在打开项目选择器后出现，并带来源标签。用面包屑从Space返回Projects，再进入其他Project；刷新、浏览器后退/前进均检查当前Project/Space不串位。从Learning Space打开旧节点Session，确认Tutor和原已确认地图版本一致；刷新与再次进入不新建Session、不自动resume、不丢原消息/草稿，普通Session仍停留在普通聊天。打开独立Work任务关联，确认它作为独立Work内容打开并返回来源Space。最后检查Learning/Work独立入口与已确认Work三栏仍正常。只需反馈实际看到的页面与操作结果；不要提供API Key或完整私有消息正文。
+5. **已知问题与未验证**：等待用户实际页面验收。74项组合因测试Vite服务连接拒绝未完成；54项相关组合稳定完成，但首次含1条陈旧测试路径，修改后仅定向重跑该用例。旧Focus隔离用例覆盖缺revision响应及刷新后保持，但不代表所有历史数据组合或实时正式用户记录都已人工检查。当前只读`runtime/status`报告`sandbox_ready=true`、`execution_enabled=true`，本批未运行会写运行状态的探针、真实模型/Codex/沙箱请求，不能据此宣称执行链或沙箱已验收。真实页面长对话、外部模型与执行器行为均不在F1自动验证范围。
+6. **风险与回退**：无Schema迁移、正式业务测试夹具或节点Focus回写。重启前确认受控实例pending Run为0且Worker无活动Run；通过既有`POST /api/v1/runtime/shutdown`干净停机，并用`.\scripts\start.ps1 -NoBrowser -Detached`受控重启。正式库仍处于当前head，启动时版本检查与head匹配，没有待升级修订。候选静态文件62项先在独立目录构建；旧`web/dist`的68项文件快照位于`data/control/v031-f1-20261016/pre-sync-dist/`，候选文件逐项哈希匹配后叠加同步，未删除旧未引用资源。候选目录位于`data/control/v031-f1-20261016/frontend-candidate/`。如需静态资源回退，对照快照逐文件恢复；服务代码回退必须只撤销F1精确差异并保留混合未提交改动，不能整仓重置。没有建立Git稳定检查点；正式数据如后续新增，不能用旧数据库快照覆盖。
+7. **当前状态**：`WAITING_FOR_USER_ACCEPTANCE`。正式本机API/Worker已重启、候选前端已同步；健康、历史API、静态入口均HTTP 200，管理实例ready、无活动Run。人工验收后再由用户单独授权F2；当前停止，不开始F2/F3、不提交、不清理工作树。

@@ -264,7 +264,7 @@ async def test_closed_session_preserves_only_permitted_history(lifecycle_client,
         assert response.status_code == read_status, (path, response.text)
     writes = [
         ("POST", f"/sessions/{theme['id']}/resume", {"expected_revision": 2}),
-        ("PATCH", f"/sessions/{theme['id']}", {"title": "blocked", "expected_revision": 2}),
+        ("PATCH", f"/sessions/{theme['id']}", {"summary": "blocked", "expected_revision": 2}),
         ("POST", f"/sessions/{theme['id']}/messages", {"content": "blocked", "request_id": "new", "expected_session_revision": 2}),
         ("PUT", f"/sessions/{theme['id']}/drafts/message_composer/default", {"content": "blocked", "expected_revision": 0}),
         ("PATCH", f"/sessions/{theme['id']}/evidence", {"assessment_ids": [], "expected_revision": 2}),

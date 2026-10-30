@@ -5,7 +5,11 @@ import type {
   ExerciseAttempt,
   FileContent,
   Material,
+  MaterialDocument,
   MaterialFile,
+  MaterialLifecycleImpact,
+  MaterialParseResult,
+  NodeMaterialLink,
   MemoryCandidate,
   MemoryEntry,
   Overview,
@@ -19,6 +23,7 @@ import type {
   Task,
   Usage,
 } from "./types";
+import type { HistoryPage, HistoryQuery } from "./historyTypes";
 
 const prefix = "/api/v1";
 const controlStorage = "learning-os-control";
@@ -50,6 +55,7 @@ export async function request<T>(
   path: string,
   method = "GET",
   data?: unknown,
+  signal?: AbortSignal,
 ): Promise<T> {
   const response = await fetch(prefix + path, {
     method,
@@ -58,6 +64,7 @@ export async function request<T>(
       ...(data === undefined ? {} : { "Content-Type": "application/json" }),
     },
     body: data === undefined ? undefined : JSON.stringify(data),
+    signal,
   });
   const text = await response.text();
   let body: unknown;
@@ -85,9 +92,69 @@ export async function request<T>(
   }
   return body as T;
 }
+export interface MaterialUploadResponse {
+  material: Material;
+  document: MaterialDocument;
+  replayed: boolean;
+}
+export interface MaterialLibraryResponse {
+  space_id: string;
+  items: Material[];
+  total: number;
+}
+export interface MaterialBlobResponse {
+  blob: Blob;
+  status: number;
+  content_range: string | null;
+  content_type: string;
+}
+async function requestForm<T>(path: string, data: FormData, signal?: AbortSignal): Promise<T> {
+  const response = await fetch(prefix + path, {
+    method: "POST",
+    headers: controlHeaders(),
+    body: data,
+    signal,
+  });
+  const text = await response.text();
+  let body: unknown;
+  try {
+    body = text ? JSON.parse(text) : null;
+  } catch {
+    throw new ApiError("本机服务未返回有效数据，请检查服务是否已启动。", "INVALID_RESPONSE", response.status);
+  }
+  if (!response.ok) {
+    const error = body as { error?: { message?: string; code?: string } };
+    throw new ApiError(error?.error?.message || `请求失败（${response.status}）`, error?.error?.code || "REQUEST_FAILED", response.status);
+  }
+  return body as T;
+}
+export async function materialBlob(path: string, method: "GET" | "HEAD" = "GET", range?: string): Promise<MaterialBlobResponse> {
+  const response = await fetch(prefix + path, {
+    method,
+    headers: { ...controlHeaders(), ...(range ? { Range: range } : {}) },
+  });
+  if (!response.ok) {
+    const text = await response.text();
+    let code = "REQUEST_FAILED";
+    let message = `请求失败（${response.status}）`;
+    try {
+      const body = JSON.parse(text) as { error?: { code?: string; message?: string } };
+      code = body.error?.code || code;
+      message = body.error?.message || message;
+    } catch { /* preserve status fallback */ }
+    throw new ApiError(message, code, response.status);
+  }
+  return {
+    blob: method === "HEAD" ? new Blob() : await response.blob(),
+    status: response.status,
+    content_range: response.headers.get("content-range"),
+    content_type: response.headers.get("content-type") || "application/octet-stream",
+  };
+}
 const id = encodeURIComponent;
+const spaceQuery = (spaceId?: string) => spaceId ? `?space_id=${id(spaceId)}` : "";
 export const api = {
-  projects: () => request<Project[]>("/projects"),
+  projects: (signal?: AbortSignal) => request<Project[]>("/projects", "GET", undefined, signal),
   createProject: (title: string, goal: string) =>
     request<Project>("/projects", "POST", { title, goal }),
   updateProject: (projectId: string, data: Partial<Project>) =>
@@ -223,9 +290,15 @@ export const api = {
       permission_level,
       network_enabled,
     }),
-  run: (runId: string) => request<Run>(`/runs/${id(runId)}`),
-  artifacts: (runId: string) =>
-    request<Artifact[]>(`/runs/${id(runId)}/artifacts`),
+  run: (runId: string, signal?: AbortSignal) =>
+    request<Run>(`/runs/${id(runId)}`, "GET", undefined, signal),
+  artifacts: (runId: string, signal?: AbortSignal) =>
+    request<Artifact[]>(
+      `/runs/${id(runId)}/artifacts`,
+      "GET",
+      undefined,
+      signal,
+    ),
   cancel: (runId: string) => request<Run>(`/runs/${id(runId)}/cancel`, "POST"),
   approval: (approvalId: string, decision: "accept" | "decline") =>
     request(`/approvals/${id(approvalId)}/decision`, "POST", { decision }),
@@ -235,8 +308,76 @@ export const api = {
   saveSettings: (data: Partial<Settings> & { api_key?: string }) =>
     request<Settings>("/settings", "PUT", data),
   usage: () => request<Usage>("/usage"),
-  runtime: () => request<RuntimeStatus>("/runtime/status"),
+  history: (query: HistoryQuery, signal?: AbortSignal) => {
+    const params = new URLSearchParams({
+      type: query.type,
+      q: query.q,
+      sort: query.sort,
+      limit: String(query.limit || 30),
+    });
+    if (query.cursor) params.set("cursor", query.cursor);
+    if (query.project_id) params.set("project_id", query.project_id);
+    if (query.space_id) params.set("space_id", query.space_id);
+    return request<HistoryPage>(`/history?${params.toString()}`, "GET", undefined, signal);
+  },
+  runtime: (signal?: AbortSignal) => request<RuntimeStatus>("/runtime/status", "GET", undefined, signal),
+  lifecycle: () =>
+    request<{ managed: boolean; closing: boolean; pending_runs: number }>(
+      "/runtime/lifecycle",
+      "GET",
+      undefined,
+      AbortSignal.timeout(5000),
+    ),
+  shutdown: () =>
+    request<{ status: "stopping" }>(
+      "/runtime/shutdown",
+      "POST",
+      {},
+      AbortSignal.timeout(10000),
+    ),
   probe: () => request<RuntimeStatus>("/runtime/probe", "POST"),
+  uploadMaterial: (spaceId: string, data: FormData) =>
+    requestForm<MaterialUploadResponse>(`/spaces/${id(spaceId)}/materials/uploads`, data),
+  materialLibrary: (spaceId: string, includeDeleted = false, signal?: AbortSignal) =>
+    request<MaterialLibraryResponse>(
+      `/spaces/${id(spaceId)}/materials/library${includeDeleted ? "?include_deleted=true" : ""}`,
+      "GET", undefined, signal,
+    ),
+  materialDocument: (materialId: string, spaceId?: string, signal?: AbortSignal) =>
+    request<{ document: MaterialDocument; files: NonNullable<Material["files"]> }>(
+      `/materials/${id(materialId)}/document${spaceQuery(spaceId)}`, "GET", undefined, signal,
+    ),
+  parseMaterial: (materialId: string, data: { space_id: string; request_id: string }) =>
+    request<{ run: Run; result: MaterialParseResult; replayed: boolean }>(
+      `/materials/${id(materialId)}/parse`, "POST", data,
+    ),
+  materialParseResults: (materialId: string, spaceId?: string) =>
+    request<{ items: MaterialParseResult[] }>(
+      `/materials/${id(materialId)}/parse-results${spaceQuery(spaceId)}`,
+    ),
+  materialParseResult: (materialId: string, resultId: string, spaceId?: string) =>
+    request<{ result: MaterialParseResult; body: Record<string, unknown> }>(
+      `/materials/${id(materialId)}/parse-results/${id(resultId)}${spaceQuery(spaceId)}`,
+    ),
+  materialImpact: (materialId: string, operation: "delete" | "restore") =>
+    request<MaterialLifecycleImpact>(`/materials/${id(materialId)}/lifecycle-impact?operation=${operation}`),
+  changeMaterialLifecycle: (materialId: string, data: {
+    state: "active" | "deleted"; expected_revision: number; dependency_digest: string;
+  }) => request<Record<string, unknown>>(`/content-lifecycle/material/${id(materialId)}`, "POST", data),
+  materialOriginal: (materialId: string, spaceId?: string, range?: string) =>
+    materialBlob(`/materials/${id(materialId)}/original${spaceQuery(spaceId)}`, "GET", range),
+  materialOriginalFile: (materialId: string, filePath: string, spaceId?: string, range?: string) =>
+    materialBlob(`/materials/${id(materialId)}/original/files/${filePath.split("/").map(id).join("/")}${spaceQuery(spaceId)}`, "GET", range),
+  nodeMaterials: (nodeId: string) =>
+    request<{ node_id: string; graph_version_id: string; node_revision_id: string; items: NodeMaterialLink[] }>(
+      `/nodes/${id(nodeId)}/materials`,
+    ),
+  linkNodeMaterial: (nodeId: string, data: { material_id: string; request_id: string; expected_revision: number }) =>
+    request<{ link: NodeMaterialLink; replayed: boolean }>(`/nodes/${id(nodeId)}/materials`, "POST", data),
+  unlinkNodeMaterial: (nodeId: string, linkId: string, data: { request_id: string; expected_revision: number }) =>
+    request<{ link_id: string; material_id: string; unlinked: boolean; replayed: boolean }>(
+      `/nodes/${id(nodeId)}/materials/${id(linkId)}/unlink`, "POST", data,
+    ),
 };
 
 // Parse persisted SSE events with an abortable same-origin fetch. Event names and

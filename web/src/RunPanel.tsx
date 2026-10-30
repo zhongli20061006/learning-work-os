@@ -1,27 +1,18 @@
-import { useEffect, useRef, useState } from "react";
-import { api, streamRun } from "./api";
-import type { Artifact, Run, RunEvent } from "./types";
-import { Badge, Field, formatResult, humanError, time, useDialog } from "./ui";
+import { useEffect, useState } from "react";
+import { api } from "./api";
+import type { Run } from "./types";
+import {
+  runKindNames,
+  terminalRunStatuses,
+  useRunMonitor,
+} from "./useRunMonitor";
+import type { RunMonitor } from "./useRunMonitor";
+import { Badge, Field, formatResult, time, useDialog } from "./ui";
 import type { Action } from "./ui";
 import { Markdown } from "./Markdown";
 
-const terminal = [
-  "awaiting_review",
-  "succeeded",
-  "failed",
-  "cancelled",
-  "interrupted",
-];
-const names: Record<string, string> = {
-  chat: "对话",
-  graph_generate: "能力地图生成",
-  roadmap: "路线生成",
-  hint: "练习提示",
-  explain: "代码解释",
-  proposal: "方案生成",
-  exercise: "Python 测试",
-  coding: "Codex 执行",
-};
+const terminal = terminalRunStatuses;
+const names = runKindNames;
 
 function graphGenerationMessage(run: Run) {
   if (run.status === "queued") return "候选地图生成已排队，等待 Worker 处理。";
@@ -31,8 +22,7 @@ function graphGenerationMessage(run: Run) {
     return run.result.graph_version_id
       ? "候选地图已保存，等待你确认。"
       : "能力地图生成已完成，但没有保存候选版本。";
-  if (run.status === "failed")
-    return "候选地图生成失败，当前地图保持不变。";
+  if (run.status === "failed") return "候选地图生成失败，当前地图保持不变。";
   if (run.status === "cancelled" || run.status === "interrupted")
     return "候选地图生成未完成，当前地图保持不变。";
   return "候选地图正在等待执行器处理。";
@@ -40,7 +30,8 @@ function graphGenerationMessage(run: Run) {
 
 function proposalGenerationMessage(run: Run) {
   if (run.status === "queued") return "AI 方案生成已排队，等待 Worker 处理。";
-  if (run.status === "running") return "AI 正在整理方案，完成后会保存为待审阅草稿。";
+  if (run.status === "running")
+    return "AI 正在整理方案，完成后会保存为待审阅草稿。";
   if (run.status === "succeeded")
     return run.result.proposal_id
       ? "候选方案已保存，等待你审阅并明确确认。"
@@ -55,93 +46,31 @@ export function RunPanel({
   action,
   close,
   refresh,
+  monitor,
+  readOnly = false,
 }: {
   runId: string;
   action: Action;
   close: () => void;
   refresh: () => Promise<void>;
+  monitor?: RunMonitor;
+  readOnly?: boolean;
 }) {
   const dialogRef = useDialog(close);
-  const [run, setRun] = useState<Run>();
-  const [artifacts, setArtifacts] = useState<Artifact[]>([]);
-  const [events, setEvents] = useState<RunEvent[]>([]);
-  const [error, setError] = useState("");
-  const [streamError, setStreamError] = useState("");
-  const [live, setLive] = useState(false);
+  const localMonitor = useRunMonitor(runId, refresh, !monitor);
+  const currentMonitor = monitor || localMonitor;
+  const { run, artifacts, events, error, streamError, live } = currentMonitor;
   const [working, setWorking] = useState(false);
-  const [reconnect, setReconnect] = useState(0);
   const [reviewed, setReviewed] = useState(false);
-  const completedStatus = useRef("");
-  const cursor = useRef(0);
   useEffect(() => {
-    setRun(undefined);
-    setArtifacts([]);
-    setEvents([]);
-    setError("");
+    setWorking(false);
     setReviewed(false);
-    cursor.current = 0;
-    completedStatus.current = "";
   }, [runId]);
-  useEffect(() => {
-    let active = true;
-    let timer: ReturnType<typeof setTimeout>;
-    const load = async () => {
-      try {
-        const [current, outputs] = await Promise.all([
-          api.run(runId),
-          api.artifacts(runId),
-        ]);
-        if (!active) return;
-        setRun(current);
-        setArtifacts(outputs);
-        setError("");
-        if (
-          terminal.includes(current.status) &&
-          completedStatus.current !== current.status
-        ) {
-          completedStatus.current = current.status;
-          await refresh();
-        }
-        if (active)
-          timer = setTimeout(
-            load,
-            terminal.includes(current.status) ? 5000 : 1200,
-          );
-      } catch (failure) {
-        if (active) {
-          setError(humanError(failure));
-          timer = setTimeout(load, 3000);
-        }
-      }
-    };
-    void load();
-    return () => {
-      active = false;
-      clearTimeout(timer);
-    };
-  }, [runId, refresh]);
-  useEffect(() => {
-    const controller = new AbortController();
-    setLive(true);
-    setStreamError("");
-    streamRun(runId, cursor.current, controller.signal, (event) => {
-      if (controller.signal.aborted || event.seq <= cursor.current) return;
-      cursor.current = event.seq;
-      setEvents((previous) => [...previous, event]);
-    })
-      .catch((failure) => {
-        if (!controller.signal.aborted) setStreamError(humanError(failure));
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLive(false);
-      });
-    return () => controller.abort();
-  }, [runId, reconnect]);
   const mutate = async <T,>(operation: () => Promise<T>, success?: string) => {
     setWorking(true);
     try {
       const result = await action(operation, success);
-      if (result !== undefined) setRun(await api.run(runId));
+      if (result !== undefined) await currentMonitor.reload();
       return result;
     } finally {
       setWorking(false);
@@ -235,6 +164,7 @@ export function RunPanel({
               <p className="fine-print">
                 创建于 {time(run.created_at)} · 最近更新 {time(run.updated_at)}
               </p>
+              {readOnly && <p className="fine-print">此处为历史只读详情；审批、取消与成果应用仍在原工作区操作。</p>}
               {run.error && (
                 <div className="alert error" role="alert">
                   {run.error}
@@ -245,7 +175,7 @@ export function RunPanel({
                   取消请求已提交，等待执行器停止并保存状态。
                 </p>
               )}
-              {!terminal.includes(run.status) && (
+              {!readOnly && !terminal.includes(run.status) && (
                 <button
                   className="danger"
                   disabled={working || run.cancel_requested}
@@ -267,7 +197,7 @@ export function RunPanel({
                       此请求超出当前权限或工作区范围，无法批准。
                     </p>
                   )}
-                  <div className="row-actions">
+                  {!readOnly && <div className="row-actions">
                     <button
                       className="primary"
                       disabled={working || approval.can_accept === false}
@@ -291,7 +221,7 @@ export function RunPanel({
                     >
                       拒绝本次操作
                     </button>
-                  </div>
+                  </div>}
                 </section>
               ))}
               {run.status === "awaiting_approval" && !pending.length && (
@@ -343,7 +273,13 @@ export function RunPanel({
                   ))}
                 </section>
               )}
-              {run.status === "awaiting_review" && (
+              {run.status === "awaiting_review" &&
+                !currentMonitor.artifactsReady && (
+                  <p role="status">
+                    正在读取运行成果，读取完成后可检查并验收。
+                  </p>
+                )}
+              {run.status === "awaiting_review" && !readOnly && (
                 <section className="review-card">
                   <h3>验收运行成果</h3>
                   <p>
@@ -353,12 +289,15 @@ export function RunPanel({
                     <input
                       type="checkbox"
                       checked={reviewed}
+                      disabled={working || !currentMonitor.artifactsReady}
                       onChange={(event) => setReviewed(event.target.checked)}
                     />
                   </Field>
                   <button
                     className="primary"
-                    disabled={working || !reviewed}
+                    disabled={
+                      working || !reviewed || !currentMonitor.artifactsReady
+                    }
                     onClick={() =>
                       void mutate(() => api.accept(runId), "成果已验收并应用")
                     }
@@ -400,14 +339,17 @@ export function RunPanel({
                     ))}
                   </ol>
                 </details>
+                {currentMonitor.eventsTruncated && (
+                  <p className="fine-print">
+                    当前显示最近的运行事件；完整记录仍保存在本机。
+                  </p>
+                )}
                 {streamError && (
                   <div className="stream-error">
                     <p className="fine-print">
                       {streamError} 运行状态仍会自动刷新。
                     </p>
-                    <button onClick={() => setReconnect((value) => value + 1)}>
-                      重连事件
-                    </button>
+                    <button onClick={currentMonitor.reconnect}>重连事件</button>
                   </div>
                 )}
               </section>

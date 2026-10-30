@@ -1,0 +1,178 @@
+import { useEffect, useRef, useState } from "react";
+import { api } from "./api";
+import { domainApi } from "./domainApi";
+import type { LearningNodeResource } from "./domainTypes";
+import type { Material, NodeMaterialLink } from "./types";
+import { humanError } from "./ui";
+import { MaterialLibraryPanel } from "./MaterialLibraryPanel";
+
+import { learningResourceTarget } from "./learningResources";
+
+export function NodeResourcePanel({nodeId, spaceId, selectedId, onSelect}: {nodeId: string; spaceId: string; selectedId: string; onSelect: (id: string) => void}) {
+  const [resources, setResources] = useState<LearningNodeResource[]>([]);
+  const [url, setUrl] = useState("");
+  const [title, setTitle] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [closed, setClosed] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
+  const [frameStatus, setFrameStatus] = useState("");
+  const [uploadedLinks, setUploadedLinks] = useState<NodeMaterialLink[]>([]);
+  const [libraryItems, setLibraryItems] = useState<Material[]>([]);
+  const [materialChoice, setMaterialChoice] = useState("");
+  const [materialBusy, setMaterialBusy] = useState(false);
+  const selectRef = useRef(onSelect);
+  const selectedRef = useRef(selectedId);
+  selectRef.current = onSelect;
+  selectedRef.current = selectedId;
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoading(true);
+    domainApi.nodeResources(nodeId, controller.signal).then(items => {
+      if (controller.signal.aborted) return;
+      setResources(items);
+      if (!items.some(item => item.id === selectedRef.current)) selectRef.current(items[0]?.id || "");
+    }).catch(failure => {if (!controller.signal.aborted) setError(humanError(failure));})
+      .finally(() => {if (!controller.signal.aborted) setLoading(false);});
+    return () => controller.abort();
+  }, [nodeId]);
+  useEffect(() => {setClosed(false); setFrameStatus("");}, [selectedId]);
+  const refreshUploaded = async () => {
+    try {
+      const [links, library] = await Promise.all([api.nodeMaterials(nodeId), api.materialLibrary(spaceId)]);
+      setUploadedLinks(links.items);
+      setLibraryItems(library.items);
+      setMaterialChoice(previous => library.items.some(item => item.id === previous)
+        ? previous : library.items.find(item => !links.items.some(link => link.material_id === item.id))?.id || "");
+    } catch (failure) {
+      setError(humanError(failure));
+    }
+  };
+  useEffect(() => {void refreshUploaded();}, [nodeId, spaceId]);
+  const linkUploaded = async () => {
+    if (!materialChoice || materialBusy) return;
+    setMaterialBusy(true); setError("");
+    try {
+      const revision = Math.max(0, ...uploadedLinks.map(link => link.revision));
+      await api.linkNodeMaterial(nodeId, {
+        material_id: materialChoice, request_id: crypto.randomUUID(), expected_revision: revision,
+      });
+      await refreshUploaded();
+    } catch (failure) {setError(humanError(failure));}
+    finally {setMaterialBusy(false);}
+  };
+  const unlinkUploaded = async (link: NodeMaterialLink) => {
+    if (materialBusy) return;
+    setMaterialBusy(true); setError("");
+    try {
+      await api.unlinkNodeMaterial(nodeId, link.id, {
+        request_id: crypto.randomUUID(), expected_revision: link.revision,
+      });
+      await refreshUploaded();
+    } catch (failure) {setError(humanError(failure));}
+    finally {setMaterialBusy(false);}
+  };
+  const reload = async (preferredId?: string) => {
+    const items = await domainApi.nodeResources(nodeId);
+    setResources(items);
+    onSelect(preferredId && items.some((item) => item.id === preferredId)
+      ? preferredId : items[0]?.id || "");
+  };
+
+  const add = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const nextUrl = url.trim();
+    if (!nextUrl || saving) return;
+    const target = learningResourceTarget(nextUrl);
+    if (!target) {setError("只接受不含用户名或密码的 HTTP(S) 资料地址。"); return;}
+    if (!target.embedUrl && target.reason?.startsWith("本应用")) {setError(target.reason); return;}
+    setSaving(true);
+    setError("");
+    try {
+      const resource = await domainApi.createNodeResource(nodeId, {
+        url: nextUrl,
+        ...(title.trim() ? {title: title.trim()} : {}),
+      });
+      await reload(resource.id);
+      setUrl("");
+      setTitle("");
+      setClosed(false);
+    } catch (failure) {
+      setError(humanError(failure));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const remove = async (resource: LearningNodeResource) => {
+    if (!window.confirm(`从「${resource.title}」节点资料中移除此链接？`)) return;
+    setError("");
+    try {
+      await domainApi.deleteNodeResource(nodeId, resource);
+      await reload(selectedId === resource.id ? undefined : selectedId);
+    } catch (failure) {
+      setError(humanError(failure));
+    }
+  };
+
+  const selected = resources.find(item => item.id === selectedId);
+  const target = selected ? learningResourceTarget(selected.url) : undefined;
+  return <section className="node-resource-pane" aria-label="节点学习资料">
+    <details className="node-resource-manage" open={!resources.length}>
+      <summary>添加资料链接</summary>
+      <form className="node-resource-add" onSubmit={event => void add(event)}>
+        <label>网页 URL<input type="url" value={url} onChange={event => setUrl(event.target.value)} placeholder="https://…" required /></label>
+        <label>显示名称（可选）<input value={title} onChange={event => setTitle(event.target.value)} maxLength={200} /></label>
+        <button type="submit" disabled={saving}>{saving ? "保存中…" : "保存链接"}</button>
+      </form>
+    </details>
+    {error && <p className="error-text" role="alert">{error}</p>}
+    {loading ? <p role="status">正在读取节点资料…</p> : !resources.length ? <p className="muted">保存文档或 B 站公开 BV 视频链接，边学习边和导师讨论。</p> :
+      <ul className="node-resource-list">
+        {resources.map(resource => {
+          const safe = learningResourceTarget(resource.url);
+          return <li key={resource.id} className={selectedId === resource.id ? "selected" : ""}>
+            <button type="button" className="node-resource-select" onClick={() => {onSelect(resource.id); setClosed(false);}}>{resource.title}</button>
+            {safe && <a href={safe.externalUrl} target="_blank" rel="noopener noreferrer" aria-label={`在外部浏览器打开：${resource.title}`}>↗</a>}
+            <button type="button" className="quiet" aria-label={`移除资料：${resource.title}`} onClick={() => void remove(resource)}>移除</button>
+          </li>;
+        })}
+      </ul>}
+    {selected && <div className="node-resource-viewer">
+      <div className="node-resource-viewer-heading">
+        <strong>{selected.title}</strong>
+        {target && <a href={target.externalUrl} target="_blank" rel="noopener noreferrer">外部浏览器打开 ↗</a>}
+        <button onClick={() => {setClosed(false); setReloadKey(value => value + 1); setFrameStatus("");}}>重新加载</button>
+        <button onClick={() => setClosed(true)}>关闭资料</button>
+      </div>
+      <p className="node-resource-viewer-status">{target?.reason || (!target ? "此链接不符合安全地址规则，已停止内嵌。" : closed ? "资料已关闭，重新加载可再次打开。" : frameStatus || "正在加载。若空白、受限或无法播放，请使用外部浏览器打开。")}</p>
+      {!closed && target?.embedUrl && <iframe key={`${selected.id}:${reloadKey}`} title={`学习资料：${selected.title}`}
+        src={target.embedUrl} sandbox={target.kind === "bilibili" ? "allow-scripts allow-same-origin" : "allow-scripts"}
+        allow={target.kind === "bilibili" ? "fullscreen https://player.bilibili.com" : undefined}
+        referrerPolicy="no-referrer" loading="lazy"
+        onLoad={() => setFrameStatus("页面已触发加载；实际显示与播放请自行查看。受阻时可外部打开。")}
+        onError={() => setFrameStatus("资料加载失败，请重新加载或使用外部浏览器打开。")}
+      />}
+    </div>}
+    <section className="node-uploaded-materials" aria-label="节点资料库文件">
+      <strong>资料库文件</strong>
+      {uploadedLinks.length ? <ul className="node-material-links">
+        {uploadedLinks.map(link => <li key={link.id}>
+          <span>{link.material.title}<small>{link.material.document?.media_kind || "资料"} · 关联 v{link.revision}</small></span>
+          <button type="button" className="quiet" disabled={materialBusy} onClick={() => void unlinkUploaded(link)}>解除关联</button>
+        </li>)}
+      </ul> : <p className="muted">尚未把上传资料关联到本节点。解除关联不会删除资料库原件或其他节点链接。</p>}
+      {!!libraryItems.length && <div className="node-material-link-add">
+        <select aria-label="选择要关联的资料" value={materialChoice} onChange={event => setMaterialChoice(event.target.value)}>
+          {libraryItems.map(item => <option key={item.id} value={item.id} disabled={uploadedLinks.some(link => link.material_id === item.id)}>
+            {item.title}{uploadedLinks.some(link => link.material_id === item.id) ? "（已关联）" : ""}
+          </option>)}
+        </select>
+        <button type="button" disabled={materialBusy || !materialChoice || uploadedLinks.some(link => link.material_id === materialChoice)} onClick={() => void linkUploaded()}>关联资料</button>
+      </div>}
+      <MaterialLibraryPanel spaceId={spaceId} compact />
+    </section>
+    <p className="fine-print">资料保存于当前节点。刷新恢复链接与布局；跨域阅读位置和实际视频进度不会自动同步。B 站视频默认不自动播放。</p>
+  </section>;
+}

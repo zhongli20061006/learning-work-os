@@ -337,6 +337,9 @@ async def model_input(worker, run: ExecutionRun) -> dict:
                 if not graph:
                     raise AppError("NOT_FOUND", "Learning graph is unavailable.", 404)
                 request["goal"] = data.get("goal") or project.goal
+                if data.get("planning_revision") is not None:
+                    request["planning"] = snapshot.get("planning")
+                    request["feedback"] = data.get("feedback", "")
                 active = await session.get(LearningGraphVersion, data.get("base_version_id")) if data.get("base_version_id") else None
                 request["existing_nodes"] = []
                 if active:
@@ -349,8 +352,16 @@ async def model_input(worker, run: ExecutionRun) -> dict:
                 request["evidence"] = []
                 for attempt_id in data.get("attempt_ids", []):
                     attempt = await session.get(PracticeAttempt, attempt_id)
-                    if not attempt or attempt.project_id != run.project_id:
+                    practice = await session.get(Practice, attempt.practice_id) if attempt else None
+                    if (not attempt or not practice or practice.project_id != run.project_id
+                            or practice.space_id != snapshot.get("space", {}).get("id")
+                            or practice.node_id != data.get("node_id")
+                            or practice.node_revision_id != data.get("node_revision_id")
+                            or attempt.status not in {"succeeded", "failed"}):
                         raise AppError("CONTEXT_UNAVAILABLE", "Practice evidence is unavailable.", 404)
+                    from src.practices.service import require_attempt_access
+
+                    await require_attempt_access(session, attempt, practice, action="reference")
                     request["evidence"].append({"submission": attempt.submission, "stdout": attempt.stdout,
                         "stderr": attempt.stderr, "exit_code": attempt.exit_code})
             elif run.kind == "navigator":
@@ -501,6 +512,15 @@ async def handle_model(worker, run: ExecutionRun) -> None:
             else:
                 parsed = parse_json_output(content)
             parsed = redact_secrets(parsed)
+            if run.input_data.get("planning_revision") is not None:
+                from src.learning.planning import apply_generated_candidate
+
+                response_data.update(await apply_generated_candidate(session, current, parsed))
+                current.result = response_data
+                current.status = "succeeded"
+                await add_event(session, run.id, "succeeded", response_data)
+                await session.commit()
+                return
             from src.learning.router import GraphCandidate, create_graph_candidate
             nodes = parsed.get("nodes")
             if not isinstance(nodes, list) or not 1 <= len(nodes) <= 200:

@@ -10,6 +10,113 @@ from src.database import Database
 from src.models import Budget, ExecutionRun, Project, ProviderConfig, UsageRecord
 
 
+async def test_provider_total_deadline_bounds_keepalive_and_preserves_unknown_usage(gateway_db, monkeypatch):
+    from src.errors import AppError
+    from src.model_gateway import service
+
+    db, run = gateway_db
+    monkeypatch.setattr(service, "PROVIDER_TOTAL_TIMEOUT_SECONDS", 0.08, raising=False)
+    calls = []
+
+    class Keepalive(httpx.AsyncByteStream):
+        closed = False
+
+        async def __aiter__(self):
+            while True:
+                await asyncio.sleep(0.01)
+                yield b": keep-alive\n\n"
+
+        async def aclose(self):
+            self.closed = True
+
+    stream = Keepalive()
+
+    def response(request):
+        calls.append(request)
+        return httpx.Response(200, stream=stream)
+
+    gateway = service.Gateway(db, api_key="example", transport=httpx.MockTransport(response))
+
+    async def consume():
+        async for _chunk in gateway.stream(run.id, "proposal", {"input": "hi"}, request_id="deadline"):
+            pass
+
+    with pytest.raises(AppError) as failure:
+        await asyncio.wait_for(consume(), timeout=1)
+    assert failure.value.code == "provider_timeout"
+    assert "总时限" in failure.value.message
+    assert stream.closed
+    assert len(calls) == 1
+    async with db.session() as session:
+        record = await session.scalar(select(UsageRecord))
+        budget = await session.scalar(select(Budget))
+        assert record.status == "unknown_usage"
+        assert record.response_payload["error"]["type"] == "provider_total_timeout"
+        assert budget.reserved_tokens == record.reserved_tokens > 0
+        assert record.cost is None
+
+
+async def test_provider_total_deadline_also_bounds_waiting_for_response_headers(gateway_db, monkeypatch):
+    from src.errors import AppError
+    from src.model_gateway import service
+
+    db, run = gateway_db
+    monkeypatch.setattr(service, "PROVIDER_TOTAL_TIMEOUT_SECONDS", 0.05, raising=False)
+    calls = []
+
+    async def response(request):
+        calls.append(request)
+        await asyncio.sleep(0.3)
+        return httpx.Response(200, json={"id": "late", "output": []})
+
+    gateway = service.Gateway(db, api_key="example", transport=httpx.MockTransport(response))
+    with pytest.raises(AppError) as failure:
+        await gateway.respond(run.id, "chat", {"input": "hi"}, request_id="headers-deadline")
+    assert failure.value.code == "provider_timeout"
+    assert len(calls) == 1
+    async with db.session() as session:
+        record = await session.scalar(select(UsageRecord))
+        assert record.status == "unknown_usage"
+        assert record.reserved_tokens > 0
+
+
+async def test_provider_terminal_response_does_not_wait_for_connection_eof(gateway_db, monkeypatch):
+    from src.model_gateway import service
+
+    db, run = gateway_db
+    monkeypatch.setattr(service, "PROVIDER_TOTAL_TIMEOUT_SECONDS", 0.08, raising=False)
+
+    class TerminalWithoutEOF(httpx.AsyncByteStream):
+        closed = False
+
+        async def __aiter__(self):
+            terminal = {"type": "response.completed", "response": {
+                "id": "terminal", "status": "completed", "output": [],
+                "usage": {"input_tokens": 20, "output_tokens": 5},
+            }}
+            yield ("data: " + json.dumps(terminal) + "\n\n").encode()
+            await asyncio.sleep(1)
+
+        async def aclose(self):
+            self.closed = True
+
+    stream = TerminalWithoutEOF()
+    gateway = service.Gateway(db, api_key="example", transport=httpx.MockTransport(
+        lambda request: httpx.Response(200, stream=stream)))
+
+    async def consume():
+        return [chunk async for chunk in gateway.stream(
+            run.id, "proposal", {"input": "hi"}, request_id="terminal-before-eof")]
+
+    chunks = await asyncio.wait_for(consume(), timeout=0.5)
+    assert "response.completed" in "".join(chunks)
+    assert stream.closed
+    async with db.session() as session:
+        record = await session.scalar(select(UsageRecord))
+        assert record.status == "settled"
+        assert record.output_tokens == 5
+
+
 @pytest.fixture
 async def gateway_db(tmp_path):
     db = Database(f"sqlite+aiosqlite:///{(tmp_path / 'gateway.db').as_posix()}")
@@ -27,6 +134,37 @@ async def gateway_db(tmp_path):
         await session.commit()
     yield db, run
     await db.close()
+
+
+async def test_cancelling_provider_wait_keeps_cancellation_and_unknown_usage(gateway_db):
+    from src.model_gateway.service import Gateway
+
+    db, run = gateway_db
+    started = asyncio.Event()
+
+    class Waiting(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            started.set()
+            await asyncio.sleep(10)
+            yield b": keep-alive\n\n"
+
+    gateway = Gateway(db, api_key="example", transport=httpx.MockTransport(
+        lambda request: httpx.Response(200, stream=Waiting())))
+
+    async def consume():
+        async for _chunk in gateway.stream(run.id, "proposal", {"input": "hi"}, request_id="cancel-wait"):
+            pass
+
+    task = asyncio.create_task(consume())
+    await asyncio.wait_for(started.wait(), timeout=1)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    async with db.session() as session:
+        record = await session.scalar(select(UsageRecord))
+        assert record.status == "unknown_usage"
+        assert record.response_payload["error"]["type"] == "stream_interrupted"
+        assert record.reserved_tokens > 0
 
 
 async def test_reservations_are_atomic_and_duplicate_requests_do_not_spend_twice(gateway_db):

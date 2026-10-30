@@ -2,11 +2,39 @@
 
 本地个人 AI 学习与工作空间，中文界面，默认使用 DeepSeek。React 前端、FastAPI API、SQLite 持久化和独立 Worker 均在本机运行。
 
+## 当前开发与验收：v0.3.3
+
+当前固定主项目目录为 `E:\learning work`，分支为 `codex/v033-learning-experience`。原 `E:\learning-work-v032` 保留为归并前参考，日常开发使用主目录。当前 B0/B1/B2 技术交付仍待统一产品验收，范围见 [v0.3.3 总计划](docs/superpowers/plans/2026-10-25-v0.3.3-master-plan.md)。
+
+桌面 **Learning OS v0.3.3 启动.cmd** 与 **Learning OS 启动.cmd** 均已指向主目录的v0.3.3入口；旧入口脚本已另行保护。命令行使用：
+
+```powershell
+Set-Location 'E:\learning work'
+.\scripts\start-v033.ps1 -Check
+.\scripts\start-v033.ps1 -Detached
+```
+
+`-Check` 只读显示工作区、数据目录、版本和端口，不显示凭据、不启动服务。启动使用已存在的 B2 独立 0018 验收库和 `http://127.0.0.1:18770`，复用原 API/Worker、私有浏览器连接和程序内退出协议；缺少验收记录、库或版本不匹配时拒绝启动，不自动建库/迁移。安装或恢复新桌面入口用 `.\scripts\install-v033-desktop.ps1`，不会覆盖旧名字或同名的不同脚本。
+
+原正式库 `E:\learning work\data\learning.db`（0015）原样保留，未迁移、未覆盖、未并入开发数据。当前持久开发验收使用主目录 `data/control/b2-acceptance-8c8be864c0c44ccbbb50e1cf7dcad8e8/learning.db`（0018）；旧worktree默认0017及原0018均保留。使用 `start-v033.ps1`；默认 `start.ps1` 不能用于将0015库配合新版源码启动。旧正式历史接入新版仍需另行授权迁移。
+
+前端开发使用 `.\scripts\start-v033.ps1 -DevFrontend`：先复用/启动同一 18770 后端，再在当前终端运行 5183 前端。待 Vite 就绪，打开命令输出的私有 HTML 路径；该入口带本机凭据，不分享其内容。关闭前端终端后，API/Worker 仍须从应用内明确退出。直接 `npm run dev` 必须显式提供 `LEARNING_OS_API_ORIGIN`，不再默认连接 8000；Playwright 仍使用自己的隔离绑定。
+
+当前入口只对该次验收的子进程设置并恢复环境，不改系统/用户全局环境；不继承终端中的模型密钥，不自动调用模型或重新探测沙箱。历史 probe、`ready` JSON 或旧启动记录均不代表当前在线；实际运行证据见 [VERIFICATION](docs/VERIFICATION.md)。
+
+以下为旧正式及 v0.3.2 的历史使用记录，不能代替上述 v0.3.3 入口。
+
 v0.3 已实施三入口、能力地图/Session、共享与软生命周期，正式库已受控切换到 `20261012_0014_content_lifecycle`。2026-10-12 本轮三个缺陷已修复，后端260项、浏览器30项及静态/构建检查通过，**待最终用户产品验收**。范围与未交付项见 [PRODUCT.md](docs/PRODUCT.md)、[UX_V0_3.md](docs/UX_V0_3.md)，实际证据见 [VERIFICATION.md](docs/VERIFICATION.md)。
 
-2026-10-13 已按用户授权重新构建前端、重启正式 API/Worker，使用[私有正式入口](data/control/open-learning-os-8000.html)（127.0.0.1:8000）验收其它功能，保留原有正式数据。模型凭据已配置，AI 操作由用户显式触发并沿用现有预算；启动与只读检查未触发模型调用。真实 Python/Coder/Apply 仍为 `execution_enabled=false`。8013 的[无模型隔离示例](data/control/v03-repair-20261012/acceptance-data/control/open-learning-os-8013.html)仍保留，勿与正式验收入口混淆。
+2026-10-13 C 批次已按用户授权同步正式 API/Worker 与前端，使用[私有正式入口](data/control/open-learning-os-8000.html)（127.0.0.1:8000）验收。正式沙箱离线/L0/联网探测通过，execution_enabled=true，页面手工 Python 的三项真实测试通过；原项目、Session、用量与关联文件对账保留，数据库无需迁移。本批没有收费模型调用，真实 Coding/Apply 尚未验证；C 待用户验收。模型凭据保留，AI 操作仍由用户显式触发并沿用既有预算。
 
-## 启动
+## 历史：v0.3.2 隔离验收版本（2026-10-24）
+
+V1–V5已按明确合并授权实施，当前 **WAITING_FOR_USER_ACCEPTANCE**；正式8000尚未切换。新版本位于`E:\learning-work-v032`、分支`codex/v032-learning-workspace`，开发前端5182/API18832使用独立合成数据；当前源码与合成库head0017对应。打开新目录的[私有验收入口](data/control/open-v032-review.html)，使用“C++ 入门 · 0.3.2 合成验收”查看真实关系地图、节点资料/公开课、可调Tutor及三种动手练习；“路线共创”已有可编辑的未确认手工候选。另有“学习方法 · 0.3.2 合成验收”非代码样例。完整步骤、实际测试与限制见[验证记录](docs/VERIFICATION.md)首节。
+
+当前开发实例没有模型密钥、真实AI记录或沙箱探针；模型按钮需要另行配置并产生真实用量，本轮未替用户操作。不要用下方默认8000启动命令重启新工作树；不要把正式库复制到开发目录。若18832或5182已退出，按本批验证记录里的隔离启动说明恢复，私有HTML只在本机使用，不分享其中访问凭据。旧版本历史记录见下方，不代表本轮执行能力或验收通过。
+
+## 旧正式版本启动参考（不用于 v0.3.3）
 
 在 PowerShell 中进入项目目录：
 
@@ -16,11 +44,19 @@ Set-Location 'E:\learning work'
 .\scripts\start.ps1
 ```
 
-启动脚本会打开浏览器，通过本机私有入口建立连接；之后可直接访问 <http://127.0.0.1:8000>。已有服务运行时，执行 `.\scripts\open.ps1` 或打开 `data\control\open-learning-os-8000.html`。`Ctrl+C` 停止 API 和 Worker。Python 3.11–3.13、Node 20.19+/22.12+、uv 和 Codex CLI 是本机前置依赖；安装脚本使用 `D:\pip_tmp` 保存依赖缓存。
+日常使用可双击桌面 **Learning OS 启动.cmd**：后台启动服务并打开本机私有入口，重复双击复用同一 API/Worker。安装或恢复桌面入口用 `.\scripts\install-desktop.ps1`；它不会覆盖同名的其他脚本。已有服务也可执行 `.\scripts\open.ps1` 或打开 `data\control\open-learning-os-8000.html`。之后可直接访问 <http://127.0.0.1:8000>。
+
+页面左下角 **退出 Learning OS** 关闭当前启动器所属 API、Worker 和执行子进程；有待执行任务或未保存内容时先提示。确认退出取消排队/执行任务，保留项目、Session、成果和费用记录，浏览器显示退出页，可自行关闭标签。已完成/待验收成果不会因此验收、取消或应用。其他 Python、日常 Codex 和浏览器不属于清理范围。强杀启动器或系统断电不等于这个受控退出流程。
+
+命令行 `start.ps1` 仍在前台运行，`Ctrl+C` 也可停止所属服务；`-NoBrowser` 不打开页面，`-Detached` 改为后台启动。后台日志在配置 data 下 `control/launcher/*.stdout.log`，启动失败有桌面提示；旧版/单独启动的 API 无受控实例时退出接口会拒绝，需要先停止旧服务再从新入口启动。Windows 执行启动固定为已验证的 CPython 3.11.4 与现有项目 venv；版本、基础解释器或项目依赖不匹配时停止，不退回系统依赖。Node 20.19+/22.12+、uv 和 Codex CLI 是本机前置依赖；安装脚本使用 `D:\pip_tmp` 保存依赖缓存。
 
 首次使用，在「设置与用量」输入 DeepSeek API Key；Windows 下使用 DPAPI 保存到应用控制目录。也可复制 `.env.example` 为 `.env` 并设置 `LEARNING_OS_DEEPSEEK_API_KEY`。已存在的 `DEEPSEEK_API_KEY` 环境变量也可使用。浏览器只接收脱敏值。环境变量优先于界面保存的密钥。
 
-在「设置与用量」运行沙箱验证。Windows 默认采用 Codex MXC，分别验证离线与联网执行：任务目录可读写、目录外用户文件不可读写；离线模式拒绝连接，联网模式验证本地服务及 HTTPS。离线检查通过即可运行普通练习；联网检查通过后才能运行勾选联网的任务。验证绑定当前执行器和文件策略，有效期 24 小时；验证失败时保留学习和阅读功能并展示原因。程序不会自动设置 Windows 沙箱用户或修改用户的 Codex 配置。
+在「设置与用量」运行沙箱验证。Windows 默认采用 Codex MXC：普通文件可读；Learning OS 正式及当前 data（包含数据库、密钥、control 与备份）、项目 .env、任务 .env 和日常 Codex 私有目录拒读；写入仅限当前任务副本，L0 连任务副本也不可写。分别验证离线、L0 只读和联网策略；离线拒绝连接，联网额外验证本地服务、HTTPS 与管理 API 拒绝访问。离线和 L0 检查通过即可运行普通练习；联网检查通过后才能运行勾选联网的任务。验证绑定当前 Python 启动上下文、执行器和文件策略，有效期 24 小时；旧启动方式的结果不能复用。验证失败时保留学习和阅读功能并展示原因。程序不会自动设置 Windows 沙箱用户或修改用户的 Codex 配置。
+
+2026-10-13 B-W 隔离接入及截图修复已获用户认可，C 已同步到正式 8000；分批授权与实际证据记录于 [VERIFICATION.md](docs/VERIFICATION.md)。Windows 的 `start.ps1` 为完整服务入口；直接使用 `.venv\Scripts\python.exe` 启动沙箱诊断可能再次引入 venv 转发器 Job，诊断需使用与该入口相同的已校验基础解释器/venv 上下文。
+
+默认练习模板显示与提交值不同步的问题已加载到正式前端；验收使用 8000 的「C 正式沙箱验收」项目。原 8013/8014/5175 隔离示例和数据保留作历史参考，不与正式数据合并。
 
 Python 练习默认离线，可勾选「允许此练习联网」练习 HTTP/API；Work 任务默认允许联网，可取消勾选。选择随 Run 保存，已授权的网络请求不重复询问；网络授权不扩大文件权限，原项目仍须验收后才应用修改。
 
@@ -43,11 +79,10 @@ Python 练习默认离线，可勾选「允许此练习联网」练习 HTTP/API�
 ```powershell
 .\scripts\check.ps1
 .\backend\.venv\Scripts\python.exe scripts\verify_runtime.py --model
-.\backend\.venv\Scripts\python.exe scripts\verify_runtime.py --sandbox
-.\backend\.venv\Scripts\python.exe scripts\verify_execution.py
+# 沙箱验证通过已启动界面的「设置与用量」执行，使用实际 API 启动上下文。
 ```
 
-`--model` 验证会使用配置的密钥并产生少量 API 用量。沙箱探测与练习验收使用本机 Codex，不调用模型；`verify_execution.py` 需要 API 和 Worker 已启动，覆盖正常运行、真实失败、联网、超时和取消。加上 `--coding` 会使用现有模型预算，在临时项目验证代码修改、测试和验收应用。浏览器集成测试在 API 与 Worker 已启动时运行：
+`--model` 验证会使用配置的密钥并产生少量 API 用量。沙箱探测与手工练习使用本机 Codex，不调用模型。`verify_execution.py` 仍引用旧练习路由，本批没有修复该历史验证脚本，不能将它作为当前 v0.3 验收入口；B-W 使用新 Practice API 的专用隔离验证器，步骤与证据见 [VERIFICATION.md](docs/VERIFICATION.md)。真实付费 Coding/Apply 需单独授权。浏览器集成测试由现有入口启动隔离API/Vite并使用隔离数据目录：
 
 ```powershell
 Set-Location 'E:\learning work\web'
@@ -56,9 +91,11 @@ npm run test:e2e
 
 若 Playwright 对应 Chromium 未安装，先运行 `npx playwright install chromium`；也可用 `PLAYWRIGHT_CHROMIUM_EXECUTABLE` 指定已安装的兼容 Chromium 可执行文件。
 
-前端开发运行 `npm run dev`，Vite 在 5173 端口代理到本机 8000；从项目根运行 `.\backend\.venv\Scripts\python.exe scripts\open_app.py --port 5173` 建立开发页面的本机连接。修改前端后重新 `npm run build`，再启动正式入口。API 文档位于 <http://127.0.0.1:8000/docs>；直接调用管理接口需读取本机私有凭据并设置 `X-Learning-OS-Control`，不要将凭据写入代码、URL 查询参数或任务上下文。
+当前前端开发通过上方 v0.3.3 入口绑定 5183→18770；不要照旧示例把新前端代理到 8000。生产构建与源码目录对应，构建操作会改写 `web/dist`，正在验收时应先使用隔离输出并核对后另行同步。当前验收 API 文档位于 <http://127.0.0.1:18770/docs>；直接调用管理接口仍需本机私有凭据，不要把凭据写入代码、URL 查询参数或普通日志。
 
-实际检查结果记录在 `docs/VERIFICATION.md`。若此前删除项目遗留孤立的私有调用正文和快照，先运行 `./backend/.venv/Scripts/python.exe scripts/prune_orphaned_data.py` 预览；附加 `--apply` 后才执行清理，用量及日期价格记录会保留。
+当前阶段、批次授权和验收状态从[开发计划](docs/DEVELOPMENT_PLAN.md)进入，实际检查结果见[验证记录](docs/VERIFICATION.md)。旧计划和审查工单按各自日期保留历史含义，文件是否仍在使用须重新核对当前入口与引用。
+
+`scripts/prune_orphaned_data.py`处理业务孤儿数据，会连接正式数据库；`--apply`还会清除相应调用正文、凭据及快照目录。它不用于测试库或构建缓存整理；维护操作须按[项目宪法](AGENTS.md)核对授权、运行状态和备份，不能在服务运行时把它当作通用清理命令。用量及日期价格记录按脚本原规则保留。
 
 项目开发约束及 Codex 指令入口见 [项目宪法](AGENTS.md)。产品范围见 `docs/PRODUCT.md`，工程架构见 `docs/ARCHITECTURE.md`，接口见 `docs/API_CONTRACT.md`，实施计划见 `docs/DEVELOPMENT_PLAN.md`。
 

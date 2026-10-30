@@ -17,6 +17,7 @@ export function SpaceCreationPanel({
   onChanged,
   openOrigin,
   refreshKey,
+  onFormSettled,
 }: {
   space: Space;
   action: Action;
@@ -24,6 +25,7 @@ export function SpaceCreationPanel({
   onChanged: () => void;
   openOrigin: OpenOriginSession;
   refreshKey: number;
+  onFormSettled: (form: HTMLFormElement) => void;
 }) {
   const [taskTitle, setTaskTitle] = useState("");
   const [taskInstructions, setTaskInstructions] = useState("");
@@ -64,7 +66,7 @@ export function SpaceCreationPanel({
     };
   }, [space.id, learning]);
 
-  const saveNode = async () => {
+  const saveNode = async (form: HTMLFormElement) => {
     if (!graph || !nodeTitle.trim() || !nodeObjective.trim()) return;
     const active = graph.active_version;
     const nodes: GraphCandidate["nodes"] = (active?.nodes || []).map(
@@ -101,10 +103,11 @@ export function SpaceCreationPanel({
     );
     if (saved) {
       setCandidate(saved);
+      onFormSettled(form);
       onChanged();
     }
   };
-  const confirmNode = async () => {
+  const confirmNode = async (form?: HTMLFormElement) => {
     if (!candidate || !graph) return;
     const confirmed = await action(
       () =>
@@ -116,6 +119,7 @@ export function SpaceCreationPanel({
       "节点候选已确认",
     );
     if (!confirmed) return;
+    if (form) onFormSettled(form);
     setCandidate(undefined);
     setNodeTitle("");
     setNodeObjective("");
@@ -129,7 +133,7 @@ export function SpaceCreationPanel({
   };
 
   return (
-    <Panel title="在此 Space 创建内容">
+    <Panel title="在此 Space 创建内容" className="project-structure-form-area">
       <p className="fine-print">
         创建不自动启动 AI 或执行器。任务仍可在独立 Work 中管理，材料只关联当前
         Space，Session 保留此 Space 来源。
@@ -147,6 +151,7 @@ export function SpaceCreationPanel({
             className="domain-form"
             onSubmit={async (event) => {
               event.preventDefault();
+              const form = event.currentTarget;
               if (!taskTitle.trim()) return;
               const created = await action(
                 () =>
@@ -162,6 +167,7 @@ export function SpaceCreationPanel({
                 setTaskTitle("");
                 setTaskInstructions("");
                 setTaskCriteria("");
+                onFormSettled(form);
                 onChanged();
               }
             }}
@@ -197,7 +203,7 @@ export function SpaceCreationPanel({
               className="domain-form"
               onSubmit={(event) => {
                 event.preventDefault();
-                void saveNode();
+                void saveNode(event.currentTarget);
               }}
             >
               <h3>手工学习节点</h3>
@@ -253,14 +259,15 @@ export function SpaceCreationPanel({
                       type="button"
                       className="primary"
                       disabled={busy}
-                      onClick={() => void confirmNode()}
+                      onClick={(event) => void confirmNode(event.currentTarget.closest("form") || undefined)}
                     >
                       确认节点候选
                     </button>
                     <button
                       type="button"
                       disabled={busy}
-                      onClick={async () => {
+                      onClick={async (event) => {
+                        const form = event.currentTarget.closest("form");
                         const rejected = await action(
                           () =>
                             domainApi.graphDecision(
@@ -272,6 +279,7 @@ export function SpaceCreationPanel({
                         );
                         if (rejected) {
                           setCandidate(undefined);
+                          if (form instanceof HTMLFormElement) onFormSettled(form);
                           onChanged();
                         }
                       }}
@@ -287,6 +295,7 @@ export function SpaceCreationPanel({
             className="domain-form"
             onSubmit={async (event) => {
               event.preventDefault();
+              const form = event.currentTarget;
               if (!materialPath.trim()) return;
               const created = await action(
                 () =>
@@ -295,6 +304,7 @@ export function SpaceCreationPanel({
               );
               if (created) {
                 setMaterialPath("");
+                onFormSettled(form);
                 onChanged();
               }
             }}
@@ -316,6 +326,7 @@ export function SpaceCreationPanel({
             className="domain-form"
             onSubmit={async (event) => {
               event.preventDefault();
+              const form = event.currentTarget;
               if (!sessionTitle.trim()) return;
               const created = await action(
                 () =>
@@ -327,6 +338,7 @@ export function SpaceCreationPanel({
               );
               if (created) {
                 setSessionTitle("");
+                onFormSettled(form);
                 onChanged();
               }
             }}

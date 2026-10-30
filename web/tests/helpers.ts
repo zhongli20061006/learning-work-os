@@ -14,11 +14,19 @@ export async function controlledApi(extraHeaders: Record<string, string> = {}) {
 export async function openApp(page: Page, projectId?: string) {
   const token = process.env.PLAYWRIGHT_CONTROL_CAPABILITY;
   if (!token) throw new Error("Playwright browser capability is missing.");
+  let address = "/";
   if (projectId) {
-    await page.addInitScript((id) => {
-      localStorage.setItem("learning-os-project", id);
-      localStorage.setItem("learning-os-learning-context", "project");
-    }, projectId);
+    const api = await controlledApi();
+    try {
+      const response = await api.get(`/api/v1/projects/${encodeURIComponent(projectId)}/spaces`);
+      if (!response.ok()) throw new Error(`Cannot read learning Spaces for project ${projectId}.`);
+      const spaces = await response.json() as { id: string; capabilities: string[] }[];
+      const space = spaces.find(item => item.capabilities.includes("learning"));
+      if (!space) throw new Error(`Project ${projectId} has no learning Space.`);
+      address = `/?${new URLSearchParams({ view: "learning", project: projectId, space: space.id })}`;
+    } finally {
+      await api.dispose();
+    }
   }
-  await page.goto(`/#access=${encodeURIComponent(token)}`);
+  await page.goto(`${address}#access=${encodeURIComponent(token)}`);
 }

@@ -23,6 +23,7 @@ from src.models import (
     SpaceMaterial,
     Task,
 )
+from src.serialization import normalize_focus
 
 
 async def validate_evidence_refs(session, project_id: str, assessment_ids: list[str] | None = None) -> list[dict]:
@@ -46,7 +47,7 @@ async def validate_evidence_refs(session, project_id: str, assessment_ids: list[
 async def freeze_context(session, project_id: str, space_id: str | None = None,
                          session_id: str | None = None, focus: dict | None = None,
                          assessment_ids: list[str] | None = None,
-                         source: str = "user_action") -> ContextSnapshot:
+                         source: str = "user_action", *, include_memory: bool = True) -> ContextSnapshot:
     project = await session.get(Project, project_id)
     if project is None:
         raise AppError("NOT_FOUND", "Project was not found.", 404)
@@ -66,11 +67,21 @@ async def freeze_context(session, project_id: str, space_id: str | None = None,
         active_space = await session.get(Space, space_id)
         if active_space is None or active_space.project_id != project_id:
             raise AppError("CONTEXT_UNAVAILABLE", "Space does not belong to this project.", 404)
+    planning = None
+    if active_session:
+        from src.learning.planning import resolve_planning_context
+
+        planning = await resolve_planning_context(session, active_session)
+        if planning is not None:
+            # Planning Sessions have a fixed server-resolved scope. A caller cannot
+            # turn one into a node Tutor/Work Session by submitting another focus.
+            focus = {"kind": "space", "space_id": space_id}
     if not focus:
         focus = {"kind": "space", "space_id": space_id} if space_id else {"kind": "project"}
     if not isinstance(focus, dict):
         raise AppError("CONTEXT_UNAVAILABLE", "Focus must be an object.", 422)
-    kind = focus.get("kind") or focus.get("type")
+    focus = normalize_focus(focus)
+    kind = focus.get("kind")
     # A frozen focus is part of the trusted model context, so only the fields that
     # belong to this focus kind survive; everything else stays out of the snapshot.
     allowed = {"kind", "space_id"}
@@ -87,6 +98,8 @@ async def freeze_context(session, project_id: str, space_id: str | None = None,
     if active_space:
         resolved["space"] = {"id": active_space.id, "name": active_space.name,
                               "capabilities": active_space.capabilities}
+    if planning is not None:
+        resolved["planning"] = planning
 
     if kind in (None, "project", "space"):
         if space_id and active_space is None:
@@ -105,6 +118,9 @@ async def freeze_context(session, project_id: str, space_id: str | None = None,
         if (not member or not graph or graph.space_id != space_id or member.node_revision_id != revision_id
                 or not revision or version.status != "confirmed"):
             raise AppError("CONTEXT_UNAVAILABLE", "Learning node is not in the selected Space version.", 404)
+        from src.learning.planning import require_planning_version_access
+
+        await require_planning_version_access(session, version, reference=True)
         resolved["node"] = {"node_id": node_id, "node_revision_id": revision.id,
                              "title": revision.title, "objective": revision.objective,
                              "knowledge_points": revision.knowledge_points,
@@ -166,7 +182,7 @@ async def freeze_context(session, project_id: str, space_id: str | None = None,
         raise AppError("CONTEXT_UNAVAILABLE", "Unsupported focus type.", 422)
 
     memories = await confirmed_for_project(session, project_id,
-        session_id=session_id, node_id=normalized_focus.get("node_id"))
+        session_id=session_id, node_id=normalized_focus.get("node_id")) if include_memory else []
     resolved["confirmed_memory"] = [{"layer": memory.layer, "content": memory.content,
                                       "origin": memory.origin} for memory in memories]
 

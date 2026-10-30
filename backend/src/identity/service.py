@@ -13,6 +13,16 @@ def _stable_id(*parts) -> str:
     return str(uuid5(_NAMESPACE, key))
 
 
+def default_workspace_id() -> str:
+    """Return the stable local workspace id without creating identity records."""
+    return _stable_id("workspace", "default")
+
+
+async def get_default_workspace(session):
+    """Read the existing local workspace without turning a GET into a write."""
+    return await session.get(Workspace, default_workspace_id())
+
+
 async def ensure_identity(session):
     user_id = _stable_id("local_user", "default")
     user = await session.get(LocalUser, user_id)
@@ -20,7 +30,7 @@ async def ensure_identity(session):
         user = LocalUser(id=user_id, name="本地用户")
         session.add(user)
         await session.flush()
-    workspace_id = _stable_id("workspace", "default")
+    workspace_id = default_workspace_id()
     workspace = await session.get(Workspace, workspace_id)
     if workspace is None:
         workspace = Workspace(id=workspace_id, owner_user_id=user_id, name="个人工作区")

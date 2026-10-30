@@ -1,5 +1,5 @@
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from pydantic import Field
 from sqlalchemy import func, select
 
@@ -20,6 +20,7 @@ from src.models import (
     Space,
 )
 from src.projects.service import InputModel, Title, lock_project, require_entity
+from src.runtime.progress import attach_chat_progress
 from src.runtime.queue import create_run
 from src.serialization import serialize
 
@@ -60,6 +61,24 @@ class ResumeInput(InputModel):
     expected_revision: int = Field(ge=1)
 
 
+async def _owned_session(session, identifier):
+    item = await require_entity(session, Session, identifier)
+    await require_owned_space(session, item.space_id)
+    return item
+
+
+@router.get("/sessions/{session_id}/lifecycle")
+async def get_session_lifecycle(session_id: str, session: SessionDep):
+    from src.lifecycle.sessions import state_value
+    return await state_value(session, await _owned_session(session, session_id))
+
+
+@router.get("/sessions/{session_id}/lifecycle-impact")
+async def get_session_lifecycle_impact(session_id: str, request: Request, session: SessionDep, operation: str = "archive"):
+    from src.lifecycle.sessions import session_impact
+    return await session_impact(session, await _owned_session(session, session_id), operation, request.app.state.settings.data_dir)
+
+
 async def _pack_message(session, message: Message):
     return await public_message(session, message)
 
@@ -84,6 +103,7 @@ async def _message_response(session, item: Message, run: ExecutionRun | None, *,
 
 @router.post("/spaces/{space_id}/sessions", status_code=201)
 async def create_session(space_id: str, payload: SessionCreate, session: SessionDep):
+    from src.lifecycle.sessions import session_value
     space = await require_owned_space(session, space_id, active=True)
     item = Session(project_id=space.project_id, space_id=space_id, title=payload.title,
                    status="active", revision=1,
@@ -96,18 +116,24 @@ async def create_session(space_id: str, payload: SessionCreate, session: Session
         item.current_focus = snapshot.focus
     await retain_content(session, "session", item)
     await session.commit()
-    return {"session": serialize(item), "focus": item.current_focus, "drafts": [], "runs": [], "evidence": []}
+    value = await session_value(session, item)
+    return {"session": value, "focus": value["current_focus"], "drafts": [], "runs": [], "evidence": []}
 
 
 @router.get("/spaces/{space_id}/sessions")
 async def list_sessions(space_id: str, session: SessionDep):
+    from src.lifecycle.sessions import session_value
     await require_owned_space(session, space_id)
     items = await session.scalars(select(Session).where(Session.space_id == space_id).order_by(Session.updated_at.desc()))
-    return [serialize(item) for item in await visible_content(session, "session", items)]
+    result = []
+    for item in await visible_content(session, "session", items):
+        result.append(await session_value(session, item))
+    return result
 
 
 @router.get("/sessions/{session_id}")
 async def get_session(session_id: str, session: SessionDep):
+    from src.lifecycle.sessions import session_value
     item = await require_entity(session, Session, session_id)
     await require_owned_space(session, item.space_id)
     await require_content_access(session, "session", item)
@@ -115,8 +141,11 @@ async def get_session(session_id: str, session: SessionDep):
     runs = await session.scalars(select(ExecutionRun).where(ExecutionRun.session_id == item.id).order_by(ExecutionRun.created_at.desc()).limit(20))
     evidence_ids = await session.scalars(select(SessionEvidence.assessment_id).where(SessionEvidence.session_id == item.id))
     evidence = [await session.get(Assessment, aid) for aid in evidence_ids]
-    return {"session": serialize(item), "focus": item.current_focus,
-            "drafts": [serialize(x) for x in drafts], "runs": [serialize(x) for x in await visible_runs(session, runs)],
+    value = await session_value(session, item)
+    run_values = [serialize(run) for run in await visible_runs(session, runs)]
+    await attach_chat_progress(session, run_values)
+    return {"session": value, "focus": value["current_focus"],
+            "drafts": [serialize(x) for x in drafts], "runs": run_values,
             "evidence": [serialize(x) for x in await visible_content(session, "evidence", [row for row in evidence if row])]}
 
 
@@ -138,6 +167,11 @@ async def resume_session(session_id: str, payload: ResumeInput, session: Session
 @router.patch("/sessions/{session_id}")
 async def patch_session(session_id: str, payload: SessionPatch, session: SessionDep):
     item = await require_entity(session, Session, session_id)
+    fields = payload.model_dump(exclude={"expected_revision"}, exclude_unset=True)
+    if set(fields) == {"title"} and fields["title"] is not None:
+        from src.lifecycle.sessions import rename_session
+        await require_owned_space(session, item.space_id)
+        return await rename_session(session, item, fields["title"], payload.expected_revision)
     await require_owned_space(session, item.space_id, active=True)
     await require_content_access(session, "session", item, action="write")
     if item.revision != payload.expected_revision:

@@ -60,11 +60,12 @@ class AssociationInput(InputModel):
 class ContentLifecycleInput(InputModel):
     state: str
     expected_revision: int = Field(ge=1)
+    expected_session_revision: int | None = Field(default=None, ge=1)
     dependency_digest: str = Field(min_length=64, max_length=64)
 
 
 CONTENT_STATES = {
-    "material": {"deleted"},
+    "material": {"active", "deleted"},
     "session": {"archived", "redacted"},
     "evidence": {"revoked"},
     "artifact": {"withdrawn"},
@@ -103,11 +104,87 @@ async def require_content(session, kind, identifier, *, selectable=True, action=
     return item
 
 
+async def change_uploaded_material_lifecycle(session, item, payload, data_dir):
+    from src.materials.access import require_document, require_reading_space
+    from src.materials.library import is_uploaded
+    from src.materials.lifecycle import material_lifecycle_payload, require_restore_ready
+
+    if not is_uploaded(item):
+        return None
+    await require_owned_project(session, item.project_id)
+    await lock_project(session, item.project_id)
+    await session.refresh(item)
+    current = await session.scalar(select(ContentLifecycle).where(
+        ContentLifecycle.kind == "material", ContentLifecycle.content_id == item.id,
+    ))
+    revision = current.revision if current else 1
+    if revision != payload.expected_revision:
+        raise AppError("VERSION_CONFLICT", "内容生命周期已改变，请重新读取预览。", 409)
+    if current and current.state == payload.state:
+        return {**serialize(current), "kind": "material", "content_id": item.id}
+    if payload.state == "deleted":
+        if current and current.state != "active":
+            raise AppError("LIFECYCLE_TRANSITION_INVALID", "Material cannot be deleted from its current lifecycle.", 409)
+        await require_content_access(session, "material", item, action="read")
+        await require_reading_space(session, item)
+        document = await require_document(session, item)
+        impact = await material_lifecycle_payload(
+            session, item, document, operation="delete", data_dir=data_dir,
+        )
+        if payload.dependency_digest != impact["dependency_digest"]:
+            raise AppError("PREVIEW_STALE", "Delete preview is stale; reload the material impact.", 409)
+        if impact["blockers"]:
+            raise AppError("CONTENT_DELETE_BLOCKED", impact["blockers"][0]["message"], 409)
+        if current is None:
+            current = ContentLifecycle(
+                kind="material", content_id=item.id, state="deleted",
+                dependency_digest=payload.dependency_digest, reason="explicit_deleted",
+                deleted_at=utcnow(),
+            )
+            session.add(current)
+        else:
+            current.state = "deleted"
+            current.revision += 1
+            current.dependency_digest = payload.dependency_digest
+            current.reason = "explicit_deleted"
+            current.deleted_at = utcnow()
+    elif payload.state == "active":
+        if not current or current.state != "deleted":
+            raise AppError("LIFECYCLE_TRANSITION_INVALID", "Material is not in a restorable deleted state.", 409)
+        await require_reading_space(session, item)
+        document = await require_document(session, item)
+        await require_restore_ready(
+            session, item, document, data_dir=data_dir,
+            expected_digest=payload.dependency_digest,
+        )
+        current.state = "active"
+        current.revision += 1
+        current.dependency_digest = payload.dependency_digest
+        current.reason = "explicit_restored"
+        current.deleted_at = None
+    else:
+        raise AppError("INPUT_INVALID", "Material supports deleted or active lifecycle state.", 422)
+    await session.commit()
+    return {**serialize(current), "kind": "material", "content_id": item.id}
+
+
 @router.post("/content-lifecycle/{kind}/{content_id}")
 async def change_content_lifecycle(kind: Literal["material", "session", "evidence", "artifact"], content_id: str,
                                    payload: ContentLifecycleInput, request: Request, session: SessionDep):
     from src.lifecycle.graph import build_impact
 
+    if kind == "session":
+        from src.lifecycle.sessions import change_session_state
+        item = await require_entity(session, Session, content_id)
+        await require_owned_space(session, item.space_id)
+        return await change_session_state(session, item, payload, request.app.state.settings.data_dir)
+    if kind == "material":
+        item = await require_entity(session, Material, content_id)
+        material_result = await change_uploaded_material_lifecycle(
+            session, item, payload, request.app.state.settings.data_dir,
+        )
+        if material_result is not None:
+            return material_result
     if payload.state not in CONTENT_STATES[kind]:
         raise AppError("INPUT_INVALID", "该对象不支持此生命周期状态。", 422)
     item = await require_entity(session, KINDS[kind][0], content_id)
@@ -261,7 +338,19 @@ async def content_value(session, kind, item):
     if not title:
         title = next((item.findings.get(key) for key in ("title", "summary")
                       if isinstance(item.findings.get(key), str) and item.findings.get(key)), item.kind)
-    return {"kind": kind, "title": title, "content": serialize(item),
+    content = serialize(item)
+    if kind == "material":
+        from src.materials.access import material_value
+        from src.materials.library import is_uploaded
+        from src.models import MaterialDocument
+
+        if is_uploaded(item):
+            from src.materials.access import require_reading_space
+
+            await require_reading_space(session, item)
+        document = await session.get(MaterialDocument, item.id) if is_uploaded(item) else None
+        content = material_value(item, document)
+    return {"kind": kind, "title": title, "content": content,
             "origin": {"project_id": source.id, "project_title": source.title,
                        "space_id": space.id if space else None, "space_title": space.name if space else None},
             "associations": await association_values(session, kind, item)}
@@ -307,7 +396,15 @@ async def shared_detail(kind: Literal["material", "session", "evidence", "artifa
     item = await require_content(session, kind, content_id)
     value = {**await content_value(session, kind, item), "read_only": True}
     if kind == "material":
-        value["files"] = [{key: field for key, field in entry.items() if key != "analysis"} for entry in item.manifest.values()]
+        from src.materials.access import material_file_values, require_reading_space
+        from src.materials.library import is_uploaded
+
+        if is_uploaded(item):
+            await require_reading_space(session, item)
+            value["files"] = material_file_values(item)
+        else:
+            value["files"] = [{key: field for key, field in entry.items() if key != "analysis"}
+                              for entry in item.manifest.values()]
     elif kind == "session":
         _user, workspace = await ensure_identity(session)
         async def snapshot_value(identifier):
@@ -340,6 +437,22 @@ async def shared_material_file(content_id: str, path: str, session: SessionDep):
     from src.materials.service import read_snapshot_file
 
     item = await require_content(session, "material", content_id)
+    from src.materials.library import is_uploaded
+
+    if is_uploaded(item):
+        from src.materials.access import require_document, require_reading_space
+
+        await require_document(session, item)
+        await require_reading_space(session, item)
+        entry = (item.manifest or {}).get(path)
+        if not isinstance(entry, dict):
+            raise AppError("FILE_NOT_FOUND", "File is not part of this material.", 404)
+        if entry.get("media_kind") not in {"text", "code"}:
+            raise AppError(
+                "BINARY_ORIGINAL_UNSUPPORTED",
+                "Use the explicit original endpoint for binary media.",
+                409,
+            )
     return await run_in_threadpool(read_snapshot_file, item, path)
 
 

@@ -1,3 +1,4 @@
+import asyncio
 import json
 
 import httpx
@@ -54,6 +55,45 @@ async def db(tmp_path):
         await session.commit()
     yield database, project, tmp_path
     await database.close()
+
+
+async def test_worker_provider_timeout_fails_run_and_unblocks_next_queued_run(db, monkeypatch):
+    from src.model_gateway import service
+    from src.models import UsageRecord
+
+    database, project, tmp_path = db
+    monkeypatch.setattr(service, "PROVIDER_TOTAL_TIMEOUT_SECONDS", 0.05)
+    async with database.session() as session:
+        space = Space(project_id=project.id, name="Work", preset="work", capabilities=["work"])
+        session.add(space)
+        await session.flush()
+        run = await create_run(session, project.id, "proposal", {"space_id": space.id, "goal": "first"})
+        queued = await create_run(session, project.id, "proposal", {"space_id": space.id, "goal": "second"})
+        await session.commit()
+
+    class Keepalive(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            while True:
+                await asyncio.sleep(0.01)
+                yield b": keep-alive\n\n"
+
+    gateway = Gateway(database, api_key="test", transport=httpx.MockTransport(
+        lambda request: httpx.Response(200, stream=Keepalive())))
+    worker = Worker(database, data_dir=tmp_path, gateway=gateway)
+    assert await worker.claim() == run.id
+    await asyncio.wait_for(worker.execute(run.id), timeout=2)
+    async with database.session() as session:
+        persisted = await session.get(ExecutionRun, run.id)
+        assert persisted.status == "failed"
+        assert "总时限" in persisted.error
+        events = list(await session.scalars(select(RunEvent).where(
+            RunEvent.run_id == run.id).order_by(RunEvent.seq)))
+        assert [item.type for item in events] == ["queued", "running", "failed"]
+        record = await session.scalar(select(UsageRecord).where(UsageRecord.run_id == run.id))
+        assert record.status == "unknown_usage"
+        assert record.reserved_tokens > 0
+    assert worker.active is None
+    assert await worker.claim() == queued.id
 
 
 async def test_worker_model_chat_persists_reply_and_full_history(db):

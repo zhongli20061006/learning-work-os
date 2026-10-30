@@ -1,4 +1,4 @@
-from sqlalchemy import JSON, CheckConstraint, ForeignKey, Integer, String, Text
+from sqlalchemy import JSON, CheckConstraint, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .base import Base, Entity, ProjectEntity
@@ -46,3 +46,44 @@ class PracticeAttempt(Entity, Base):
     stdout: Mapped[str] = mapped_column(Text, default="")
     stderr: Mapped[str] = mapped_column(Text, default="")
     exit_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+
+class PracticeInteractionConfig(Base):
+    __tablename__ = "practice_interaction_config"
+    practice_id: Mapped[str] = mapped_column(ForeignKey("practice.id", ondelete="CASCADE"), primary_key=True)
+    schema_version: Mapped[int] = mapped_column(Integer, default=1)
+    definition: Mapped[dict] = mapped_column(JSON)
+    grading: Mapped[dict] = mapped_column(JSON)
+    __table_args__ = (CheckConstraint("schema_version=1", name="schema_version"),)
+
+
+class PracticeWorkspace(Base):
+    __tablename__ = "practice_workspace"
+    practice_id: Mapped[str] = mapped_column(ForeignKey("practice.id", ondelete="CASCADE"), primary_key=True)
+    revision: Mapped[int] = mapped_column(Integer)
+    state: Mapped[dict] = mapped_column(JSON)
+    __table_args__ = (CheckConstraint("revision>=1", name="revision"),)
+
+
+class PracticeEditProposal(Entity, Base):
+    __tablename__ = "practice_edit_proposal"
+    practice_id: Mapped[str] = mapped_column(ForeignKey("practice.id", ondelete="CASCADE"), index=True)
+    source_run_id: Mapped[str] = mapped_column(ForeignKey("execution_run.id", ondelete="CASCADE"))
+    base_workspace_revision: Mapped[int] = mapped_column(Integer)
+    changes: Mapped[list] = mapped_column(JSON)
+    status: Mapped[str] = mapped_column(String, default="proposed")
+    accepted_workspace_revision: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    decision_request: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    decision_result: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    __table_args__ = (CheckConstraint("status IN ('proposed','accepted','rejected')", name="status"),)
+
+
+class PracticeStepCheck(Entity, Base):
+    __tablename__ = "practice_step_check"
+    practice_id: Mapped[str] = mapped_column(ForeignKey("practice.id", ondelete="CASCADE"), index=True)
+    workspace_revision: Mapped[int] = mapped_column(Integer)
+    step_id: Mapped[str] = mapped_column(String(100))
+    request_id: Mapped[str] = mapped_column(String(100))
+    input: Mapped[dict] = mapped_column(JSON)
+    feedback: Mapped[dict] = mapped_column(JSON)
+    __table_args__ = (UniqueConstraint("practice_id", "request_id", name="uq_practice_step_check_request"),)

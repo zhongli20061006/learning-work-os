@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api, ApiError } from "./api";
 import { domainApi } from "./domainApi";
 import type { LearningAssociation, LearningItem, Space } from "./domainTypes";
@@ -19,12 +19,22 @@ export function IndependentLearning({
   leaveGuard,
   initialItemId,
   onInitialItemHandled,
+  onItemOpened,
+  onItemSaved,
+  onItemEdited,
+  onItemClosed,
+  routeControlled = false,
   startCreate = false,
 }: {
   refreshKey: number;
   leaveGuard: { current: () => boolean };
   initialItemId?: string;
   onInitialItemHandled: () => void;
+  onItemOpened?: (id: string) => void;
+  onItemSaved?: (id: string) => void;
+  onItemEdited?: () => void;
+  onItemClosed?: () => void;
+  routeControlled?: boolean;
   startCreate?: boolean;
 }) {
   const [items, setItems] = useState<LearningItem[]>([]);
@@ -43,6 +53,12 @@ export function IndependentLearning({
   const alive = useRef(true);
   const listGeneration = useRef(0);
   const handledOpenItem = useRef("");
+  const previousRouteId = useRef(initialItemId || "");
+  const openingGeneration = useRef(0);
+  const routeItemId = useRef(initialItemId);
+  routeItemId.current = initialItemId;
+  const callbacks = useRef({ onInitialItemHandled, onItemOpened, onItemSaved, onItemEdited, onItemClosed });
+  callbacks.current = { onInitialItemHandled, onItemOpened, onItemSaved, onItemEdited, onItemClosed };
   const dirty =
     editing && (title !== (item?.title || "") || goal !== (item?.goal || ""));
   const canLeave = () =>
@@ -94,16 +110,32 @@ export function IndependentLearning({
   }, [refreshKey]);
 
   useEffect(() => {
-    if (!initialItemId || loading || handledOpenItem.current === initialItemId)
+    const previousId = previousRouteId.current;
+    previousRouteId.current = initialItemId || "";
+    if (!initialItemId) {
+      handledOpenItem.current = "";
+      if (routeControlled && previousId) {
+        openingGeneration.current += 1;
+        setEditing(false);
+        setItem(null);
+        setAssociationItem(null);
+        setBusy(false);
+        setError("");
+        setNotice("");
+      }
+      return;
+    }
+    if (loading || handledOpenItem.current === initialItemId)
       return;
     handledOpenItem.current = initialItemId;
+    const generation = ++openingGeneration.current;
     setBusy(true);
     setError("");
     setNotice("");
     domainApi
       .learningItem(initialItemId)
       .then((saved) => {
-        if (!alive.current) return;
+        if (!alive.current || generation !== openingGeneration.current || routeItemId.current !== initialItemId) return;
         setItem(saved);
         setTitle(saved.title);
         setGoal(saved.goal);
@@ -111,27 +143,33 @@ export function IndependentLearning({
         setEditing(true);
       })
       .catch((failure) => {
-        if (alive.current) setError(humanError(failure));
+        if (alive.current && generation === openingGeneration.current && routeItemId.current === initialItemId)
+          setError(humanError(failure));
       })
       .finally(() => {
-        if (alive.current) setBusy(false);
-        onInitialItemHandled();
+        if (alive.current && generation === openingGeneration.current && routeItemId.current === initialItemId) {
+          setBusy(false);
+          callbacks.current.onInitialItemHandled();
+        }
       });
-  }, [initialItemId, loading, onInitialItemHandled]);
+  }, [initialItemId, loading, routeControlled]);
 
   const open = async (selected: LearningItem) => {
     if (!canLeave()) return;
+    const generation = ++openingGeneration.current;
     setBusy(true);
     setError("");
     setNotice("");
     try {
       const saved = await domainApi.learningItem(selected.id);
-      if (!alive.current) return;
+      if (!alive.current || generation !== openingGeneration.current) return;
       setItem(saved);
       setTitle(saved.title);
       setGoal(saved.goal);
       setConflict(false);
       setEditing(true);
+      handledOpenItem.current = saved.id;
+      callbacks.current.onItemOpened?.(saved.id);
     } catch (failure) {
       if (alive.current) setError(humanError(failure));
     } finally {
@@ -141,6 +179,7 @@ export function IndependentLearning({
 
   const create = () => {
     if (!canLeave()) return;
+    openingGeneration.current += 1;
     setItem(null);
     setTitle("");
     setGoal("");
@@ -174,7 +213,12 @@ export function IndependentLearning({
         ...list.filter((existing) => existing.id !== saved.id),
       ]);
       setConflict(false);
-      setNotice("学习已保存");
+      if (routeControlled) callbacks.current.onItemSaved?.(saved.id);
+      else setNotice("学习已保存");
+      if (!item) {
+        handledOpenItem.current = saved.id;
+        callbacks.current.onItemOpened?.(saved.id);
+      }
     } catch (failure) {
       if (!alive.current) return;
       const stale = failure instanceof ApiError && failure.status === 409;
@@ -232,10 +276,11 @@ export function IndependentLearning({
                 value={title}
                 disabled={busy}
                 onChange={(event) => {
+                  callbacks.current.onItemEdited?.();
                   setTitle(event.target.value);
                   setNotice("");
                 }}
-                placeholder="例如：Python Fundamentals"
+                placeholder="例如：理解概率与不确定性"
               />
             </Field>
             <Field label="学习目标" hint="可以留空，也可以写下希望理解的问题。">
@@ -245,6 +290,7 @@ export function IndependentLearning({
                 value={goal}
                 disabled={busy}
                 onChange={(event) => {
+                  callbacks.current.onItemEdited?.();
                   setGoal(event.target.value);
                   setNotice("");
                 }}
@@ -259,6 +305,7 @@ export function IndependentLearning({
                     setEditing(false);
                     setError("");
                     setNotice("");
+                    callbacks.current.onItemClosed?.();
                   }
                 }}
               >
@@ -340,6 +387,7 @@ export function LearningHome({
   onSelectProject,
   onCreateProject,
   onEnterProject,
+  recentLearning,
   ...learningProps
 }: {
   projects: Project[];
@@ -348,14 +396,17 @@ export function LearningHome({
   onSelectProject: (id: string) => void;
   onCreateProject: () => void;
   onEnterProject: () => void;
+  recentLearning?: ReactNode;
 } & Parameters<typeof IndependentLearning>[0]) {
   return (
     <>
-      <PageIntro eyebrow="LEARNING / 学习空间" title={projects.length ? "继续你的学习" : "从一个学习项目开始"}>
-        {projects.length
-          ? "选择项目后查看能力地图、学习路线、节点练习和历史 Session。"
-          : "创建项目后，系统会准备学习地图入口；你也可以先记录一个独立学习目标。"}
+      <PageIntro eyebrow="LEARNING / 学习" title="从一个问题开始学习">
+        创建想学习的内容，或继续最近打开的学习。项目与 Space 可以帮助组织长期目标。
       </PageIntro>
+      {recentLearning}
+      <IndependentLearning {...learningProps} />
+      <details className="secondary-section" open>
+        <summary>项目学习入口（可选）</summary>
       <Panel title={projects.length ? "学习项目" : "还没有学习项目"}>
         {loading ? (
           <div className="loading" role="status">正在读取项目…</div>
@@ -387,9 +438,6 @@ export function LearningHome({
           <button onClick={onCreateProject}>新建学习项目</button>
         </div>
       </Panel>
-      <details className="secondary-section" open>
-        <summary>独立学习历史</summary>
-        <IndependentLearning {...learningProps} />
       </details>
     </>
   );

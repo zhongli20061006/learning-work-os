@@ -1,6 +1,13 @@
-import { useEffect, useRef, useState } from "react";
-import { api } from "./api";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { WorkDiscussion } from "./WorkDiscussion";
+import { ApiError, api } from "./api";
 import { domainApi } from "./domainApi";
+import { ChatRunStatus, latestChatTurn } from "./ChatRunStatus";
+import { ConversationTimeline } from "./ConversationTimeline";
+import { useProposalRequestDraft } from "./useProposalRequestDraft";
+import { readUiPreferences, setUiPreference } from "./uiPreferences";
+import type { PageRoute } from "./navigation";
 import { GENERAL_MASTERY_SCOPE, projectMasteryScope } from "./domainTypes";
 import type {
   DomainArtifact,
@@ -14,8 +21,10 @@ import type {
   MasteryScope,
   Practice,
   PracticeAttempt,
+  NavigatorResult,
   SessionDetail,
   SessionMessage,
+  Session,
   Space,
   SpaceOverview,
 } from "./domainTypes";
@@ -23,6 +32,14 @@ import type { Material, Project, Run, RuntimeStatus } from "./types";
 import { Badge, Empty, Field, PageIntro, Panel, humanError, time } from "./ui";
 import type { Action } from "./ui";
 import { Markdown } from "./Markdown";
+import { PracticeReview } from "./NodePractice";
+import { PracticeWorkspace } from "./PracticeWorkspace";
+import { LearningMap } from "./LearningMap";
+import { LearningPlanner } from "./LearningPlanner";
+import { LearningOverview } from "./LearningOverview";
+import { LearningRecords } from "./LearningRecords";
+import { MaterialLibraryPanel } from "./MaterialLibraryPanel";
+import "./learningOverview.css";
 import {
   LearningNode,
   focusMatchesNode,
@@ -31,7 +48,52 @@ import {
 import type { GraphNode } from "./LearningNode";
 
 type Mode = "learning" | "work";
-type Tab = "map" | "practice" | "reading" | "session" | "work" | "memory";
+type Tab = "overview" | "map" | "planning" | "practice" | "resources" | "session" | "work" | "memory" | "records";
+
+interface ChatSubmissionAttempt {
+  session: Session;
+  content: string;
+  requestId: string;
+  expectedDraftRevision?: number;
+  clearsDraft: boolean;
+}
+
+/** A saved old Focus may omit node_revision_id. The exact immutable map
+ * membership still identifies that revision without changing persisted data. */
+function matchesSavedNodeFocus(
+  focus: Focus | null | undefined,
+  version: GraphVersion,
+  node: GraphVersion["nodes"][number],
+) {
+  if (
+    !focus ||
+    focus.kind !== "node" ||
+    focus.graph_version_id !== version.id ||
+    focus.node_id !== node.node_id
+  ) return false;
+  const revisionId = (focus as { node_revision_id?: unknown }).node_revision_id;
+  return revisionId === undefined || revisionId === null || revisionId === node.node_revision_id;
+}
+
+function normalizeSavedNodeSession(
+  detail: SessionDetail,
+  version: GraphVersion,
+  node: GraphVersion["nodes"][number],
+): SessionDetail | undefined {
+  if (!matchesSavedNodeFocus(detail.focus, version, node)) return undefined;
+  const focus = {
+    ...detail.focus,
+    kind: "node",
+    graph_version_id: version.id,
+    node_id: node.node_id,
+    node_revision_id: node.node_revision_id,
+  } as Focus;
+  return {
+    ...detail,
+    focus,
+    session: { ...detail.session, current_focus: focus },
+  };
+}
 
 const masteryLevels: MasteryLevel[] = [
   "unknown",
@@ -70,6 +132,12 @@ function focusLabel(
   return "当前 Space";
 }
 
+function sessionTitle(item: Session) {
+  const title = item.title?.trim();
+  return title && !/^(?:对话|会话|session)?\s*[·:#-]?\s*[a-f\d-]{8,}$/i.test(title)
+    ? title : `${item.current_focus?.kind === "node" ? "节点讨论" : "历史讨论"} · ${time(item.updated_at || item.created_at)}`;
+}
+
 export function DomainWorkspace({
   project,
   overview,
@@ -77,11 +145,26 @@ export function DomainWorkspace({
   mode,
   startTab,
   initialSessionId,
+  initialPlanningVersionId,
+  initialSessionReadOnly = false,
+  initialNode,
+  initialPracticeId,
+  initialMaterialId,
+  initialMaterialPath,
+  routeTab,
+  routeMode,
+  routeSessionId,
+  onLocationChange,
   action,
   busy,
   runtime,
   openRun,
+  watchRun = openRun,
   refresh,
+  exitGuard,
+  leaveGuard,
+  historyHost,
+  onHistoryNavigate,
 }: {
   project: Project;
   overview: DomainOverview;
@@ -89,18 +172,74 @@ export function DomainWorkspace({
   mode: Mode;
   startTab?: Tab;
   initialSessionId?: string;
+  initialPlanningVersionId?: string;
+  initialSessionReadOnly?: boolean;
+  initialNode?: {nodeId: string; versionId: string};
+  initialPracticeId?: string;
+  initialMaterialId?: string;
+  initialMaterialPath?: string;
+  routeTab?: string;
+  routeMode?: string;
+  routeSessionId?: string;
+  onLocationChange?: (change: Partial<PageRoute>, replace?: boolean) => void;
   action: Action;
   busy: boolean;
   runtime?: RuntimeStatus;
   openRun: (run: Run | string) => void;
+  watchRun?: (run: Run | string) => void;
   refresh: () => Promise<void>;
+  exitGuard?: { current: () => boolean };
+  leaveGuard?: { current: () => boolean };
+  historyHost?: HTMLElement | null;
+  onHistoryNavigate?: () => void;
 }) {
   const learningEnabled = space.capabilities.includes("learning");
   const readingEnabled = space.capabilities.includes("reading");
   const workEnabled = space.capabilities.includes("work");
-  const [tab, setTab] = useState<Tab>(mode === "work" ? "work" : "map");
+  const requestedTab = routeTab === "planning" ? "map" : routeTab === "reading" ? "resources" : routeTab;
+  const initialTab: Tab = (() => {
+    if (mode === "work") return requestedTab === "work" ? "work" : "session";
+    if (requestedTab === "overview" || requestedTab === "map" || requestedTab === "records" ||
+        requestedTab === "memory" || requestedTab === "resources" || requestedTab === "practice" ||
+        requestedTab === "session") return requestedTab as Tab;
+    if (startTab === "planning") return "map";
+    if (startTab) return startTab;
+    return learningEnabled ? "overview" : "resources";
+  })();
+  const [tab, setTab] = useState<Tab>(initialTab);
+  const [planningMode, setPlanningMode] = useState(() => mode === "learning" &&
+    (routeMode === "planning" || routeTab === "planning" || startTab === "planning"));
+  const planningRoute = mode === "learning" && planningMode;
+  const [planningDirty, setPlanningDirty] = useState(false);
+  const [interactionDirty, setInteractionDirty] = useState(false);
+  const confirmWorkspaceDrafts = () => !(planningDirty || interactionDirty) || window.confirm("路线或练习工作区尚有未保存内容，离开会放弃修改。确定继续吗？");
+  const [discussionOpen, setDiscussionOpen] = useState(() => {
+    const preference = readUiPreferences().workDiscussionOpen;
+    return preference ?? window.matchMedia("(min-width: 1051px)").matches;
+  });
+  const [auxiliarySessionId, setAuxiliarySessionId] = useState("");
+  const auxiliaryId = useRef(auxiliarySessionId);
+  auxiliaryId.current = auxiliarySessionId;
+  const auxiliaryGuard = useRef<() => boolean>(() => true);
+  const [sessionLoading, setSessionLoading] = useState(false);
+  const [composerSaving, setComposerSaving] = useState(false);
+  const composerSavingRef = useRef(false);
+  const [mainSending, setMainSending] = useState(false);
+  const mainSendingRef = useRef(false);
+  const chatSubmissionAttempt = useRef<ChatSubmissionAttempt | undefined>(undefined);
+  const [chatSubmissionState, setChatSubmissionState] = useState<"sending" | "uncertain">();
+  const sessionLoadEpoch = useRef(0);
+  const sessionLoadController = useRef<AbortController | undefined>(undefined);
+  const workSessionKey = `learning-os-work-session:${project.id}:${space.id}`;
   // "graph_version_id:node_id" of the node whose learning view is open.
   const [nodeKey, setNodeKey] = useState("");
+  const [nodeRestoring, setNodeRestoring] = useState(false);
+  const [restoreError, setRestoreError] = useState("");
+  const [sessionRestoreError, setSessionRestoreError] = useState("");
+  const nodeOperationEpoch = useRef(0);
+  const locationCallback = useRef(onLocationChange);
+  locationCallback.current = onLocationChange;
+  const nodeLeaveGuard = useRef<() => boolean>(() => true);
   const [spaceData, setSpaceData] = useState<SpaceOverview>();
   const [graph, setGraph] = useState<GraphDetail>();
   // Mastery scope per node: 通用 (general) or 本 Project. Spaces of one Project share it.
@@ -111,14 +250,17 @@ export function DomainWorkspace({
     Record<string, MasteryDetail["state"]>
   >({});
   const [activeSession, setActiveSession] = useState<SessionDetail>();
-  const initialSessionHandled = useRef<string | undefined>(undefined);
+  const mainSessionRef = useRef<string | undefined>(undefined);
+  mainSessionRef.current = activeSession?.session.id;
   const bindingNode = useRef("");
   const [messages, setMessages] = useState<SessionMessage[]>([]);
+  const messageScrollRef = useRef<HTMLDivElement>(null);
   const [composer, setComposer] = useState("");
   const [draftRevision, setDraftRevision] = useState(0);
   const [draftDirty, setDraftDirty] = useState(false);
+  const editedExitForm = useRef(false);
   const [localError, setLocalError] = useState("");
-  const [goal, setGoal] = useState(project.goal);
+  const goal = project.goal;
   const [materialPath, setMaterialPath] = useState("");
   const [selectedMaterialId, setSelectedMaterialId] = useState("");
   const [selectedFile, setSelectedFile] = useState<{
@@ -138,38 +280,17 @@ export function DomainWorkspace({
       note: string;
     }[]
   >([]);
-  const [selectedPracticeId, setSelectedPracticeId] = useState("");
+  const [selectedPracticeId, setSelectedPracticeId] = useState(initialPracticeId || "");
   const [practiceAttempts, setPracticeAttempts] = useState<PracticeAttempt[]>([]);
   const [practiceCode, setPracticeCode] = useState("");
   const [practiceDraftRevision, setPracticeDraftRevision] = useState(0);
   const [practiceDraftDirty, setPracticeDraftDirty] = useState(false);
   const [revealedSolution, setRevealedSolution] = useState("");
-  const [practiceTitle, setPracticeTitle] = useState("");
-  const [practiceInstructions, setPracticeInstructions] = useState("");
-  /**
-   * A node opened from 「创建节点练习」 pre-binds the practice this form will
-   * create. It is cleared as soon as another practice is selected, so a manual
-   * practice is never bound to a node the user is no longer looking at.
-   */
-  const [practiceNodeBinding, setPracticeNodeBinding] = useState<{
-    node_id: string;
-    node_revision_id: string;
-  }>();
-  const [practiceStarter, setPracticeStarter] = useState(
-    "def solve(value):\n    pass\n",
-  );
-  const [practiceSolution, setPracticeSolution] = useState(
-    "def solve(value):\n    return value\n",
-  );
-  const [practiceTests, setPracticeTests] = useState(
-    "import unittest\nfrom solution import solve\n\nclass TestSolve(unittest.TestCase):\n    def test_value(self):\n        self.assertEqual(solve(2), 2)\n",
-  );
   const [proposalTitle, setProposalTitle] = useState("");
   const [proposalGoal, setProposalGoal] = useState("");
   const [proposalCriteria, setProposalCriteria] = useState("");
   const [proposalMaterialId, setProposalMaterialId] = useState("");
   const [proposalSourceSpaceId, setProposalSourceSpaceId] = useState("");
-  const [proposalGenerationGoal, setProposalGenerationGoal] = useState("");
   const [proposalGenerationMaterialId, setProposalGenerationMaterialId] =
     useState("");
   const [deliverySpaceId, setDeliverySpaceId] = useState(space.id);
@@ -178,16 +299,79 @@ export function DomainWorkspace({
     overview.memory_candidates,
   );
   const [memoryEdit, setMemoryEdit] = useState<Record<string, string>>({});
-  const [artifacts, setArtifacts] = useState<DomainArtifact[]>([]);
+  const [projectArtifacts, setProjectArtifacts] = useState<DomainArtifact[]>([]);
+  const [projectPicker, setProjectPicker] = useState({ proposals: false, artifacts: false, memory: false, navigator: false });
   const [artifactVersions, setArtifactVersions] = useState<
     Record<string, string>
   >({});
-  const [navigatorResult, setNavigatorResult] =
+  const [projectNavigator, setProjectNavigator] =
     useState<Awaited<ReturnType<typeof domainApi.navigator>>>();
+
+  const proposalRequest = useProposalRequestDraft(project.id, space.id);
+  const proposalGenerationGoal = proposalRequest.content;
+  const setProposalGenerationGoal = proposalRequest.setContent;
+
+  useLayoutEffect(() => {
+    if (!leaveGuard) return;
+    leaveGuard.current = () => {
+      return !busy && !proposalRequest.saving && !sessionLoading && !mainSending && !composerSaving &&
+        (!(proposalRequest.dirty || practiceDraftDirty || planningDirty || interactionDirty || (mode === "work" && draftDirty)) ||
+          window.confirm("工作区草稿尚未保存，离开会放弃修改。确定继续吗？")) &&
+        nodeLeaveGuard.current() && (mode !== "work" || auxiliaryGuard.current());
+    };
+    return () => { leaveGuard.current = () => true; };
+  }, [busy, proposalRequest.dirty, proposalRequest.saving, draftDirty, practiceDraftDirty, planningDirty, interactionDirty, mode, sessionLoading, mainSending, composerSaving, leaveGuard]);
 
   const materials = spaceData?.materials || [];
   const practices = spaceData?.practices || [];
-  const proposals = overview.proposals;
+  const selectedPractice =
+    practices.find((item) => item.id === selectedPracticeId);
+  const practiceCodeValue = practiceCode;
+  const practiceEdited = useRef(false);
+  useEffect(() => {
+    const protect = (event: BeforeUnloadEvent) => { if (practiceDraftDirty) { event.preventDefault(); event.returnValue = ""; } };
+    window.addEventListener("beforeunload", protect);
+    return () => window.removeEventListener("beforeunload", protect);
+  }, [practiceDraftDirty]);
+  useEffect(() => {
+    setSelectedPracticeId(initialPracticeId || "");
+  }, [initialPracticeId]);
+  useEffect(() => {
+    practiceEdited.current = false;
+    setPracticeAttempts([]);
+    setPracticeCode(selectedPractice?.coding_config?.starter_code || "");
+    setPracticeDraftDirty(false);
+    setPracticeDraftRevision(0);
+  }, [selectedPractice?.id]);
+  const currentDrafts = useRef({
+    sessionId: "",
+    composer: "",
+    practiceId: "",
+    practiceCode: "",
+  });
+  currentDrafts.current = {
+    sessionId: activeSession?.session.id || "",
+    composer,
+    practiceId: selectedPracticeId,
+    practiceCode: practiceCodeValue,
+  };
+  useEffect(() => {
+    if (!exitGuard) return;
+    exitGuard.current = () =>
+      !busy && !proposalRequest.saving && !sessionLoading && !mainSending && !composerSaving &&
+      (!(draftDirty || practiceDraftDirty || planningDirty || interactionDirty || proposalRequest.dirty || editedExitForm.current) ||
+        window.confirm(
+          "有尚未保存的草稿或表单内容，退出会放弃未保存部分。确定退出吗？",
+        )) && nodeLeaveGuard.current() && (mode !== "work" || auxiliaryGuard.current());
+    return () => {
+      exitGuard.current = () => true;
+    };
+  }, [busy, draftDirty, practiceDraftDirty, planningDirty, interactionDirty, proposalRequest.dirty, proposalRequest.saving, sessionLoading, mainSending, composerSaving, mode, exitGuard]);
+  const localProposals = [...new Map([
+    ...(spaceData?.proposals || []),
+    ...overview.proposals.filter(item => item.delivery_space_id === space.id),
+  ].map(item => [item.id, item])).values()];
+  const proposals = projectPicker.proposals ? overview.proposals : localProposals;
   const tasks =
     spaceData?.tasks ||
     overview.tasks.filter((item) => item.space_id === space.id);
@@ -207,27 +391,93 @@ export function DomainWorkspace({
   const activeVersion = graph?.active_version;
   const draftVersions =
     graph?.versions.filter((version) => version.status === "draft") || [];
-  const recentRuns = overview.runs;
+  const localSessionIds = new Set([
+    ...(spaceData?.sessions || []).map(item => item.id),
+    ...(spaceData?.session_items || []).map(item => item.content.id),
+  ]);
+  const localNodeIds = new Set(graph?.versions.flatMap(version => version.nodes.map(node => node.node_id)) || []);
+  const belongsToSpace = (item: { session_id?: string | null; node_id?: string | null }) =>
+    Boolean((item.session_id && localSessionIds.has(item.session_id)) || (item.node_id && localNodeIds.has(item.node_id)));
+  const visibleCandidates = projectPicker.memory ? memoryCandidates : memoryCandidates.filter(belongsToSpace);
+  const localArtifacts = [...new Map([
+    ...(spaceData?.artifacts || []),
+    ...(spaceData?.artifact_items || []).map(item => item.content as DomainArtifact),
+  ].map(item => [item.id, item])).values()];
+  const artifacts = projectPicker.artifacts ? projectArtifacts : localArtifacts;
+  const recentRuns = overview.runs.filter(run => run.input_data.space_id === space.id ||
+    (run.session_id && localSessionIds.has(run.session_id)) ||
+    (run.task_id && tasks.some(task => task.id === run.task_id)));
+  const navigatorRun = recentRuns.find(run => run.kind === "navigator" && run.status === "succeeded" && run.input_data.space_id === space.id);
+  const localNavigator: NavigatorResult | undefined = navigatorRun ? {
+    run: navigatorRun,
+    recommendations: Array.isArray(navigatorRun.result.recommendations) ? navigatorRun.result.recommendations : [],
+    is_stale: Boolean((navigatorRun.result.fingerprint as { active_graph_versions?: { space_id: string; version_id: string | null }[] } | undefined)
+      ?.active_graph_versions?.some(entry => entry.version_id !== (entry.space_id === space.id && graph ? graph.graph.active_version_id
+        : overview.graphs.find(item => item.space_id === entry.space_id)?.active_version_id ?? null))),
+  } : undefined;
+  const navigatorResult = projectPicker.navigator ? projectNavigator : localNavigator;
+  const sourceSpaceName = (id: string | null | undefined) => overview.spaces.find(item => item.id === id)?.name || "项目级内容";
+  const memorySourceName = (item: { session_id?: string | null; node_id?: string | null }) => {
+    if (item.session_id) {
+      const owner = [...(spaceData?.sessions || []), ...overview.recent_sessions].find(session => session.id === item.session_id);
+      return owner ? `${sourceSpaceName(owner.space_id)} · ${owner.title}` : "项目内会话（来源 Space 未加载）";
+    }
+    return item.node_id ? (localNodeIds.has(item.node_id) ? `${space.name} · 能力节点` : "项目内其他能力节点") : "项目级候选";
+  };
+  const toggleProjectPicker = async (kind: keyof typeof projectPicker) => {
+    if (projectPicker[kind]) {
+      setProjectPicker(current => ({ ...current, [kind]: false }));
+      return;
+    }
+    try {
+      if (kind === "artifacts") setProjectArtifacts(await domainApi.artifacts(project.id));
+      if (kind === "memory") setMemoryCandidates(await domainApi.memoryCandidates(project.id));
+      if (kind === "navigator") setProjectNavigator(await domainApi.navigator(project.id));
+      setProjectPicker(current => ({ ...current, [kind]: true }));
+    } catch (failure) { setLocalError(humanError(failure)); }
+  };
   const executionEnabled =
     runtime?.execution_enabled === true && runtime?.sandbox_ready === true;
-  // The requested node key is resolved against the confirmed active version only,
-  // so a node that is no longer in the active version cannot be opened.
+  // A deep link names one confirmed historical version, never the current replacement.
   const nodeLearning = (() => {
-    if (!nodeKey || !activeVersion) return undefined;
-    const node = activeVersion.nodes.find(
-      (item) => `${activeVersion.id}:${item.node_id}` === nodeKey,
-    );
-    return node ? { version: activeVersion, node } : undefined;
+    if (!nodeKey || !graph) return undefined;
+    const version = graph.versions.find((entry) => entry.status === "confirmed" && nodeKey.startsWith(`${entry.id}:`));
+    const node = version?.nodes.find((item) => `${version.id}:${item.node_id}` === nodeKey);
+    return version && node ? { version, node } : undefined;
   })();
-  const nodeBinding = Boolean(
-    nodeKey &&
-      (!nodeLearning || !focusMatchesNode(activeSession?.focus, nodeLearning.version, nodeLearning.node)),
-  );
+  const nodeBinding = nodeRestoring;
+  const nodeSession = nodeLearning && focusMatchesNode(activeSession?.focus, nodeLearning.version, nodeLearning.node) &&
+    (!routeSessionId || activeSession?.session.id === routeSessionId) ? activeSession : undefined;
+  const nodeInteractivePractice = nodeLearning && selectedPractice?.interaction_config &&
+    selectedPractice.id === initialPracticeId && selectedPractice.node_id === nodeLearning.node.node_id &&
+    selectedPractice.node_revision_id === nodeLearning.node.node_revision_id &&
+    (!selectedPractice.node_focus || selectedPractice.node_focus.graph_version_id === nodeLearning.version.id)
+      ? selectedPractice : undefined;
+  const nodePracticeError = nodeLearning && initialPracticeId && spaceData && !nodeInteractivePractice
+    ? "指定练习不存在、不属于此节点版本或不支持节点内工作台；未切换到其他练习。" : "";
+  const sessionRoutePending = !planningRoute && !initialNode && Boolean(initialSessionId) && activeSession?.session.id !== initialSessionId;
   const userNavigated = useRef(false);
 
+  const invalidateNodeBinding = () => {
+    nodeOperationEpoch.current++;
+    bindingNode.current = "";
+    setNodeRestoring(false);
+  };
+
   useEffect(() => {
-    setTab(startTab || (mode === "work" ? "work" : "map"));
-  }, [mode, space.id, startTab]);
+    const planning = mode === "learning" && (routeMode === "planning" || routeTab === "planning" || startTab === "planning");
+    const targetTab: Tab = planning ? "map"
+      : routeTab === "planning" ? "map"
+      : routeTab === "reading" ? "resources"
+      : routeTab && ["overview", "map", "records", "memory", "resources", "practice", "session", "work"].includes(routeTab)
+        ? routeTab as Tab
+      : startTab === "planning" ? "map"
+      : startTab || initialTab;
+    setPlanningMode(planning);
+    if (targetTab === tab) return;
+    invalidateNodeBinding();
+    setTab(targetTab);
+  }, [mode, space.id, startTab, routeTab, routeMode, initialTab]);
 
   useEffect(() => {
     let alive = true;
@@ -236,15 +486,14 @@ export function DomainWorkspace({
         const detail = await domainApi.spaceOverview(space.id);
         if (!alive) return;
         setSpaceData(detail);
-        if (detail.materials[0])
-          setSelectedMaterialId((current) => current || detail.materials[0].id);
-        if (detail.practices[0])
+        setSelectedMaterialId((current) =>
+          detail.materials.some((material) => material.id === current) ? current : "");
+        if (detail.practices[0] && !initialPracticeId)
           setSelectedPracticeId((current) => current || detail.practices[0].id);
-        if (learningEnabled) setGraph(await domainApi.graph(space.id));
-        else setGraph(undefined);
-        setMemoryCandidates(await domainApi.memoryCandidates(project.id));
-        setArtifacts(await domainApi.artifacts(project.id));
-        setNavigatorResult(await domainApi.navigator(project.id));
+        const graphDetail = learningEnabled ? await domainApi.graph(space.id) : undefined;
+        if (!alive) return;
+        setGraph(graphDetail);
+        setMemoryCandidates(overview.memory_candidates);
       } catch (failure) {
         if (alive) setLocalError(humanError(failure));
       }
@@ -253,12 +502,14 @@ export function DomainWorkspace({
     return () => {
       alive = false;
     };
-  }, [space.id, project.id, overview.runs, learningEnabled]);
+  }, [space.id, project.id, overview.runs, learningEnabled, initialPracticeId]);
 
   useEffect(() => {
     if (!activeSession) return;
     let alive = true;
     const load = async () => {
+      if (sessionLoadController.current || mainSendingRef.current || composerSavingRef.current) return;
+      const sequence = sessionLoadEpoch.current;
       try {
         const [detail, rows, draft] = await Promise.all([
           domainApi.session(activeSession.session.id),
@@ -269,8 +520,15 @@ export function DomainWorkspace({
             "default",
           ),
         ]);
-        if (!alive) return;
-        setActiveSession(detail);
+        if (!alive || sequence !== sessionLoadEpoch.current) return;
+        const knownNode = mode === "learning" && nodeLearning &&
+          matchesSavedNodeFocus(activeSession.focus, nodeLearning.version, nodeLearning.node)
+          ? nodeLearning
+          : undefined;
+        const normalized = knownNode
+          ? normalizeSavedNodeSession(detail, knownNode.version, knownNode.node) ?? detail
+          : detail;
+        setActiveSession(normalized);
         setMessages(rows);
         if (!draftDirty) {
           setComposer(draft.content);
@@ -286,12 +544,25 @@ export function DomainWorkspace({
       alive = false;
       window.clearInterval(timer);
     };
-  }, [activeSession?.session.id, draftDirty]);
+  }, [
+    activeSession?.session.id,
+    activeSession?.focus.kind === "node"
+      ? `${activeSession.focus.graph_version_id}:${activeSession.focus.node_id}:${activeSession.focus.node_revision_id}`
+      : activeSession?.focus.kind,
+    draftDirty,
+    mode,
+    nodeLearning?.version.id,
+    nodeLearning?.node.node_id,
+  ]);
 
   useEffect(() => {
-    if (!activeSession || !draftDirty) return;
+    if (!activeSession || !draftDirty || activeSession.session.status !== "active") return;
     const sessionId = activeSession.session.id;
+    const sequence = sessionLoadEpoch.current;
     const timer = window.setTimeout(async () => {
+      if (sequence !== sessionLoadEpoch.current || composerSavingRef.current || mainSendingRef.current) return;
+      composerSavingRef.current = true;
+      setComposerSaving(true);
       try {
         const saved = await domainApi.saveDraft(
           sessionId,
@@ -300,28 +571,32 @@ export function DomainWorkspace({
           composer,
           draftRevision,
         );
+        if (sequence !== sessionLoadEpoch.current || currentDrafts.current.sessionId !== sessionId) return;
         setDraftRevision(saved.revision);
-        setDraftDirty(false);
+        setDraftDirty(currentDrafts.current.composer !== composer);
       } catch (failure) {
         setLocalError(humanError(failure));
+      } finally {
+        composerSavingRef.current = false;
+        setComposerSaving(false);
       }
     }, 650);
     return () => window.clearTimeout(timer);
   }, [activeSession?.session.id, composer, draftDirty, draftRevision]);
 
   useEffect(() => {
-    if (!activeSession || !selectedPracticeId) return;
+    if (!activeSession || !selectedPracticeId || selectedPractice?.interaction_config) return;
     let alive = true;
     void domainApi
       .draft(activeSession.session.id, "practice_code", selectedPracticeId)
       .then((draft) => {
-        if (alive) {
+        if (alive && !practiceEdited.current) {
           setPracticeDraftRevision(draft.revision);
           if (draft.content) setPracticeCode(draft.content);
           else
             setPracticeCode(
               practices.find((item) => item.id === selectedPracticeId)
-                ?.coding_config.starter_code || "",
+                ?.coding_config?.starter_code || "",
             );
           setPracticeDraftDirty(false);
         }
@@ -330,21 +605,27 @@ export function DomainWorkspace({
     return () => {
       alive = false;
     };
-  }, [activeSession?.session.id, selectedPracticeId, practices]);
+  }, [activeSession?.session.id, selectedPracticeId, selectedPractice?.interaction_config]);
 
   useEffect(() => {
-    if (!activeSession || !selectedPracticeId || !practiceDraftDirty) return;
+    if (!activeSession || activeSession.session.lifecycle_state === "archived" || !selectedPracticeId || !practiceDraftDirty) return;
     const timer = window.setTimeout(async () => {
       try {
         const saved = await domainApi.saveDraft(
           activeSession.session.id,
           "practice_code",
           selectedPracticeId,
-          practiceCode,
+          practiceCodeValue,
           practiceDraftRevision,
         );
+        if (
+          currentDrafts.current.sessionId !== activeSession.session.id ||
+          currentDrafts.current.practiceId !== selectedPracticeId
+        ) return;
         setPracticeDraftRevision(saved.revision);
-        setPracticeDraftDirty(false);
+        setPracticeDraftDirty(
+          currentDrafts.current.practiceCode !== practiceCodeValue,
+        );
       } catch (failure) {
         setLocalError(humanError(failure));
       }
@@ -353,7 +634,7 @@ export function DomainWorkspace({
   }, [
     activeSession?.session.id,
     selectedPracticeId,
-    practiceCode,
+    practiceCodeValue,
     practiceDraftRevision,
     practiceDraftDirty,
   ]);
@@ -361,9 +642,15 @@ export function DomainWorkspace({
   const mutate = async <T,>(
     operation: () => Promise<T>,
     success?: string,
+    onSubmitted?: (result: T) => void,
   ): Promise<T | undefined> => {
     setLocalError("");
-    const result = await action(operation, success);
+    const result = await action(async () => {
+      const submitted = await operation();
+      // The write acknowledgement is independent of subsequent snapshot reads.
+      onSubmitted?.(submitted);
+      return submitted;
+    }, success);
     if (result === undefined) return undefined;
     try {
       const [detail, graphDetail, candidates, ownedArtifacts, navigator] =
@@ -373,15 +660,14 @@ export function DomainWorkspace({
             ? domainApi.graph(space.id)
             : Promise.resolve(undefined),
           domainApi.memoryCandidates(project.id),
-          domainApi.artifacts(project.id),
-          domainApi.navigator(project.id),
+          projectPicker.artifacts ? domainApi.artifacts(project.id) : Promise.resolve(undefined),
+          projectPicker.navigator ? domainApi.navigator(project.id) : Promise.resolve(undefined),
         ]);
       setSpaceData(detail);
       if (graphDetail) setGraph(graphDetail);
       setMemoryCandidates(candidates);
-      setArtifacts(ownedArtifacts);
-      setNavigatorResult(navigator);
-      await refresh();
+      if (ownedArtifacts) setProjectArtifacts(ownedArtifacts);
+      if (navigator) setProjectNavigator(navigator);
     } catch (failure) {
       setLocalError(humanError(failure));
     }
@@ -402,44 +688,182 @@ export function DomainWorkspace({
     );
   };
 
-  const loadSession = async (sessionId: string) => {
-    let detail = await domainApi.session(sessionId);
-    if (detail.session.status === "paused")
-      detail = await domainApi.resumeSession(detail.session);
-    setActiveSession(detail);
-    setMessages(await domainApi.messages(sessionId));
-    const draft = await domainApi.draft(
-      sessionId,
-      "message_composer",
-      "default",
-    );
-    setComposer(draft.content);
-    setDraftRevision(draft.revision);
-    setDraftDirty(false);
-    setTab("session");
+  const maySwitchMain = () => mode !== "work" || (
+    !busy && !mainSendingRef.current && !composerSavingRef.current &&
+    (!draftDirty || window.confirm("主会话草稿尚未保存，切换会放弃修改。确定继续吗？")));
+  const loadSession = async (sessionId: string, resume = true, restoring = false) => {
+    // URL transitions already passed the navigation guard; do not ask twice.
+    if (!restoring && (!confirmWorkspaceDrafts() || !maySwitchMain() || !nodeLeaveGuard.current())) return;
+    invalidateNodeBinding();
+    if (restoring) setSessionRestoreError("");
+    if (mode === "work" && auxiliaryId.current === sessionId) {
+      const message = "此会话正在右侧辅助讨论中使用，请选择其他主会话。";
+      if (restoring) setSessionRestoreError(message);
+      else setLocalError(message);
+      return;
+    }
+    const sequence = ++sessionLoadEpoch.current;
+    sessionLoadController.current?.abort();
+    const controller = new AbortController();
+    sessionLoadController.current = controller;
+    const deadline = window.setTimeout(() => controller.abort(), 10000);
+    setSessionLoading(true);
+    try {
+      let detail = await domainApi.session(sessionId, controller.signal);
+      if (sequence !== sessionLoadEpoch.current) return;
+      if (detail.session.project_id !== project.id || detail.session.space_id !== space.id)
+        throw new Error("会话不属于当前项目和 Space，请重新选择。");
+      let focusedNode: { version: GraphVersion; node: GraphNode } | undefined;
+      if (mode === "learning" && detail.focus.kind === "node") {
+        const focus = detail.focus;
+        const graphDetail = graph || await domainApi.graph(space.id);
+        if (sequence !== sessionLoadEpoch.current) return;
+        const version = graphDetail.versions.find(item => item.id === focus.graph_version_id && item.status === "confirmed");
+        const node = version?.nodes.find(item => matchesSavedNodeFocus(focus, version, item));
+        if (!version || !node) throw new Error("节点或已确认地图版本不属于当前 Space，无法恢复。");
+        focusedNode = { version, node };
+        setGraph(graphDetail);
+        const normalized = normalizeSavedNodeSession(detail, version, node);
+        if (!normalized) throw new Error("历史节点会话与已确认地图版本不匹配。");
+        detail = normalized;
+      }
+      // Opening node history is read-only. Its Tutor owns explicit continuation.
+      if (!focusedNode && resume && detail.session.status === "paused" && detail.session.lifecycle_state !== "archived")
+        detail = await domainApi.resumeSession(detail.session);
+      const [rows, draft] = await Promise.all([
+        domainApi.messages(sessionId, controller.signal),
+        domainApi.draft(sessionId, "message_composer", "default", controller.signal),
+      ]);
+      if (sequence !== sessionLoadEpoch.current) return;
+      // The auxiliary selection may have completed while this read was pending.
+      if (mode === "work" && auxiliaryId.current === sessionId)
+        throw new Error("此会话已在辅助讨论中使用，主工作区保持原会话。");
+      mainSessionRef.current = sessionId;
+      setActiveSession(detail);
+      setMessages(rows);
+      setComposer(draft.content);
+      setDraftRevision(draft.revision);
+      setDraftDirty(false);
+      setNodeKey(focusedNode ? `${focusedNode.version.id}:${focusedNode.node.node_id}` : "");
+      setTab(focusedNode ? "map" : "session");
+      if (mode === "work") {
+        localStorage.setItem(workSessionKey, sessionId);
+        if (window.matchMedia("(max-width: 1050px)").matches) setDiscussionOpen(false);
+      }
+      onHistoryNavigate?.();
+      if (!restoring) locationCallback.current?.({session: sessionId,
+        node: focusedNode?.node.node_id, version: focusedNode?.version.id, tab: focusedNode ? "map" : "session"});
+    } catch (failure) {
+      if (sequence === sessionLoadEpoch.current) {
+        if (restoring) setSessionRestoreError(humanError(failure));
+        else setLocalError(humanError(failure));
+      }
+    } finally {
+      window.clearTimeout(deadline);
+      if (sequence === sessionLoadEpoch.current) {
+        sessionLoadController.current = undefined;
+        setSessionLoading(false);
+      }
+    }
   };
 
+  useEffect(() => () => {sessionLoadEpoch.current++; sessionLoadController.current?.abort(); nodeOperationEpoch.current++;}, []);
   useEffect(() => {
-    if (!initialSessionId || initialSessionHandled.current === initialSessionId)
-      return;
-    initialSessionHandled.current = initialSessionId;
-    void loadSession(initialSessionId).catch((failure) =>
+    if (mode !== "work" || initialSessionId || onLocationChange) return;
+    const saved = localStorage.getItem(workSessionKey);
+    if (saved) void loadSession(saved, false);
+  }, [mode, initialSessionId, workSessionKey]);
+  useEffect(() => {
+    if (mode !== "work") return;
+    const protect = (event: BeforeUnloadEvent) => {
+      if (draftDirty || mainSending || composerSaving) {event.preventDefault(); event.returnValue = "";}
+    };
+    window.addEventListener("beforeunload", protect);
+    return () => window.removeEventListener("beforeunload", protect);
+  }, [mode, draftDirty, mainSending, composerSaving]);
+
+  useEffect(() => {
+    setSessionRestoreError("");
+    if (planningRoute || !initialSessionId || initialNode || activeSession?.session.id === initialSessionId) return;
+    void loadSession(initialSessionId, !initialSessionReadOnly, true).catch((failure) =>
       setLocalError(humanError(failure)),
     );
-  }, [initialSessionId]);
+  }, [initialSessionId, initialSessionReadOnly, planningRoute]);
+
+  useEffect(() => {
+    let alive = true;
+    const sequence = ++nodeOperationEpoch.current;
+    const isCurrent = () => alive && sequence === nodeOperationEpoch.current;
+    setRestoreError("");
+    if (!initialNode) { setNodeKey(""); setNodeRestoring(false); return; }
+    if (!graph) return;
+    const {nodeId, versionId} = initialNode;
+    const version = graph.versions.find((entry) => entry.id === versionId && entry.status === "confirmed");
+    const node = version?.nodes.find((entry) => entry.node_id === nodeId);
+    if (!version || !node) {setRestoreError("节点或已确认地图版本不属于当前 Space，无法恢复。"); return;}
+    setNodeKey(`${versionId}:${nodeId}`);
+    setTab("map");
+    if (focusMatchesNode(activeSession?.focus, version, node) && activeSession?.session.id === routeSessionId) {
+      setNodeRestoring(false);
+      return;
+    }
+    // A route change must not leave the previous node's Session writable while
+    // the new exact Session is still being read.
+    setActiveSession(undefined);
+    setMessages([]);
+    setComposer("");
+    setDraftRevision(0);
+    setDraftDirty(false);
+    // A node URL without an exact Session is an explicit chooser/start state.
+    // Never select the most recent matching Session and pretend it was restored.
+    if (!routeSessionId) {
+      setActiveSession(undefined);
+      setMessages([]);
+      setNodeRestoring(false);
+      return;
+    }
+    setNodeRestoring(true);
+    void (async () => {
+      try {
+        const sessions = await domainApi.spaceSessions(space.id);
+        if (!isCurrent()) return;
+        const candidates = sessions.filter((entry) => matchesSavedNodeFocus(entry.current_focus, version, node));
+        const existing = candidates.find((entry) => entry.id === routeSessionId);
+        if (!existing) throw new Error("会话不属于此节点的指定版本，无法恢复。");
+        const loaded = await domainApi.session(existing.id);
+        if (!isCurrent()) return;
+        const detail = normalizeSavedNodeSession(loaded, version, node);
+        if (loaded.session.project_id !== project.id || loaded.session.space_id !== space.id || !detail)
+          throw new Error("节点会话上下文不匹配，无法恢复。");
+        const rows = await domainApi.messages(existing.id);
+        if (isCurrent()) {setActiveSession(detail);setMessages(rows);}
+      } catch (failure) {if (isCurrent()) setRestoreError(humanError(failure));}
+      finally {if (isCurrent()) setNodeRestoring(false);}
+    })();
+    return () => {alive = false;};
+  }, [initialNode?.nodeId, initialNode?.versionId, graph?.graph.id, graph?.versions.map((entry) => entry.id).join(","), space.id, routeSessionId]);
 
   const createSession = async (title: string, focus?: Focus) => {
+    if (!maySwitchMain() || sessionLoading) return;
+    invalidateNodeBinding();
     const result = await mutate(
       () => domainApi.createSession(space.id, title, focus),
       "Session 已创建",
     );
     if (result) {
+      mainSessionRef.current = result.session.id;
       setActiveSession(result);
       setMessages([]);
       setComposer("");
       setDraftRevision(0);
       setDraftDirty(false);
       setTab("session");
+      if (mode === "work") {
+        localStorage.setItem(workSessionKey, result.session.id);
+        if (window.matchMedia("(max-width: 1050px)").matches) setDiscussionOpen(false);
+      }
+      onHistoryNavigate?.();
+      locationCallback.current?.({session: result.session.id, node: undefined, version: undefined, tab: "session"});
     }
   };
 
@@ -472,123 +896,209 @@ export function DomainWorkspace({
   const openNodeLearning = async (
     version: GraphVersion,
     node: GraphVersion["nodes"][number],
+    startDiscussion = false,
   ) => {
     const key = `${version.id}:${node.node_id}`;
     if (bindingNode.current === key) return;
+    if (!confirmWorkspaceDrafts() || !nodeLeaveGuard.current()) return;
+    const sequence = ++nodeOperationEpoch.current;
+    const isCurrent = () => sequence === nodeOperationEpoch.current;
     bindingNode.current = key;
-    // Binding a node takes several round trips (list sessions, create or resume,
-    // load messages). Track whether the user picks a different workspace section
-    // while that is in flight — for example 「创建节点练习」 opens the practice tab.
-    // The late continuation must then leave their choice alone.
+    setNodeRestoring(true);
     userNavigated.current = false;
-    setNodeKey((current) => current || key);
+    setNodeKey(key);
+    const exact = matchesSavedNodeFocus(activeSession?.focus, version, node) ? activeSession : undefined;
+    let openedSessionId = exact?.session.id;
     try {
-      if (!focusMatchesNode(activeSession?.focus, version, node)) {
-        const sessions = await domainApi.spaceSessions(space.id);
-        const existing = sessions
-          .filter((item) => focusMatchesNode(item.current_focus, version, node))
-          .sort((left, right) =>
-            String(right.updated_at || "").localeCompare(
-              String(left.updated_at || ""),
-            ),
-          )[0];
-        if (existing) {
-          const detail =
-            existing.status === "paused"
-              ? await domainApi.resumeSession(existing)
-              : await domainApi.session(existing.id);
-          setActiveSession(detail);
-          setMessages(await domainApi.messages(detail.session.id));
-        } else {
+      if (!exact) {
+        // Opening a node is a workspace choice, not permission to select a
+        // recent historical Session. Only the explicit discussion button creates.
+        setActiveSession(undefined);
+        setMessages([]);
+        if (startDiscussion) {
           const created = await domainApi.createSession(
             space.id,
             `${node.title} · 节点学习`.slice(0, 200),
             nodeFocus(version, node),
           );
+          if (!isCurrent()) return;
+          openedSessionId = created.session.id;
+          mainSessionRef.current = created.session.id;
           setActiveSession(created);
           setMessages([]);
+          setComposer("");
           setDraftRevision(0);
           setDraftDirty(false);
         }
+      } else if (startDiscussion && exact.session.status === "completed") {
+        const created = await domainApi.createSession(
+          space.id,
+          `${node.title} · 节点学习`.slice(0, 200),
+          nodeFocus(version, node),
+        );
+        if (!isCurrent()) return;
+        openedSessionId = created.session.id;
+        mainSessionRef.current = created.session.id;
+        setActiveSession(created);
+        setMessages([]);
+        setComposer("");
+        setDraftRevision(0);
+        setDraftDirty(false);
+      } else if (startDiscussion && exact.session.status === "paused" && exact.session.lifecycle_state !== "archived") {
+        const resumed = await domainApi.resumeSession(exact.session);
+        if (!isCurrent()) return;
+        const normalized = normalizeSavedNodeSession(resumed, version, node);
+        if (!normalized) throw new Error("节点会话上下文与已确认地图版本不匹配。");
+        openedSessionId = normalized.session.id;
+        setActiveSession(normalized);
+      } else if (startDiscussion) {
+        const normalized = normalizeSavedNodeSession(exact, version, node);
+        if (!normalized) throw new Error("节点会话上下文与已确认地图版本不匹配。");
+        setActiveSession(normalized);
       }
-      if (!userNavigated.current) setTab("map");
+      if (isCurrent() && !userNavigated.current) {
+        setTab("map");
+        locationCallback.current?.({
+          node: node.node_id, version: version.id, session: openedSessionId, tab: "map",
+        });
+      }
     } catch (failure) {
+      if (!isCurrent()) return;
       setNodeKey((current) => (current === key ? "" : current));
       setLocalError(humanError(failure));
     } finally {
-      bindingNode.current = "";
+      if (isCurrent()) {
+        bindingNode.current = "";
+        setNodeRestoring(false);
+      }
     }
   };
 
   const closeNodeLearning = () => {
-    bindingNode.current = "";
+    if (!confirmWorkspaceDrafts() || !nodeLeaveGuard.current()) return;
+    invalidateNodeBinding();
     userNavigated.current = true;
     setNodeKey("");
     setTab("map");
+    locationCallback.current?.({node: undefined, version: undefined, practice: undefined, session: undefined, tab: "map"});
   };
 
-  const openNodeExercise = (exerciseId: string, node?: GraphNode) => {
+  const openNodeExercise = async (exerciseId: string) => {
+    if (!exerciseId) return;
+    if (interactionDirty && !window.confirm("练习工作区尚有未保存内容，切换练习会放弃修改。确定继续吗？")) return;
+    if (exerciseId && nodeLearning) {
+      const sequence = nodeOperationEpoch.current;
+      try {
+        const practice = await domainApi.practice(exerciseId);
+        if (sequence !== nodeOperationEpoch.current) return;
+        if (practice.interaction_config && practice.space_id === space.id && practice.node_id === nodeLearning.node.node_id && practice.node_revision_id === nodeLearning.node.node_revision_id && (!practice.node_focus || practice.node_focus.graph_version_id === nodeLearning.version.id)) {
+          setSpaceData(current => current ? {...current, practices: [...current.practices.filter(item => item.id !== practice.id), practice]} : current);
+          setSelectedPracticeId(practice.id);
+          locationCallback.current?.({tab: "map", node: nodeLearning.node.node_id, version: nodeLearning.version.id, practice: practice.id});
+          return;
+        }
+      } catch (failure) {setLocalError(humanError(failure)); return;}
+    }
+    if (!nodeLeaveGuard.current()) return;
+    invalidateNodeBinding();
     userNavigated.current = true;
     setNodeKey("");
     setTab("practice");
+    sessionLoadEpoch.current++;
+    sessionLoadController.current?.abort();
+    // Keep an already bound Session for its existing practice draft contract.
+    // Opening a Practice itself never creates or resumes a Session.
+    locationCallback.current?.({node: undefined, version: undefined, session: undefined, practice: exerciseId || undefined, tab: "practice"});
     setRevealedSolution("");
-    // 「创建节点练习」 opens the form with no practice selected: pre-bind the
-    // node the user was learning so the created practice lands in its panel.
-    setPracticeNodeBinding(
-      node
-        ? { node_id: node.node_id, node_revision_id: node.node_revision_id }
-        : undefined,
-    );
-    if (exerciseId) setSelectedPracticeId(exerciseId);
+    setSelectedPracticeId(exerciseId);
   };
 
-  const sendMessage = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (
-      !activeSession ||
-      !composer.trim() ||
-      activeSession.session.status !== "active"
-    )
-      return;
-    const content = composer.trim();
-    let expectedDraftRevision = draftRevision;
-    if (draftDirty) {
-      try {
-        const saved = await domainApi.saveDraft(
-          activeSession.session.id,
-          "message_composer",
-          "default",
-          composer,
-          draftRevision,
-        );
-        expectedDraftRevision = saved.revision;
-        setDraftRevision(saved.revision);
-        setDraftDirty(false);
-      } catch (failure) {
-        setLocalError(humanError(failure));
-        return;
-      }
+  const sendChatQuestion = async (
+    content: string,
+    options: { fromComposer?: boolean; reuseAttempt?: boolean; newRequest?: boolean } = {},
+  ) => {
+    const target = activeSession?.session;
+    const fromComposer = Boolean(options.fromComposer);
+    if (!target || !content.trim() || target.status !== "active" || target.lifecycle_state === "archived" ||
+        mainSendingRef.current || composerSavingRef.current || sessionLoading) return;
+    let attempt = options.reuseAttempt ? chatSubmissionAttempt.current : undefined;
+    if (!attempt && !options.newRequest && chatSubmissionAttempt.current?.session.id === target.id &&
+        chatSubmissionAttempt.current.content === content.trim()) {
+      attempt = chatSubmissionAttempt.current;
     }
-    const reply = await mutate(
-      () =>
-        domainApi.send(
-          activeSession.session,
-          content,
-          crypto.randomUUID(),
+    if (!attempt && fromComposer && chatSubmissionAttempt.current) {
+      const proceed = window.confirm(
+        "上次提交结果尚未确认，服务器可能已收到。编辑后发送会创建新的一轮问题，原请求仍可能继续。确定继续吗？",
+      );
+      if (!proceed) return;
+      chatSubmissionAttempt.current = undefined;
+      setChatSubmissionState(undefined);
+    }
+
+    mainSendingRef.current = true;
+    sessionLoadEpoch.current++;
+    setMainSending(true);
+    setLocalError("");
+    setChatSubmissionState("sending");
+    try {
+      if (!attempt) {
+        let expectedDraftRevision: number | undefined;
+        if (fromComposer) {
+          expectedDraftRevision = draftRevision;
+          if (draftDirty) {
+            const saved = await domainApi.saveDraft(
+              target.id, "message_composer", "default", composer, draftRevision,
+            );
+            expectedDraftRevision = saved.revision;
+            setDraftRevision(saved.revision);
+            setDraftDirty(false);
+          }
+        }
+        attempt = {
+          session: target,
+          content: content.trim(),
+          requestId: crypto.randomUUID(),
           expectedDraftRevision,
-        ),
-      "问题已加入当前 Session",
-    );
-    if (reply) {
+          clearsDraft: fromComposer,
+        };
+        chatSubmissionAttempt.current = attempt;
+      }
+      const reply = await domainApi.send(
+        attempt.session, attempt.content, attempt.requestId, attempt.expectedDraftRevision,
+      );
+      watchRun(reply.run);
+      chatSubmissionAttempt.current = undefined;
+      setChatSubmissionState(undefined);
       setMessages((previous) => [
-        ...previous.filter((message) => message.id !== reply.message.id),
-        reply.message,
+        ...previous.filter((message) => message.id !== reply.message.id), reply.message,
       ]);
-      setComposer(reply.draft_state.content);
-      setDraftRevision(reply.draft_state.revision);
-      setDraftDirty(false);
-      openRun(reply.run);
+      setActiveSession((previous) => previous?.session.id !== target.id ? previous : {
+        ...previous,
+        runs: [reply.run, ...previous.runs.filter((run) => run.id !== reply.run.id)].slice(0, 20),
+      });
+      if (attempt.clearsDraft) {
+        setComposer(reply.draft_state.content);
+        setDraftRevision(reply.draft_state.revision);
+        setDraftDirty(false);
+      }
+      void refresh().catch((failure) => setLocalError(`消息已提交；刷新工作区失败：${humanError(failure)}`));
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.status >= 400 && failure.status < 500) {
+        chatSubmissionAttempt.current = undefined;
+        setChatSubmissionState(undefined);
+      } else {
+        setChatSubmissionState("uncertain");
+      }
+      setLocalError(humanError(failure));
+    } finally {
+      mainSendingRef.current = false;
+      setMainSending(false);
     }
+  };
+
+  const sendMessage = (event: React.FormEvent) => {
+    event.preventDefault();
+    void sendChatQuestion(composer, { fromComposer: true });
   };
 
   /**
@@ -598,9 +1108,9 @@ export function DomainWorkspace({
   const sendNodeMessage = async (
     content: string,
     requestId: string,
-    expectedDraftRevision: number,
+    expectedDraftRevision?: number,
   ) => {
-    if (!nodeLearning || !activeSession) return undefined;
+    if (!nodeLearning || !activeSession || nodeRestoring) return undefined;
     const { version, node } = nodeLearning;
     if (!focusMatchesNode(activeSession.focus, version, node)) {
       setLocalError("Session 焦点已改为其他节点，请重新打开这个节点。");
@@ -619,11 +1129,15 @@ export function DomainWorkspace({
         reply.message,
       ]);
       const detail = await domainApi.session(activeSession.session.id);
-      setActiveSession(detail);
+      const normalized = mode === "learning" && nodeLearning &&
+        matchesSavedNodeFocus(activeSession.focus, nodeLearning.version, nodeLearning.node)
+        ? normalizeSavedNodeSession(detail, nodeLearning.version, nodeLearning.node) ?? detail
+        : detail;
+      setActiveSession(normalized);
       return reply;
     } catch (failure) {
       setLocalError(humanError(failure));
-      return undefined;
+      throw failure;
     }
   };
 
@@ -634,36 +1148,6 @@ export function DomainWorkspace({
     await refresh();
   };
 
-  const createPractice = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (!practiceTitle.trim() || !practiceInstructions.trim()) return;
-    const created = await mutate(
-      () =>
-        domainApi.createPractice(space.id, {
-          title: practiceTitle.trim(),
-          instructions: practiceInstructions.trim(),
-          type: "coding",
-          node_id: practiceNodeBinding?.node_id,
-          node_revision_id: practiceNodeBinding?.node_revision_id,
-          coding_config: {
-            language: "python",
-            starter_code: practiceStarter,
-            solution: practiceSolution,
-            test_code: practiceTests,
-          },
-        }),
-      practiceNodeBinding ? "节点练习已创建" : "练习已创建",
-    );
-    if (created) {
-      setPracticeTitle("");
-      setPracticeInstructions("");
-      setSelectedPracticeId((created as Practice).id);
-      setPracticeCode(practiceStarter);
-    }
-  };
-
-  const selectedPractice =
-    practices.find((item) => item.id === selectedPracticeId) || practices[0];
   useEffect(() => {
     if (!selectedPractice) {
       setPracticeAttempts([]);
@@ -673,7 +1157,13 @@ export function DomainWorkspace({
     void domainApi
       .attempts(selectedPractice.id)
       .then((rows) => {
-        if (active) setPracticeAttempts(rows);
+        if (active) {
+          setPracticeAttempts(rows);
+          if (!practiceEdited.current && !activeSession) {
+            const latest = rows[rows.length - 1];
+            setPracticeCode(latest?.submission.text ?? latest?.submission.code ?? selectedPractice.coding_config?.starter_code ?? "");
+          }
+        }
       })
       .catch((failure) => {
         if (active) setLocalError(humanError(failure));
@@ -683,14 +1173,14 @@ export function DomainWorkspace({
     };
   }, [selectedPractice?.id, overview.runs]);
   const runPractice = async () => {
-    if (!selectedPractice || !executionEnabled) return;
+    if (!selectedPractice?.coding_config || !executionEnabled) return;
     if (activeSession && practiceDraftDirty) {
       try {
         const saved = await domainApi.saveDraft(
           activeSession.session.id,
           "practice_code",
           selectedPractice.id,
-          practiceCode,
+          practiceCodeValue,
           practiceDraftRevision,
         );
         setPracticeDraftRevision(saved.revision);
@@ -700,24 +1190,25 @@ export function DomainWorkspace({
         return;
       }
     }
-    const response = await mutate(
+    await mutate(
       () =>
         domainApi.attempt(
           selectedPractice.id,
-          practiceCode,
+          practiceCodeValue,
           activeSession?.session.id,
         ),
       "练习测试已排队",
+      (submitted) => watchRun(submitted.run),
     );
-    if (response) openRun(response.run);
   };
 
   const latestRunForTask = (taskId: string) =>
     recentRuns.find((run) => run.task_id === taskId);
   const candidateGoal = (version: GraphVersion) =>
     String(
+      (version as GraphVersion & {goal?: string | null}).goal ??
       recentRuns.find((run) => run.result?.graph_version_id === version.id)
-        ?.result?.goal || goal,
+        ?.result?.goal ?? goal,
     );
 
   const saveAnnotation = async (event: React.FormEvent) => {
@@ -762,17 +1253,17 @@ export function DomainWorkspace({
   const generateProposal = async (event: React.FormEvent) => {
     event.preventDefault();
     const sourceSpaceId = proposalSourceSpaceId || defaultProposalSourceSpaceId;
-    if (!sourceSpaceId || !proposalGenerationMaterialId) return;
-    const started = await mutate(
+    if (!sourceSpaceId || !proposalGenerationGoal.trim()) return;
+    await mutate(
       () =>
         domainApi.generateProposal(project.id, {
           space_id: sourceSpaceId,
-          material_id: proposalGenerationMaterialId,
+          material_id: proposalGenerationMaterialId || null,
           goal: proposalGenerationGoal.trim(),
         }),
       "AI 方案生成已排队",
+      watchRun,
     );
-    if (started) openRun(started);
   };
 
   const confirmProposal = async (proposal: DomainProposal) => {
@@ -798,10 +1289,14 @@ export function DomainWorkspace({
         }),
       "已保存为待确认记忆",
     );
-    if (candidate) setMemoryContent("");
+    if (candidate) {
+      setMemoryContent("");
+      // This form deliberately creates project memory, which has no Space scope.
+      setProjectPicker(current => ({ ...current, memory: true }));
+    }
   };
 
-  const openMaterial = async (material: Material, path: string) => {
+  const openMaterial = async (material: Material, path: string, syncRoute = true) => {
     try {
       const content = await api.file(material.id, path);
       setSelectedMaterialId(material.id);
@@ -814,10 +1309,36 @@ export function DomainWorkspace({
       setLineStart(1);
       setLineEnd(Math.min(count, 1));
       setAnnotations(await api.annotations(material.id));
+      if (syncRoute) {
+        locationCallback.current?.({
+          tab: "resources", material: material.id, path,
+          node: undefined, version: undefined, session: undefined, practice: undefined,
+        });
+      }
     } catch (failure) {
       setLocalError(humanError(failure));
     }
   };
+
+  const restoredMaterial = useRef("");
+  useEffect(() => {
+    if (!initialMaterialId || !spaceData) return;
+    const key = `${initialMaterialId}:${initialMaterialPath || ""}`;
+    if (restoredMaterial.current === key) return;
+    restoredMaterial.current = key;
+    const material = spaceData.materials.find(item => item.id === initialMaterialId);
+    if (!material) {
+      setSessionRestoreError("原资料不存在、不可见或不属于当前 Space；未替换为其他资料。");
+      return;
+    }
+    setSelectedMaterialId(material.id);
+    if (!initialMaterialPath) return;
+    if (!material.manifest || !Object.prototype.hasOwnProperty.call(material.manifest, initialMaterialPath)) {
+      setSessionRestoreError("原资料文件不在该资料的不可变清单中；未改为读取其他文件。");
+      return;
+    }
+    void openMaterial(material, initialMaterialPath, false);
+  }, [initialMaterialId, initialMaterialPath, spaceData]);
 
   const importMaterial = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -829,7 +1350,7 @@ export function DomainWorkspace({
     if (imported) {
       setMaterialPath("");
       const material = imported as Material;
-      const path = Object.keys(material.manifest).find((item) =>
+      const path = Object.keys(material.manifest || {}).find((item) =>
         item.endsWith(".py"),
       );
       if (path) await openMaterial(material, path);
@@ -837,23 +1358,106 @@ export function DomainWorkspace({
   };
 
   const allSessions = spaceData?.sessions || [];
-  const visibleMemory = overview.memory_entries;
+  const visibleMemory = overview.memory_entries.filter(item =>
+    item.layer === "personal" || item.layer === "project" || belongsToSpace(item));
+  const activeChatTurn = latestChatTurn(messages, activeSession?.runs || []);
+  const toggleDiscussion = () => {
+    const next = !discussionOpen;
+    setUiPreference("workDiscussionOpen", next);
+    setDiscussionOpen(next);
+  };
+  const selectTab = (next: Tab, planningVersionId?: string) => {
+    if (!confirmWorkspaceDrafts() || !nodeLeaveGuard.current()) return;
+    if (next !== tab && practiceDraftDirty && !window.confirm("回答尚未保存，切换页面会放弃修改。确定继续吗？")) return;
+    userNavigated.current = true;
+    invalidateNodeBinding();
+    sessionLoadEpoch.current++;
+    sessionLoadController.current?.abort();
+    sessionLoadController.current = undefined;
+    setSessionLoading(false);
+    setNodeKey("");
+    const planning = next === "planning";
+    const visibleTab = planning ? "map" : next;
+    setPlanningMode(planning);
+    setTab(planning ? "map" : next);
+    locationCallback.current?.({
+      tab: visibleTab,
+      mode: planning ? "planning" : undefined,
+      practice: next === "practice" ? selectedPracticeId || undefined : undefined,
+      session: undefined,
+      node: undefined,
+      version: planning ? planningVersionId : undefined,
+      material: undefined,
+      path: undefined,
+    });
+  };
+
+  const navigationRestoreError = restoreError || sessionRestoreError;
+  const workspaceNavigation = mode === "work" ? (
+    <nav className="domain-tabs" aria-label="Work 工作区">
+      {readingEnabled && <button className={tab === "resources" ? "active" : ""} onClick={() => selectTab("resources")}>项目阅读</button>}
+      <button className={tab === "session" ? "active" : ""} onClick={() => selectTab("session")}>讨论</button>
+      {workEnabled && <button className={tab === "work" ? "active" : ""} onClick={() => selectTab("work")}>Proposal 与 Task</button>}
+      <button className={tab === "memory" ? "active" : ""} onClick={() => selectTab("memory")}>记忆与成果</button>
+    </nav>
+  ) : learningEnabled ? (
+    <nav className="domain-tabs" aria-label="Learning 主入口">
+      <button className={tab === "overview" ? "active" : ""} aria-current={tab === "overview" ? "page" : undefined} onClick={() => selectTab("overview")}>学习概览</button>
+      <button className={tab === "map" ? "active" : ""} aria-current={tab === "map" ? "page" : undefined} onClick={() => selectTab("map")}>学习地图</button>
+      <button className={tab === "records" ? "active" : ""} aria-current={tab === "records" ? "page" : undefined} onClick={() => selectTab("records")}>学习记录</button>
+      <button className={tab === "memory" ? "active" : ""} aria-current={tab === "memory" ? "page" : undefined} onClick={() => selectTab("memory")}>记忆管理</button>
+    </nav>
+  ) : (
+    <nav className="domain-tabs" aria-label="阅读工作区">
+      <button className={tab === "resources" ? "active" : ""} aria-current={tab === "resources" ? "page" : undefined} onClick={() => selectTab("resources")}>资料工作区</button>
+      <button className={tab === "session" ? "active" : ""} aria-current={tab === "session" ? "page" : undefined} onClick={() => selectTab("session")}>阅读讨论</button>
+      <button className={tab === "memory" ? "active" : ""} aria-current={tab === "memory" ? "page" : undefined} onClick={() => selectTab("memory")}>记忆管理</button>
+    </nav>
+  );
 
   return (
-    <div className="domain-workspace">
-      <PageIntro
-        eyebrow={`${mode === "work" ? "WORK" : "LEARNING"} / ${space.name.toUpperCase()}`}
-        title={
-          mode === "work"
-            ? "把已确认的想法推进为交付"
-            : "围绕能力节点学习与实践"
-        }
+    <div className={`domain-workspace ${mode === "work" ? `work-project-layout ${discussionOpen ? "discussion-open" : "discussion-closed"}` : ""}`} onInputCapture={(event) => {
+      const target = event.target as HTMLElement;
+      if (!target.matches("input, textarea, select")) return;
+      // Composer and practice code use their existing autosave dirty states.
+      if (target.getAttribute("aria-label") === "Python 代码" || target.getAttribute("aria-label") === "你的回答" ||
+        target.closest(".composer-form") || target.closest(".work-discussion")) return;
+      editedExitForm.current = true;
+    }}>
+      {mode === "work" && historyHost && createPortal(
+        <nav aria-label="Work 会话历史" className="work-session-history">
+          <div className="sidebar-label"><span>会话 · {space.name}</span></div>
+          <button className="work-new-session" disabled={busy || sessionLoading || mainSending || composerSaving}
+            onClick={() => void createSession("新的工作会话")}>新建主会话</button>
+          {!spaceData && <p role="status">正在读取会话…</p>}
+          {allSessions.map(item => <button key={item.id}
+            className={`work-history-entry ${activeSession?.session.id === item.id ? "active" : ""}`}
+            aria-label={`打开主会话 ${sessionTitle(item)}`}
+            aria-current={activeSession?.session.id === item.id ? "true" : undefined}
+            disabled={busy || sessionLoading || mainSending || composerSaving || auxiliarySessionId === item.id}
+            onClick={() => void loadSession(item.id)}>
+            <span>{sessionTitle(item)}</span><small>{item.lifecycle_state === "archived" ? "已归档" : auxiliarySessionId === item.id ? "辅助讨论中" : item.status === "completed" ? "已完成" : item.status === "paused" ? "已暂停" : ""}</small>
+          </button>)}
+          {spaceData && !allSessions.length && <p className="fine-print">还没有工作会话。</p>}
+        </nav>, historyHost)}
+      <section className={`domain-primary ${mode === "work" ? "work-primary" : ""}`}
+        aria-label={mode === "work" ? "主工作区" : undefined}>
+      {navigationRestoreError ? <><PageIntro eyebrow="导航" title="无法打开此页面" /><p role="alert" className="error-text">{navigationRestoreError}</p><button onClick={() => locationCallback.current?.({node: undefined, version: undefined, session: undefined, tab: mode === "work" ? "session" : "map"})}>{mode === "work" ? "返回工作区" : "返回能力地图"}</button></> : sessionRoutePending ? <p role="status">正在校验并恢复会话…</p> : <>
+      {mode === "work" && <header className="work-primary-toolbar">
+        <div><span className="eyebrow">WORK · {space.name}</span><h1>{activeSession ? sessionTitle(activeSession.session) : "开始工作"}</h1></div>
+        <button className="quiet" aria-label="切换辅助讨论" aria-expanded={discussionOpen}
+          title={discussionOpen ? "收起辅助讨论" : "展开辅助讨论"}
+          onClick={toggleDiscussion}>{discussionOpen ? "收起讨论" : "辅助讨论"}</button>
+      </header>}
+      {mode !== "work" && !nodeLearning && !["overview", "records", "memory", "resources", "practice"].includes(tab) && <PageIntro
+        eyebrow={`LEARNING / ${space.name.toUpperCase()}`}
+        title="围绕能力节点学习与实践"
         actions={
           <button
             className="primary"
             onClick={() =>
               void createSession(
-                mode === "work" ? "Work Session" : "学习 Session",
+                "学习 Session",
               )
             }
           >
@@ -863,7 +1467,7 @@ export function DomainWorkspace({
       >
         {project.goal ||
           "每个 Session 固定当前 Space、焦点和已确认上下文；项目视图切换不会改变项目阶段。"}
-      </PageIntro>
+      </PageIntro>}
 
       {localError && (
         <div className="alert error" role="alert">
@@ -872,69 +1476,36 @@ export function DomainWorkspace({
         </div>
       )}
 
-      <nav className="domain-tabs" aria-label="Space 工作区">
-        {mode === "learning" && learningEnabled && (
-          <button
-            className={tab === "map" ? "active" : ""}
-            onClick={() => setTab("map")}
-          >
-            能力地图
-          </button>
-        )}
-        {mode === "learning" && learningEnabled && (
-          <button
-            className={tab === "practice" ? "active" : ""}
-            onClick={() => setTab("practice")}
-          >
-            练习
-          </button>
-        )}
-        {readingEnabled && mode === "learning" && (
-          <button
-            className={tab === "reading" ? "active" : ""}
-            onClick={() => setTab("reading")}
-          >
-            项目阅读
-          </button>
-        )}
-        <button
-          className={tab === "session" ? "active" : ""}
-          onClick={() => setTab("session")}
-        >
-          {mode === "work" ? "讨论" : "Session 与导师"}
-        </button>
-        {mode === "work" && workEnabled && (
-          <button
-            className={tab === "work" ? "active" : ""}
-            onClick={() => setTab("work")}
-          >
-            Proposal 与 Task
-          </button>
-        )}
-        <button
-          className={tab === "memory" ? "active" : ""}
-          onClick={() => setTab("memory")}
-        >
-          记忆与成果
-        </button>
-      </nav>
+      {mode === "work" ? <details className="workspace-tools-menu">
+        <summary>工作区工具 · {tab === "resources" ? "项目阅读" : tab === "work" ? "Proposal 与 Task" : tab === "memory" ? "记忆与成果" : "讨论"}</summary>
+        {workspaceNavigation}
+      </details> : !nodeLearning && workspaceNavigation}
 
-      {mode === "work" && (
-        <div className="work-ai-workspace" aria-label="Work AI Workspace">
-          <Panel title="Context">
-            <div className="card-meta"><Badge status="active"/><span>{project.title}</span></div>
-            <p className="muted">{project.goal || "当前项目上下文"}</p>
-            <p className="tiny">Space：{space.name} · 文件、材料、Task、Run 和 Artifact 会在此上下文中保留。</p>
-          </Panel>
-          <Panel title="Work Surface">
-            <p className="muted">在这里提出方案、确认 Task，并通过受控 Run 完成工作。运行详情和应用仍需显式审批。</p>
-            <button className="primary" onClick={() => setTab("work")}>打开方案与交付</button>
-          </Panel>
-          <Panel title="Discussion">
-            <p className="muted">临时技术讨论不会打断主工作流，历史会话保存在当前 Space。</p>
-            <button onClick={() => setTab("session")}>打开讨论</button>
-          </Panel>
-        </div>
+      {tab === "overview" && learningEnabled && (
+        <LearningOverview
+          project={project}
+          space={space}
+          graph={graph}
+          spaceData={spaceData}
+          onOpenMap={() => selectTab("map")}
+          onStartPlanning={() => selectTab("planning")}
+          onOpenRecords={() => selectTab("records")}
+          onOpenMemory={() => selectTab("memory")}
+          onContinueSession={(sessionId) => void loadSession(sessionId, false)}
+          onOpenMaterial={(material, path) => void openMaterial(material, path)}
+          onOpenPractice={(practice) => {
+            if (practice) setSelectedPracticeId(practice.id);
+            selectTab("practice");
+          }}
+        />
+      )}
+
+      {tab === "records" && learningEnabled && (
+        <LearningRecords projectId={project.id} spaceId={space.id} onOpenRun={openRun}
+          onNavigate={(target) => {
+            if (!confirmWorkspaceDrafts() || !nodeLeaveGuard.current()) return;
+            locationCallback.current?.(target);
+          }} />
       )}
 
       {tab === "map" && learningEnabled && nodeLearning && (
@@ -943,23 +1514,45 @@ export function DomainWorkspace({
           action={action}
           busy={busy}
           openRun={openRun}
+          watchRun={watchRun}
           executionEnabled={executionEnabled}
           version={nodeLearning.version}
           node={nodeLearning.node}
           projectId={project.id}
           spaceId={space.id}
-          session={activeSession}
-          messages={messages}
+          session={nodeSession}
+          messages={nodeSession ? messages : []}
           binding={nodeBinding}
           selectExercise={setSelectedPracticeId}
           openExercise={openNodeExercise}
+          practiceRuns={overview.runs}
+          activePracticeId={initialPracticeId}
+          practiceContent={nodePracticeError ? <p role="alert" className="error-text">{nodePracticeError}</p> : nodeInteractivePractice ? <>
+            <button className="quiet" onClick={() => {
+              if (!confirmWorkspaceDrafts()) return;
+              setSelectedPracticeId("");
+              locationCallback.current?.({practice: undefined});
+            }}>返回节点练习列表</button>
+            <PracticeWorkspace practice={nodeInteractivePractice} watchRun={watchRun} openRun={openRun} onDirtyChange={setInteractionDirty} />
+          </> : undefined}
           onSend={sendNodeMessage}
           onLeave={closeNodeLearning}
+          leaveGuard={nodeLeaveGuard}
+          onStartDiscussion={() => void openNodeLearning(nodeLearning.version, nodeLearning.node, true)}
           onChanged={() => void refreshNodeEvidence()}
         />
       )}
 
-      {tab === "map" && learningEnabled && !nodeLearning && (
+      {tab === "map" && learningEnabled && !nodeLearning && planningMode && graph && (
+        <section className="learning-planning-mode" aria-label="路线共创模式">
+          <button className="quiet" onClick={() => selectTab("map")}>← 返回已启用地图</button>
+          <LearningPlanner graphId={graph.graph.id} initialSessionId={initialSessionId} initialVersionId={initialPlanningVersionId}
+            onDirtyChange={setPlanningDirty} onRun={watchRun}
+            onChanged={async () => {setGraph(await domainApi.graph(space.id)); await refresh();}} />
+        </section>
+      )}
+
+      {tab === "map" && learningEnabled && !nodeLearning && !planningMode && (
         <div className="domain-columns">
           <div className="domain-main-column">
             <Panel
@@ -979,40 +1572,17 @@ export function DomainWorkspace({
                 </button>
               }
             >
-              <form
-                className="domain-inline-form"
-                onSubmit={async (event) => {
-                  event.preventDefault();
-                  if (!graph || !goal.trim()) return;
-                  const run = await mutate(
-                    () =>
-                      domainApi.generateGraph(
-                        graph.graph.id,
-                        goal.trim(),
-                        graph.graph.active_version_id,
-                        activeSession?.session.id,
-                      ),
-                    "候选地图生成已提交，等待执行完成",
-                  );
-                  if (run) openRun(run);
-                }}
-              >
-                <Field label="目标能力">
-                  <input
-                    value={goal}
-                    onChange={(event) => setGoal(event.target.value)}
-                    placeholder="例如：能够开发带数据库的 FastAPI 应用"
-                  />
-                </Field>
-                <button
-                  className="primary"
-                  disabled={busy || !graph || !goal.trim()}
-                >
-                  生成候选地图
-                </button>
-              </form>
+              <div className="row-actions">
+                <button className="primary" onClick={() => selectTab("planning")}>{activeVersion ? "调整这份地图" : "路线共创"}</button>
+                {readingEnabled && <button onClick={() => selectTab("resources")}>资料工作区</button>}
+                <button onClick={() => selectTab("practice")}>练习工作区</button>
+              </div>
+              {activeVersion && <LearningMap version={activeVersion} onOpenNode={(node, versionId) => {
+                const version = graph?.versions.find(item => item.id === versionId);
+                if (version) return openNodeLearning(version, node);
+              }} />}
               {activeVersion?.nodes.length ? (
-                <div className="capability-list">
+                <details className="map-node-tools"><summary>掌握度与节点操作</summary><div className="capability-list">
                   {activeVersion.nodes.map((node) => {
                     const nodeScope =
                       masteryScope[node.node_id] ||
@@ -1139,10 +1709,10 @@ export function DomainWorkspace({
                       </article>
                     );
                   })}
-                </div>
+                </div></details>
               ) : (
                 <Empty title="还没有已确认的能力地图">
-                  输入目标后生成候选。确认前，当前地图不会被替换。
+                  先讨论目标并预览路线。明确确认前，当前地图不会被替换。
                 </Empty>
               )}
             </Panel>
@@ -1150,6 +1720,7 @@ export function DomainWorkspace({
               <Panel title="待你决定的地图修改">
                 {draftVersions.map((version) => {
                   const proposedGoal = candidateGoal(version);
+                  const sourceRun = recentRuns.find(run => run.result?.graph_version_id === version.id);
                   return (
                     <article className="candidate-version" key={version.id}>
                       <div className="row-between">
@@ -1159,18 +1730,9 @@ export function DomainWorkspace({
                             候选 v{version.version} · {time(version.created_at)}
                           </span>
                         </div>
-                        <button
-                          onClick={() =>
-                            openRun(
-                              recentRuns.find(
-                                (run) =>
-                                  run.result?.graph_version_id === version.id,
-                              )?.id || "",
-                            )
-                          }
-                        >
+                        {sourceRun && <button onClick={() => openRun(sourceRun.id)}>
                           查看生成记录
-                        </button>
+                        </button>}
                       </div>
                       <p>{proposedGoal}</p>
                       {version.nodes.map((node) => (
@@ -1180,7 +1742,7 @@ export function DomainWorkspace({
                         </div>
                       ))}
                       <div className="row-actions">
-                        <button
+                        {version.planning_managed ? <button className="primary" onClick={() => selectTab("planning", version.id)}>打开路线共创</button> : <><button
                           className="primary"
                           disabled={busy}
                           onClick={() =>
@@ -1223,7 +1785,7 @@ export function DomainWorkspace({
                           }
                         >
                           拒绝
-                        </button>
+                        </button></>}
                       </div>
                     </article>
                   );
@@ -1247,7 +1809,7 @@ export function DomainWorkspace({
                   key={item.id}
                   onClick={() => void loadSession(item.id)}
                 >
-                  <span>{item.title}</span>
+                  <span>{sessionTitle(item)}</span>
                   <Badge status={item.status} />
                 </button>
               ))}
@@ -1263,11 +1825,11 @@ export function DomainWorkspace({
         <div className="domain-columns">
           <div className="domain-main-column">
             <Panel
-              title="Python 练习"
+              title="节点练习"
               actions={
                 !executionEnabled ? (
                   <span className="fine-print">
-                    本机沙箱未就绪，练习执行已停用
+                    代码测试暂不可用；文本 AI 点评不受影响
                   </span>
                 ) : undefined
               }
@@ -1281,10 +1843,11 @@ export function DomainWorkspace({
                         selectedPractice?.id === item.id ? "active" : ""
                       }
                       onClick={() => {
+                        if (!confirmWorkspaceDrafts()) return;
+                        if (practiceDraftDirty && !window.confirm("回答尚未保存，切换练习会放弃修改。确定继续吗？")) return;
                         setSelectedPracticeId(item.id);
-                        setPracticeCode(item.coding_config.starter_code);
+                        locationCallback.current?.({node: undefined, version: undefined, session: undefined, tab: "practice", practice: item.id});
                         setRevealedSolution("");
-                        setPracticeNodeBinding(undefined);
                       }}
                     >
                       {item.title}
@@ -1293,28 +1856,32 @@ export function DomainWorkspace({
                 </div>
               ) : (
                 <p className="muted">
-                  为当前能力创建一个可以运行和检查的练习。
+                  从学习节点生成目标练习，已有练习仍可在这里继续。
                 </p>
               )}
-              {selectedPractice && (
+              {initialPracticeId && spaceData && !selectedPractice && <p role="alert" className="error-text">练习不存在或不属于当前 Space，无法恢复。请选择当前 Space 的练习。</p>}
+              {selectedPractice?.interaction_config ? <PracticeWorkspace practice={selectedPractice} watchRun={watchRun} openRun={openRun} onDirtyChange={setInteractionDirty} /> : selectedPractice && (
                 <div className="practice-editor">
                   <h3>{selectedPractice.title}</h3>
-                  <p>{selectedPractice.instructions}</p>
-                  <Field label="Python 代码">
+                  {selectedPractice.node_focus && <button className="quiet" onClick={() => {
+                    if (practiceDraftDirty && !window.confirm("回答尚未保存，返回节点会放弃修改。确定继续吗？")) return;
+                    locationCallback.current?.({practice: undefined, session: undefined, tab: "map", node: selectedPractice.node_focus!.node_id, version: selectedPractice.node_focus!.graph_version_id});
+                  }}>返回学习节点</button>}
+                  <Markdown>{selectedPractice.instructions}</Markdown>
+                  <Field label={selectedPractice.coding_config ? "Python 代码" : "你的回答"}>
                     <textarea
                       className="code-editor"
                       spellCheck={false}
-                      value={
-                        practiceCode ||
-                        selectedPractice.coding_config.starter_code
-                      }
+                      value={practiceCodeValue}
                       onChange={(event) => {
+                        practiceEdited.current = true;
                         setPracticeCode(event.target.value);
                         setPracticeDraftDirty(true);
                       }}
                     />
                   </Field>
                   <div className="row-actions">
+                    {selectedPractice.coding_config && <>
                     <button
                       className="primary"
                       disabled={!executionEnabled || busy}
@@ -1330,12 +1897,12 @@ export function DomainWorkspace({
                             domainApi
                               .hint(
                                 selectedPractice.id,
-                                practiceCode,
+                                practiceCodeValue,
                                 1,
                                 activeSession?.session.id,
                               )
                               .then((run) => {
-                                openRun(run);
+                                watchRun(run);
                                 return run;
                               }),
                           "已请求导师给出分级提示",
@@ -1354,14 +1921,26 @@ export function DomainWorkspace({
                     >
                       展开参考答案
                     </button>
+                    </>}
                   </div>
+                  <PracticeReview key={selectedPractice.id} practice={selectedPractice} answer={practiceCodeValue}
+                    attempts={practiceAttempts} onSaved={submittedAnswer => {
+                      if (currentDrafts.current.practiceId === selectedPractice.id && currentDrafts.current.practiceCode === submittedAnswer)
+                        setPracticeDraftDirty(false);
+                    }} watchRun={watchRun} openRun={openRun}
+                    onChanged={async () => {
+                      const practiceId = selectedPractice.id;
+                      const rows = await domainApi.attempts(practiceId);
+                      if (currentDrafts.current.practiceId === practiceId) setPracticeAttempts(rows);
+                      await refresh();
+                    }} />
                   {revealedSolution && (
                     <div className="solution-reveal">
                       <strong>你主动展开了参考答案</strong>
                       <pre>{revealedSolution}</pre>
                     </div>
                   )}
-                  <div className="practice-history">
+                  {selectedPractice.coding_config && <div className="practice-history">
                     <h4>这道练习的提交记录</h4>
                     {practiceAttempts.length ? (
                       <div className="record-list">
@@ -1384,69 +1963,9 @@ export function DomainWorkspace({
                     ) : (
                       <p className="muted">完成一次运行后，提交和报告会保留在这里。</p>
                     )}
-                  </div>
+                  </div>}
                 </div>
               )}
-            </Panel>
-            <Panel title="创建能力练习">
-              <form
-                className="domain-form"
-                onSubmit={(event) => void createPractice(event)}
-              >
-                <Field label="练习名称">
-                  <input
-                    required
-                    value={practiceTitle}
-                    onChange={(event) => setPracticeTitle(event.target.value)}
-                  />
-                </Field>
-                <Field label="练习目标">
-                  <textarea
-                    required
-                    rows={2}
-                    value={practiceInstructions}
-                    onChange={(event) =>
-                      setPracticeInstructions(event.target.value)
-                    }
-                  />
-                </Field>
-                <div className="domain-form-grid">
-                  <Field label="起始代码">
-                    <textarea
-                      className="code-editor"
-                      spellCheck={false}
-                      value={practiceStarter}
-                      onChange={(event) =>
-                        setPracticeStarter(event.target.value)
-                      }
-                    />
-                  </Field>
-                  <Field label="参考答案">
-                    <textarea
-                      className="code-editor"
-                      spellCheck={false}
-                      value={practiceSolution}
-                      onChange={(event) =>
-                        setPracticeSolution(event.target.value)
-                      }
-                    />
-                  </Field>
-                </div>
-                <Field label="自动测试代码">
-                  <textarea
-                    className="code-editor"
-                    spellCheck={false}
-                    value={practiceTests}
-                    onChange={(event) => setPracticeTests(event.target.value)}
-                  />
-                </Field>
-                <button
-                  className="primary"
-                  disabled={busy || !practiceTitle.trim()}
-                >
-                  保存练习
-                </button>
-              </form>
             </Panel>
           </div>
           <aside className="domain-side-column">
@@ -1458,7 +1977,7 @@ export function DomainWorkspace({
             </Panel>
             <Panel title="最近练习运行">
               {overview.runs
-                .filter((run) => run.kind === "exercise")
+                .filter((run) => ["exercise", "node_practice_generate", "practice_review"].includes(run.kind) && run.project_id === project.id)
                 .slice(0, 5)
                 .map((run) => (
                   <button
@@ -1477,9 +1996,12 @@ export function DomainWorkspace({
         </div>
       )}
 
-      {tab === "reading" && readingEnabled && (
+      {tab === "resources" && readingEnabled && (
         <div className="domain-columns">
           <div className="domain-main-column">
+            <Panel title="上传资料库">
+              <MaterialLibraryPanel spaceId={space.id} />
+            </Panel>
             <Panel title="导入本地项目快照">
               <form
                 className="domain-inline-form"
@@ -1517,7 +2039,7 @@ export function DomainWorkspace({
                     <div key={material.id} className="material-row">
                       <strong>{material.title}</strong>
                       <div>
-                        {Object.keys(material.manifest)
+                        {material.manifest ? Object.keys(material.manifest)
                           .slice(0, 8)
                           .map((path) => (
                             <button
@@ -1527,7 +2049,7 @@ export function DomainWorkspace({
                             >
                               {path}
                             </button>
-                          ))}
+                          )) : <span className="fine-print">上传资料 · 在上方资料库中读取</span>}
                       </div>
                     </div>
                   ))}
@@ -1568,7 +2090,7 @@ export function DomainWorkspace({
                                 session_id: activeSession?.session.id,
                               },
                             );
-                            openRun(run);
+                            watchRun(run);
                           })()
                         }
                       >
@@ -1590,7 +2112,7 @@ export function DomainWorkspace({
                                     "练习理解当前代码的关键能力",
                                   )
                                   .then((run) => {
-                                    openRun(run);
+                                    watchRun(run);
                                     return run;
                                   }),
                               "已请求从当前代码生成练习",
@@ -1688,7 +2210,7 @@ export function DomainWorkspace({
 
       {tab === "session" && (
         <div className="domain-columns session-layout">
-          <aside className="domain-side-column">
+          {mode !== "work" && <aside className="domain-side-column">
             <Panel
               title="当前 Space 的 Session"
               actions={
@@ -1703,7 +2225,7 @@ export function DomainWorkspace({
                   key={item.id}
                   onClick={() => void loadSession(item.id)}
                 >
-                  <span>{item.title}</span>
+                  <span>{sessionTitle(item)}</span>
                   <Badge status={item.status} />
                 </button>
               ))}
@@ -1713,16 +2235,16 @@ export function DomainWorkspace({
                 </p>
               )}
             </Panel>
-          </aside>
+          </aside>}
           <section className="domain-main-column">
             {activeSession ? (
               <Panel
                 className="assistant-panel"
-                title={activeSession.session.title}
+                title={sessionTitle(activeSession.session)}
                 actions={
                   <>
                     <Badge status={activeSession.session.status} />
-                    {activeSession.session.status === "paused" && (
+                    {activeSession.session.status === "paused" && activeSession.session.lifecycle_state !== "archived" && (
                       <button
                         onClick={() =>
                           void loadSession(activeSession.session.id)
@@ -1735,16 +2257,21 @@ export function DomainWorkspace({
                 }
               >
                 <div className="session-context">
+                  {activeSession.session.lifecycle_state === "archived" && <p className="fine-print">此会话已归档，只读查看。请先在设置与用量 → 历史与运行记录中恢复归档，再继续讨论。</p>}
                   <span>当前焦点</span>
                   <strong>
                     {focusLabel(activeSession.focus, graph, practices)}
                   </strong>
                 </div>
-                <div className="domain-messages" aria-live="polite">
+                <div className="conversation-history">
+                <ConversationTimeline messages={messages} scrollRef={messageScrollRef} />
+                <div className="domain-messages" aria-live="polite" ref={messageScrollRef}>
                   {messages.map((message) => (
                     <article
                       className={`domain-message ${message.role === "user" ? "message-user" : "message-assistant"}`}
                       key={message.id}
+                      data-message-id={message.id}
+                      data-role={message.role}
                     >
                       <div className="domain-message-meta">
                         <strong>
@@ -1763,6 +2290,15 @@ export function DomainWorkspace({
                           <p>{message.content}</p>
                         )}
                       </div>
+                      {activeChatTurn.message?.id === message.id && activeChatTurn.run && (
+                        <ChatRunStatus
+                          run={activeChatTurn.run}
+                          hasAssistantReply={activeChatTurn.hasAssistantReply}
+                          canRetry={activeSession.session.status === "active"}
+                          retryQuestion={activeChatTurn.message.content}
+                          onRetry={(question) => sendChatQuestion(question, { newRequest: true })}
+                        />
+                      )}
                     </article>
                   ))}
                   {!messages.length && (
@@ -1776,6 +2312,18 @@ export function DomainWorkspace({
                       </p>
                     </div>
                   )}
+                  {chatSubmissionState && (
+                    <ChatRunStatus
+                      submission={{
+                        state: chatSubmissionState,
+                        onRetry: () => {
+                          const attempt = chatSubmissionAttempt.current;
+                          if (attempt) return sendChatQuestion(attempt.content, { reuseAttempt: true });
+                        },
+                      }}
+                    />
+                  )}
+                </div>
                 </div>
                 <form
                   className="composer-form"
@@ -1785,6 +2333,7 @@ export function DomainWorkspace({
                     <textarea
                       rows={3}
                       value={composer}
+                      disabled={mainSending || sessionLoading || activeSession.session.status !== "active"}
                       onChange={(event) => {
                         setComposer(event.target.value);
                         setDraftDirty(true);
@@ -1800,6 +2349,7 @@ export function DomainWorkspace({
                       className="primary"
                       disabled={
                         busy ||
+                        mainSending || composerSaving || sessionLoading ||
                         !composer.trim() ||
                         activeSession.session.status !== "active"
                       }
@@ -1810,15 +2360,15 @@ export function DomainWorkspace({
                 </form>
               </Panel>
             ) : (
-              <Panel title="恢复或开始一段 Session">
-                <Empty title="选择一个历史 Session">
-                  Session 固定当前学习焦点和对话上下文，离开页面后可以继续。
+              <Panel title={mode === "work" ? "主会话" : "恢复或开始一段 Session"}>
+                <Empty title={mode === "work" ? "从一段工作对话开始" : "选择一个历史 Session"}>
+                  {mode === "work" ? "从左侧恢复历史，或新建主会话。方案、任务和材料可从上方切换。" : "Session 固定当前学习焦点和对话上下文，离开页面后可以继续。"}
                 </Empty>
                 <button
                   className="primary"
-                  onClick={() => void createSession("新的学习讨论")}
+                  onClick={() => void createSession(mode === "work" ? "新的工作会话" : "新的学习讨论")}
                 >
-                  开始新的 Session
+                  {mode === "work" ? "开始主会话" : "开始新的 Session"}
                 </button>
               </Panel>
             )}
@@ -1831,7 +2381,7 @@ export function DomainWorkspace({
           <div className="domain-main-column">
             <Panel title="用 AI 起草 Proposal">
               <p className="fine-print">
-                Tutor 会结合所选来源 Space 与材料整理方案草稿。草稿保存后仍由你审阅；只有明确确认后才会创建 Task。
+                Tutor 会结合目标与所选来源 Space 起草方案，材料可选。保存目标不调用 AI；生成的方案仍由你审阅和确认后才会创建 Task。
               </p>
               <form
                 className="domain-form"
@@ -1858,13 +2408,12 @@ export function DomainWorkspace({
                   </Field>
                   <Field label="AI 方案关联材料">
                     <select
-                      required
                       value={proposalGenerationMaterialId}
                       onChange={(event) =>
                         setProposalGenerationMaterialId(event.target.value)
                       }
                     >
-                      <option value="">先选择项目材料</option>
+                      <option value="">不关联材料，按目标起草</option>
                       {overview.materials.map((material) => (
                         <option key={material.id} value={material.id}>
                           {material.title}
@@ -1873,23 +2422,68 @@ export function DomainWorkspace({
                     </select>
                   </Field>
                 </div>
+                {!overview.materials.length && (
+                  <div className="fine-print">
+                    <p>当前项目尚未导入材料。材料是本地项目的代码快照，目标、会话和方案不会自动列为材料。</p>
+                    <p>可以不关联材料，直接按目标起草方案。</p>
+                    {readingEnabled ? (
+                      <button type="button" disabled={busy}
+                        onClick={() => selectTab("resources")}>导入项目材料</button>
+                    ) : (
+                      <p>如需材料，请在同一项目启用阅读的 Space 中打开“项目阅读”导入快照。</p>
+                    )}
+                  </div>
+                )}
                 <Field label="AI 方案目标">
                   <textarea
                     required
                     rows={2}
+                    maxLength={100000}
+                    disabled={proposalRequest.loading || !proposalRequest.writable}
                     value={proposalGenerationGoal}
                     onChange={(event) =>
                       setProposalGenerationGoal(event.target.value)
                     }
-                    placeholder="说明希望基于材料解决什么问题"
+                    placeholder="说明想完成的工作；可选材料补充上下文"
                   />
                 </Field>
+                <Field label="AI 目标草稿会话">
+                  <select value={proposalRequest.ownerId}
+                    disabled={proposalRequest.loading || proposalRequest.saving || busy}
+                    onChange={(event) => proposalRequest.choose(event.target.value)}>
+                    <option value="">新建工作会话保存目标</option>
+                    {proposalRequest.ownerId && !proposalRequest.owner &&
+                      <option value={proposalRequest.ownerId}>上次选择的草稿会话</option>}
+                    {proposalRequest.owner && !spaceData?.sessions.some(item => item.id === proposalRequest.ownerId) &&
+                      <option value={proposalRequest.ownerId}>{proposalRequest.owner.title}</option>}
+                    {spaceData?.sessions.map(item => <option key={item.id} value={item.id}>{item.title}</option>)}
+                  </select>
+                </Field>
+                <p role="status" className="fine-print">
+                  {proposalRequest.loading ? "正在读取目标草稿…" : proposalRequest.saving ? "正在保存目标草稿…" :
+                    proposalRequest.error ? "目标草稿尚未确认保存" : proposalRequest.dirty ? "目标草稿未保存" : proposalRequest.ownerId ? "目标草稿已保存" : "保存目标不调用 AI"}
+                </p>
+                {proposalRequest.error && <p role="alert" className="alert error">{proposalRequest.error}</p>}
+                {proposalRequest.ownerId && <button type="button" disabled={busy || proposalRequest.loading || proposalRequest.saving}
+                  onClick={() => proposalRequest.choose(proposalRequest.ownerId)}>重新读取已保存目标</button>}
+                {!proposalRequest.writable && <p className="fine-print">此会话已完成，选择新工作会话可继续起草。</p>}
+                <button type="button" disabled={busy || proposalRequest.loading || proposalRequest.saving ||
+                  !proposalRequest.writable || (!proposalRequest.ownerId && !proposalGenerationGoal.trim())}
+                  onClick={async () => {
+                    const owner = await proposalRequest.save();
+                    if (owner) {
+                      try { setSpaceData(await domainApi.spaceOverview(space.id)); }
+                      catch (failure) { setLocalError(humanError(failure)); }
+                    }
+                  }}>
+                  {proposalRequest.ownerId ? "保存目标草稿" : "保存到新工作会话"}
+                </button>
                 <button
                   className="primary"
                   disabled={
                     busy ||
-                    !defaultProposalSourceSpaceId ||
-                    !proposalGenerationMaterialId ||
+                    !(proposalSourceSpaceId || defaultProposalSourceSpaceId) ||
+                    proposalRequest.loading || proposalRequest.saving ||
                     !proposalGenerationGoal.trim()
                   }
                 >
@@ -1947,7 +2541,7 @@ export function DomainWorkspace({
                 <button
                   className="primary"
                   disabled={
-                    busy || !proposalTitle.trim() || !proposalMaterialId
+                    busy || !proposalTitle.trim() || !proposalGoal.trim() || !proposalCriteria.trim()
                   }
                 >
                   保存 Proposal 草稿
@@ -1955,6 +2549,10 @@ export function DomainWorkspace({
               </form>
             </Panel>
             <Panel title="方案与交付">
+              <button type="button" disabled={busy} onClick={() => void toggleProjectPicker("proposals")}>
+                {projectPicker.proposals ? "仅看当前 Space" : "从本项目选择"}
+              </button>
+              {projectPicker.proposals && <p className="fine-print">本项目跨 Space 方案候选；确认后交付到下方选定的 Work Space。</p>}
               <div className="delivery-selector">
                 <Field label="Work 交付 Space">
                   <select
@@ -2021,6 +2619,18 @@ export function DomainWorkspace({
                 </Empty>
               )}
             </Panel>
+            {!!spaceData?.task_items.length && <Panel title="关联的独立任务">
+              {spaceData.task_items.map(item => <article className="work-object" key={item.id}>
+                <h3>{item.title}</h3><p>{item.instructions}</p>
+                <p className="fine-print">来源：独立 Work · 明确关联到 {space.name}</p>
+                <button type="button" disabled={!onLocationChange || busy} onClick={() => {
+                  if (leaveGuard ? !leaveGuard.current() : !nodeLeaveGuard.current() || !maySwitchMain()) return;
+                  locationCallback.current?.({view: "work", item: item.id, project: undefined, space: undefined,
+                    node: undefined, version: undefined, session: undefined, tab: undefined,
+                    fromProject: project.id, fromSpace: space.id});
+                }}>打开独立任务 {item.title}</button>
+              </article>)}
+            </Panel>}
             <Panel title="Task 执行与验收">
               {runtime && !executionEnabled && (
                 <p className="alert" role="status">
@@ -2054,7 +2664,7 @@ export function DomainWorkspace({
                             )
                           }
                           onClick={async () => {
-                            const started = await mutate(
+                            await mutate(
                               () =>
                                 domainApi.startTask(
                                   task.id,
@@ -2063,8 +2673,8 @@ export function DomainWorkspace({
                                   activeSession?.session.id,
                                 ),
                               "Codex Task 已排队",
+                              watchRun,
                             );
-                            if (started) openRun(started);
                           }}
                         >
                           在隔离副本执行
@@ -2102,10 +2712,14 @@ export function DomainWorkspace({
               </ol>
             </Panel>
             <Panel title="已验收成果">
+              <button type="button" disabled={busy} onClick={() => void toggleProjectPicker("artifacts")}>
+                {projectPicker.artifacts ? "仅看当前 Space" : "从本项目选择"}
+              </button>
               {artifacts
                 .filter((item) => item.status === "accepted")
                 .map((artifact) => (
                   <div className="artifact-item" key={artifact.id}>
+                    <p className="fine-print">来源：{spaceData?.artifact_items.find(item => item.content.id === artifact.id)?.origin.space_title || sourceSpaceName(artifact.origin_space_id)}</p>
                     <button
                       onClick={async () => {
                         const versions = await domainApi.artifactVersions(
@@ -2114,13 +2728,13 @@ export function DomainWorkspace({
                         setArtifactVersions((current) => ({
                           ...current,
                           [artifact.id]: versions
-                            .map((version) => version.content || "")
+                            .map((version) => `v${version.version}\n${version.content || ""}`)
                             .join("\n\n--- 历史版本 ---\n\n"),
                         }));
                       }}
                     >
-                      {artifact.title} · v
-                      {artifact.current_version?.version || 1}
+                      {artifact.title}
+                      {artifact.current_version && ` · v${artifact.current_version.version}`}
                     </button>
                     {artifactVersions[artifact.id] && (
                       <pre>{artifactVersions[artifact.id]}</pre>
@@ -2138,9 +2752,21 @@ export function DomainWorkspace({
       )}
 
       {tab === "memory" && (
-        <div className="domain-columns">
+        <section className="learning-memory" aria-labelledby="learning-memory-title">
+          <header className="learning-overview-heading">
+            <div>
+              <span className="eyebrow">LEARNING / 独立作用域</span>
+              <h1 id="learning-memory-title">记忆管理</h1>
+              <p>候选确认、项目与个人长期记忆、编辑删除和真实来源在此独立管理，不混入学习记录。</p>
+            </div>
+          </header>
+          <div className="domain-columns">
           <div className="domain-main-column">
             <Panel title="待确认记忆">
+              <button type="button" disabled={busy} onClick={() => void toggleProjectPicker("memory")}>
+                {projectPicker.memory ? "仅看当前 Space" : "从本项目选择"}
+              </button>
+              <p className="fine-print">默认显示当前 Space 会话和节点的候选；项目级候选可从本项目选择。</p>
               <form
                 className="domain-inline-form"
                 onSubmit={(event) => void createMemory(event)}
@@ -2159,11 +2785,12 @@ export function DomainWorkspace({
                   提交候选
                 </button>
               </form>
-              {memoryCandidates
+              {visibleCandidates
                 .filter((item) => item.status === "pending")
                 .map((item) => (
                   <article className="memory-row" key={item.id}>
                     <p>{item.content}</p>
+                    <p className="fine-print">来源：{memorySourceName(item)}</p>
                     <div className="row-actions">
                       <button
                         className="primary"
@@ -2189,7 +2816,7 @@ export function DomainWorkspace({
                     </div>
                   </article>
                 ))}
-              {!memoryCandidates.some((item) => item.status === "pending") && (
+              {!visibleCandidates.some((item) => item.status === "pending") && (
                 <p className="muted">没有待确认项目。</p>
               )}
             </Panel>
@@ -2250,15 +2877,20 @@ export function DomainWorkspace({
           </div>
           <aside className="domain-side-column">
             <Panel title="Navigator">
+              <button type="button" disabled={busy} onClick={() => void toggleProjectPicker("navigator")}>
+                {projectPicker.navigator ? "仅看当前 Space" : "从本项目选择"}
+              </button>
               <p>
                 Navigator
                 只读当前项目对象与已确认的学习证据，建议不会自动启动任务或修改路线。
               </p>
+              {navigatorResult?.run ? <p className="fine-print">来源：{sourceSpaceName(typeof navigatorResult.run.input_data.space_id === "string" ? navigatorResult.run.input_data.space_id : undefined)}</p>
+                : <p className="fine-print">当前记录窗口内暂无{projectPicker.navigator ? "项目" : "此 Space"}的已完成建议。</p>}
               <button
                 className="primary"
                 disabled={busy}
                 onClick={async () => {
-                  const run = await mutate(
+                  await mutate(
                     () =>
                       domainApi.requestNavigator(
                         project.id,
@@ -2267,8 +2899,8 @@ export function DomainWorkspace({
                         crypto.randomUUID(),
                       ),
                     "Navigator 建议已请求",
+                    watchRun,
                   );
-                  if (run) openRun(run);
                 }}
               >
                 给我一个下一步建议
@@ -2294,8 +2926,22 @@ export function DomainWorkspace({
               ))}
             </Panel>
           </aside>
-        </div>
+          </div>
+        </section>
       )}
+      </>}
+      </section>
+      {mode === "work" && <WorkDiscussion key={`${project.id}:${space.id}`}
+        projectId={project.id} spaceId={space.id} spaceName={space.name}
+        sessions={allSessions} mainSessionId={activeSession?.session.id} mainSelection={mainSessionRef}
+        opened={discussionOpen} close={() => {
+          setUiPreference("workDiscussionOpen", false);
+          setDiscussionOpen(false);
+        }} guard={auxiliaryGuard} selected={id => {auxiliaryId.current = id; setAuxiliarySessionId(id);}}
+        historyChanged={async () => {
+          try {setSpaceData(await domainApi.spaceOverview(space.id));}
+          catch (failure) {setLocalError(humanError(failure));}
+        }} watchRun={watchRun} />}
     </div>
   );
 }

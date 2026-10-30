@@ -13,57 +13,30 @@ from sqlalchemy import select, text
 from src.config import settings
 from src.database import Database
 from src.errors import AppError
-from src.models import Approval, ExecutionRun, PracticeAttempt, RuntimeState, Task
-from src.runtime.queue import add_event
+from src.models import (
+    Approval,
+    ExecutionRun,
+    MaterialDocument,
+    MaterialParseResult,
+    PracticeAttempt,
+    RuntimeState,
+    Task,
+)
+from src.runtime.lifecycle import signalled
+from src.runtime.processes import ServiceLock
+from src.runtime.python_launch import runtime_identity
+from src.runtime.queue import add_event, finish_run_related
 from src.security import redact_text
 from src.work.service import recover_application_journals
 
 logger = logging.getLogger(__name__)
 
 
-class WorkerLock:
-    """OS-held singleton lock released by the kernel after crashes."""
+class WorkerLock(ServiceLock):
+    """OS-held worker singleton, sharing the launcher locking primitive."""
 
     def __init__(self, data_dir: Path):
-        self.path = data_dir / "control" / "worker.lock"
-        self.file = None
-
-    def acquire(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.file = self.path.open("a+b")
-        self.file.seek(0, 2)
-        if self.file.tell() == 0:
-            self.file.write(b"0")
-            self.file.flush()
-        self.file.seek(0)
-        try:
-            if os.name == "nt":
-                import msvcrt
-
-                msvcrt.locking(self.file.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-
-                fcntl.flock(self.file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError as exc:
-            self.file.close()
-            self.file = None
-            raise RuntimeError("A worker is already running for this data directory.") from exc
-
-    def release(self) -> None:
-        if not self.file:
-            return
-        self.file.seek(0)
-        if os.name == "nt":
-            import msvcrt
-
-            msvcrt.locking(self.file.fileno(), msvcrt.LK_UNLCK, 1)
-        else:
-            import fcntl
-
-            fcntl.flock(self.file.fileno(), fcntl.LOCK_UN)
-        self.file.close()
-        self.file = None
+        super().__init__(data_dir / "control" / "worker.lock")
 
 
 class Worker:
@@ -76,6 +49,7 @@ class Worker:
         self.stop = asyncio.Event()
         self.gateway = gateway
         self.active = None
+        self.runtime_identity = runtime_identity()
 
     async def heartbeat(self, alive=True) -> None:
         async with self.db.session() as session:
@@ -86,6 +60,7 @@ class Worker:
                 "alive": alive,
                 "heartbeat": datetime.now(timezone.utc).isoformat(),
                 "active_run_id": self.active,
+                "runtime": self.runtime_identity,
             }
             if state:
                 state.value = value
@@ -95,6 +70,9 @@ class Worker:
 
     async def _heartbeat_loop(self):
         while not self.stop.is_set():
+            if signalled(self.settings, "stop-worker"):
+                self.stop.set()
+                break
             await self.heartbeat()
             try:
                 await asyncio.wait_for(self.stop.wait(), 3)
@@ -133,6 +111,16 @@ class Worker:
                     attempt = await session.get(PracticeAttempt, attempt_id)
                     if attempt:
                         attempt.status = "interrupted"
+                if run.kind == "material_parse":
+                    result = await session.get(MaterialParseResult, run.input_data.get("parse_result_id"))
+                    if result:
+                        result.status = "failed"
+                        result.diagnostics = {**(result.diagnostics or {}),
+                                              "reason": "Worker restarted during parse; unchanged current result was retained."}
+                        document = await session.get(MaterialDocument, result.material_id)
+                        if document:
+                            document.parse_status = "failed"
+                            document.revision += 1
             await session.commit()
             return len(active)
 
@@ -224,18 +212,7 @@ class Worker:
             self.active = None
 
     async def _finish_related(self, session, run, status):
-        if run.task_id:
-            task = await session.get(Task, run.task_id)
-            if task:
-                task.status = "planned" if status in {"failed", "cancelled", "interrupted"} else status
-        if run.input_data.get("attempt_id"):
-            attempt = await session.get(PracticeAttempt, run.input_data["attempt_id"])
-            if attempt:
-                attempt.status = status
-        for approval in await session.scalars(
-            select(Approval).where(Approval.run_id == run.id, Approval.status == "pending")
-        ):
-            approval.status = "expired"
+        await finish_run_related(session, run, status)
 
     async def run(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)
@@ -246,6 +223,9 @@ class Worker:
             await self.recover()
             heartbeat_task = asyncio.create_task(self._heartbeat_loop())
             while not self.stop.is_set():
+                if signalled(self.settings, "stop-worker"):
+                    self.stop.set()
+                    break
                 run_id = await self.claim()
                 if run_id:
                     await self.execute(run_id)

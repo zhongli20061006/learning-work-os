@@ -112,8 +112,24 @@ async def patch_space(space_id: str, payload: SpacePatch, session: SessionDep):
             if versions or practices:
                 raise AppError("SPACE_CAPABILITY_IN_USE", "Learning data exists in this Space.", 409)
             await session.delete(graph)
-        if "reading" in removed and await session.scalar(select(SpaceMaterial.id).where(SpaceMaterial.space_id == space.id).limit(1)):
-            raise AppError("SPACE_CAPABILITY_IN_USE", "Materials are linked to this Space.", 409)
+        if "reading" in removed:
+            from src.models import LearningNodeMaterial, MaterialDocument
+
+            has_material = await session.scalar(select(SpaceMaterial.id).where(
+                SpaceMaterial.space_id == space.id).limit(1))
+            has_node_material = await session.scalar(select(LearningNodeMaterial.id).where(
+                LearningNodeMaterial.created_in_space_id == space.id).limit(1))
+            has_uploaded_material = await session.scalar(
+                select(MaterialDocument.material_id).join(
+                    SpaceMaterial, SpaceMaterial.material_id == MaterialDocument.material_id,
+                ).where(SpaceMaterial.space_id == space.id).limit(1)
+            )
+            if has_material or has_node_material or has_uploaded_material:
+                raise AppError(
+                    "SPACE_CAPABILITY_IN_USE",
+                    "Materials, uploaded originals or node links remain in this Space.",
+                    409,
+                )
         if "work" in removed:
             active = await session.scalar(select(Task.id).where(Task.space_id == space.id).limit(1))
             delivery = await session.scalar(select(Proposal.id).where(Proposal.delivery_space_id == space.id).limit(1))
@@ -184,9 +200,12 @@ async def space_overview(space_id: str, session: SessionDep):
     tasks = list(await session.scalars(select(Task).where(Task.space_id == space_id)))
     proposals = list(await session.scalars(select(Proposal).where(Proposal.space_id == space_id)))
     artifacts = list(await session.scalars(select(Artifact).where(Artifact.origin_space_id == space_id)))
+    from src.materials.access import material_values
+
+    visible_materials = await visible_content(session, "material", materials)
     return {**await content_overview(session, space.project_id, space_id=space_id),
             "space": serialize(space), "sessions": [serialize(x) for x in await visible_content(session, "session", sessions)],
-            "graph": serialize(graph) if graph else None, "materials": [serialize(x) for x in await visible_content(session, "material", materials)],
+            "graph": serialize(graph) if graph else None, "materials": await material_values(session, visible_materials),
             "learning_items": [serialize(x) for x in learning_items],
             "task_items": [serialize(x) for x in task_items],
             "practices": await serialize_public_practices(session, practices), "proposals": [serialize(x) for x in await visible_content(session, "proposal", proposals)],

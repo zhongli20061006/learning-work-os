@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { domainApi } from "./domainApi";
-import type { DomainOverview, LearningItem, LifecycleImpact, Space } from "./domainTypes";
+import type {
+  DomainOverview,
+  LearningItem,
+  LifecycleImpact,
+  Space,
+} from "./domainTypes";
 import type { Project, Run, RuntimeStatus } from "./types";
 import { DomainWorkspace } from "./DomainWorkspace";
 import { SharedContentPanel } from "./SharedContentPanel";
@@ -9,8 +14,13 @@ import type { OpenOriginSession } from "./SharedContentPanel";
 import { SpaceCreationPanel } from "./SpaceCreationPanel";
 import { LearningHome } from "./Learning";
 import { WorkHome } from "./Work";
+import { RecentLearning, validateRecentRoute, normalizeRecentRecord } from "./RecentLearning";
 import { SettingsView } from "./Settings";
-import { RunPanel } from "./RunPanel";
+import { LifecycleManagement } from "./LifecycleManagement";
+import { RunTray } from "./RunTray";
+import { immutableRunStatuses } from "./useRunMonitor";
+import { usePageNavigation, type PageRoute, type View } from "./navigation";
+import { readUiPreferences, setUiPreference } from "./uiPreferences";
 import {
   Badge,
   Breadcrumbs,
@@ -24,84 +34,304 @@ import {
 } from "./ui";
 import type { Action } from "./ui";
 
-type View = "learning" | "work" | "projects" | "explore" | "settings";
-
 export default function App() {
+  const navigationGuard = useRef<() => boolean>(() => true);
+  const { route, addressError, go } = usePageNavigation(navigationGuard);
+  const routeRef = useRef(route);
+  routeRef.current = route;
   const [projects, setProjects] = useState<Project[]>([]);
-  const [projectId, setProjectId] = useState(
+  const [projectChoice, setProjectChoice] = useState(
     () => localStorage.getItem("learning-os-project") || "",
   );
+  const projectId = route.project || projectChoice;
+  useEffect(() => {
+    if (route.project) setProjectChoice(route.project);
+  }, [route.project]);
+  const setProjectId = (id: string) => {
+    if (route.project && !go({ view: route.view })) return;
+    setProjectChoice(id);
+  };
   const projectRef = useRef(projectId);
   projectRef.current = projectId;
   const [overview, setOverview] = useState<DomainOverview>();
   const [runtime, setRuntime] = useState<RuntimeStatus>();
-  const [view, setView] = useState<View>("learning");
+  const view = route.view;
   const viewRef = useRef(view);
   viewRef.current = view;
-  const [learningContext, setLearningContext] = useState(
-    () => localStorage.getItem("learning-os-learning-context") === "project",
-  );
+  const learningContext = Boolean(route.project);
   const [learningRefresh, setLearningRefresh] = useState(0);
-  const [learningOpenItemId, setLearningOpenItemId] = useState("");
-  const clearLearningOpenItem = useCallback(
-    () => setLearningOpenItemId(""),
-    [],
-  );
-  const [workOpenItemId, setWorkOpenItemId] = useState("");
-  const clearWorkOpenItem = useCallback(() => setWorkOpenItemId(""), []);
+  const learningOpenItemId = view === "learning" ? route.item || "" : "";
+  const workOpenItemId = view === "work" ? route.item || "" : "";
   const learningLeaveGuard = useRef<() => boolean>(() => true);
   const independentLearning = view === "learning" && !learningContext;
-  const [workContext, setWorkContext] = useState(false);
+  const workContext = Boolean(route.project);
   const [workRefresh, setWorkRefresh] = useState(0);
   const workLeaveGuard = useRef<() => boolean>(() => true);
   const independentWork = view === "work" && !workContext;
   const independentEntry = independentLearning || independentWork;
-  const [selectedSpaceId, setSelectedSpaceId] = useState("");
-  const [originSession, setOriginSession] = useState<{
-    projectId: string;
-    spaceId: string;
-    sessionId: string;
-  }>();
+  const selectedSpaceId = route.space || "";
+  const [workHistoryHost, setWorkHistoryHost] = useState<HTMLDivElement | null>(null);
+  const originSession = route.session && route.project && route.space
+    ? { projectId: route.project, spaceId: route.space, sessionId: route.session } : undefined;
+  const [validated, setValidated] = useState<{ address: string; title?: string; error?: string }>();
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [routeNotice, setRouteNotice] = useState<{
+    view: "learning" | "work";
+    itemId: string;
+    message: string;
+  } | null>(null);
   const [creating, setCreating] = useState(false);
-  const [createdProjectId, setCreatedProjectId] = useState("");
   const [projectsRefresh, setProjectsRefresh] = useState(0);
   const [runId, setRunId] = useState("");
+  const [readOnlyRunId, setReadOnlyRunId] = useState("");
+  const detailRunRef = useRef(runId);
+  detailRunRef.current = runId;
+  const [watchedRuns, setWatchedRuns] = useState<
+    { id: string; status?: string }[]
+  >([]);
+  const watchedRunRegistry = useRef(watchedRuns);
+  watchedRunRegistry.current = watchedRuns;
+  const watchRun = useCallback((run: Run | string) => {
+    const id = typeof run === "string" ? run : run.id;
+    if (watchedRunRegistry.current.some((item) => item.id === id)) return;
+    watchedRunRegistry.current = [
+      ...watchedRunRegistry.current,
+      {
+        id,
+        status: typeof run === "string" ? undefined : run.status,
+      },
+    ];
+    setWatchedRuns((current) =>
+      current.some((item) => item.id === id)
+        ? current
+        : [
+            ...current,
+            { id, status: typeof run === "string" ? undefined : run.status },
+          ],
+    );
+    detailRunRef.current = "";
+    setRunId("");
+  }, []);
+  const openRun = useCallback((run: Run | string, options?: { readOnly?: boolean }) => {
+    const id = typeof run === "string" ? run : run.id;
+    setWatchedRuns((current) =>
+      current.some((item) => item.id === id)
+        ? current
+        : [
+            ...current,
+            { id, status: typeof run === "string" ? undefined : run.status },
+          ],
+    );
+    detailRunRef.current = id;
+    setRunId(id);
+    setReadOnlyRunId(options?.readOnly ? id : "");
+  }, []);
+  const updateRunStatus = useCallback((id: string, status: string) => {
+    setWatchedRuns((current) => {
+      if (!current.some((item) => item.id === id)) return current;
+      const next = current.map((item) =>
+        item.id === id ? { ...item, status } : item,
+      );
+      const completed = next.filter(
+        (item) =>
+          ["succeeded", "cancelled"].includes(item.status || "") &&
+          item.id !== detailRunRef.current,
+      );
+      const retained = new Set(completed.slice(-8).map((item) => item.id));
+      return next.filter(
+        (item) =>
+          !["succeeded", "cancelled"].includes(item.status || "") ||
+          item.id === detailRunRef.current ||
+          retained.has(item.id),
+      );
+    });
+  }, []);
+  const streamOwnerId =
+    runId ||
+    [...watchedRuns]
+      .reverse()
+      .find((item) => !immutableRunStatuses.includes(item.status || ""))?.id ||
+    "";
   const [mobileMenu, setMobileMenu] = useState(false);
+  const [navigationCollapsed, setNavigationCollapsed] = useState(
+    () => readUiPreferences().navigationCollapsed,
+  );
+  const [exitChecking, setExitChecking] = useState(false);
+  const [exitState, setExitState] = useState<"open" | "stopping" | "stopped">(
+    "open",
+  );
+  const [exitError, setExitError] = useState("");
+  const [exitProbeKey, setExitProbeKey] = useState(0);
+  const domainExitGuard = useRef<() => boolean>(() => true);
+  const domainLeaveGuard = useRef<() => boolean>(() => true);
+  const editedForm = useRef(false);
+  const pendingProjectForms = useRef(new Set<HTMLFormElement>());
+  const hasPendingProjectForms = () => {
+    for (const form of pendingProjectForms.current) {
+      if (!form.isConnected) pendingProjectForms.current.delete(form);
+    }
+    return pendingProjectForms.current.size > 0;
+  };
+  const exitInFlight = useRef(false);
+  const refreshPending = useRef<Promise<void> | null>(null);
+  navigationGuard.current = () => {
+    if (!domainLeaveGuard.current()) return false;
+    if (independentLearning && !learningLeaveGuard.current()) return false;
+    if (independentWork && !workLeaveGuard.current()) return false;
+    if ((editedForm.current || hasPendingProjectForms()) && !window.confirm("有尚未保存的表单，离开会放弃修改。确定继续吗？")) return false;
+    editedForm.current = false;
+    pendingProjectForms.current.clear();
+    return true;
+  };
+
+  useEffect(() => {
+    if (exitState !== "stopping") return;
+    let alive = true;
+    let timer: number | undefined;
+    const deadline = Date.now() + 60000;
+    const check = async () => {
+      const controller = new AbortController();
+      // Windows/Chromium can take several seconds to report a refused cached
+      // connection. Aborting and restarting every 2s can prevent that result
+      // from ever reaching the page, even though the service has stopped.
+      const timeout = window.setTimeout(() => controller.abort(), 8000);
+      try {
+        await fetch("/api/v1/health", {
+          cache: "no-store",
+          signal: controller.signal,
+        });
+      } catch (failure) {
+        if (!alive) return;
+        // A timeout can also mean the service is busy. Only a connection failure
+        // after the accepted shutdown is evidence that the API has gone away.
+        if (
+          !(failure instanceof DOMException && failure.name === "AbortError")
+        ) {
+          setExitState("stopped");
+          return;
+        }
+      } finally {
+        window.clearTimeout(timeout);
+      }
+      if (!alive) return;
+      if (Date.now() >= deadline) {
+        setExitError("尚未确认本机服务已停止。请稍后再次检查退出状态。");
+        return;
+      }
+      timer = window.setTimeout(() => void check(), 500);
+    };
+    void check();
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+    };
+  }, [exitState, exitProbeKey]);
+
+  const exitApplication = async () => {
+    if (exitInFlight.current) return;
+    setExitError("");
+    if (busy) {
+      setExitError("操作仍在进行，请等待完成后再退出。");
+      return;
+    }
+    if (independentLearning && !learningLeaveGuard.current()) {
+      setExitError("退出已取消。请先保存内容或等待操作完成。");
+      return;
+    }
+    if (independentWork && !workLeaveGuard.current()) {
+      setExitError("退出已取消。请先保存内容或等待操作完成。");
+      return;
+    }
+    if (!independentEntry && !domainExitGuard.current()) return;
+    if (
+      (editedForm.current || hasPendingProjectForms()) &&
+      !window.confirm("本页有编辑过的表单，未保存的内容将丢失，确定退出吗？")
+    )
+      return;
+    exitInFlight.current = true;
+    setExitChecking(true);
+    try {
+      const status = await api.lifecycle();
+      if (!status.managed)
+        throw new Error("请从桌面启动脚本启动 Learning OS 后再退出。");
+      if (
+        status.pending_runs > 0 &&
+        !window.confirm(
+          `当前有 ${status.pending_runs} 个排队或执行中的任务。退出将停止这些任务，保留历史与费用记录。确定退出吗？`,
+        )
+      )
+        return;
+      const result = await api.shutdown();
+      if (result.status !== "stopping")
+        throw new Error("服务未确认退出请求，请重试。");
+      setExitState("stopping");
+    } catch (failure) {
+      setExitError(`退出失败：${humanError(failure)} 可再次点击退出重试。`);
+    } finally {
+      exitInFlight.current = false;
+      setExitChecking(false);
+    }
+  };
 
   const inProjectsView = () => viewRef.current === "projects";
-  const refresh = useCallback(async () => {
-    const projectsRequest = api.projects();
-    if (inProjectsView()) {
-      setProjects(await projectsRequest);
+  const refresh = useCallback(async (fresh = false): Promise<void> => {
+    if (refreshPending.current) {
+      await refreshPending.current;
+      if (fresh) return refresh();
       return;
     }
-    const runtimeRequest = api.runtime();
-    const list = await projectsRequest;
-    setProjects(list);
-    if (inProjectsView()) {
-      await runtimeRequest.catch(() => undefined);
-      return;
+    const controller = new AbortController();
+    const deadline = window.setTimeout(
+      () =>
+        controller.abort(new DOMException("读取最新状态超时", "TimeoutError")),
+      10000,
+    );
+    const pending = (async () => {
+      const requestedProjectId = projectRef.current;
+      const projectsRequest = api.projects(controller.signal);
+      if (inProjectsView()) {
+        setProjects(await projectsRequest);
+        return;
+      }
+      const runtimeRequest = api.runtime(controller.signal);
+      // Observe the concurrent read even when projects fails first.
+      void runtimeRequest.catch(() => undefined);
+      const list = await projectsRequest;
+      setProjects(list);
+      if (inProjectsView()) {
+        await runtimeRequest.catch(() => undefined);
+        return;
+      }
+      const runtimeStatus = await runtimeRequest;
+      setRuntime(runtimeStatus);
+      if (projectRef.current !== requestedProjectId) return;
+      const selected =
+        list.find((item) => item.id === projectRef.current) || (!routeRef.current.project ? list[0] : undefined);
+      if (!selected) {
+        if (routeRef.current.project) throw new Error("项目不存在或不可用。");
+        projectRef.current = "";
+        setProjectChoice("");
+        setOverview(undefined);
+        return;
+      }
+      if (projectRef.current !== selected.id) {
+        projectRef.current = selected.id;
+        setProjectChoice(selected.id);
+      }
+      const data = await domainApi.overview(selected.id, controller.signal);
+      if (projectRef.current === selected.id && data.project.id === selected.id)
+        setOverview(data);
+    })();
+    refreshPending.current = pending;
+    try {
+      await pending;
+    } finally {
+      window.clearTimeout(deadline);
+      if (refreshPending.current === pending) refreshPending.current = null;
     }
-    const runtimeStatus = await runtimeRequest;
-    setRuntime(runtimeStatus);
-    const selected =
-      list.find((item) => item.id === projectRef.current) || list[0];
-    if (!selected) {
-      projectRef.current = "";
-      setProjectId("");
-      setOverview(undefined);
-      return;
-    }
-    if (projectRef.current !== selected.id) {
-      projectRef.current = selected.id;
-      setProjectId(selected.id);
-    }
-    const data = await domainApi.overview(selected.id);
-    if (projectRef.current === selected.id) setOverview(data);
   }, []);
 
   const action: Action = useCallback(
@@ -109,17 +339,28 @@ export default function App() {
       setBusy(true);
       setError("");
       setNotice("");
+      let value: Awaited<ReturnType<typeof operation>> | undefined;
+      let completed = false;
       try {
-        const value = await operation();
-        await refresh();
-        if (success) setNotice(success);
-        return value;
+        value = await operation();
+        try {
+          await refresh(true);
+        } catch (failure) {
+          setError(
+            `操作已提交，读取最新状态失败：${humanError(failure)}。可点击刷新重试读取。`,
+          );
+        }
+        completed = true;
       } catch (failure) {
         setError(humanError(failure));
-        return undefined;
       } finally {
         setBusy(false);
       }
+      // Show completion only after the leave guard has been released.
+      if (completed && success) {
+        setNotice(success);
+      }
+      return completed ? value : undefined;
     },
     [refresh],
   );
@@ -141,8 +382,9 @@ export default function App() {
 
   useEffect(() => {
     localStorage.setItem("learning-os-project", projectId);
-    setSelectedSpaceId("");
     setRunId("");
+    setOverview(undefined);
+    setError("");
     if (!projectId) {
       setOverview(undefined);
       return;
@@ -152,7 +394,12 @@ export default function App() {
     domainApi
       .overview(projectId)
       .then((data) => {
-        if (alive) setOverview(data);
+        if (
+          alive &&
+          projectRef.current === projectId &&
+          data.project.id === projectId
+        )
+          setOverview(data);
       })
       .catch((failure) => {
         if (alive) setError(humanError(failure));
@@ -166,7 +413,9 @@ export default function App() {
   }, [projectId]);
 
   const mode = view === "work" ? "work" : "learning";
-  const spaces = overview?.spaces || [];
+  const currentOverview =
+    overview?.project.id === projectId ? overview : undefined;
+  const spaces = currentOverview?.spaces || [];
   const eligibleSpaces = spaces.filter((space) => {
     if (
       originSession?.projectId === projectId &&
@@ -181,36 +430,27 @@ export default function App() {
     );
   });
   const selectedSpace =
-    eligibleSpaces.find((space) => space.id === selectedSpaceId) ||
-    eligibleSpaces[0];
+    eligibleSpaces.find((space) => space.id === selectedSpaceId);
 
-  useEffect(() => {
-    if (selectedSpace && selectedSpaceId !== selectedSpace.id)
-      setSelectedSpaceId(selectedSpace.id);
-  }, [selectedSpace, selectedSpaceId]);
+  const enterWorkspace = async (next: View) => {
+    if (!projectId) return;
+    try {
+      const data = currentOverview || await domainApi.overview(projectId);
+      if (projectRef.current !== data.project.id) return;
+      const target = data.spaces.find((item) => item.status === "active" &&
+        (next === "work" ? item.capabilities.includes("work") : next === "explore" ? item.capabilities.includes("reading") : item.capabilities.includes("learning")));
+      if (!target) throw new Error("此项目还没有适用于当前入口的 Space，请从项目结构选择或创建。");
+      go({ view: next, project: data.project.id, space: target.id });
+    } catch (failure) { setError(humanError(failure)); }
+  };
 
-  const navigate = (next: View, projectLearning = false) => {
-    if (
-      independentLearning &&
-      (next !== view || projectLearning) &&
-      !learningLeaveGuard.current()
-    )
-      return;
-    if (
-      independentWork &&
-      (next !== view || projectLearning) &&
-      !workLeaveGuard.current()
-    )
-      return;
-    setView(next);
-    if (next === "work") setWorkContext(projectLearning);
-    if (next === "learning") {
-      setLearningContext(projectLearning);
-      localStorage.setItem(
-        "learning-os-learning-context",
-        projectLearning ? "project" : "independent",
-      );
-    }
+  const navigate = (
+    next: View,
+    projectLearning = false,
+    domainGuardChecked = false,
+  ) => {
+    if (projectLearning) { void enterWorkspace(next); return; }
+    if (!go({ view: next }, false, domainGuardChecked)) return;
     setMobileMenu(false);
   };
 
@@ -219,6 +459,7 @@ export default function App() {
     originSpaceId,
     sessionId,
   ) => {
+    if (!navigationGuard.current()) return;
     const origin = await domainApi.overview(originProjectId);
     if (origin.project.status !== "active")
       throw new Error(
@@ -233,49 +474,106 @@ export default function App() {
       throw new Error(
         "来源 Space 尚未启用交互能力；此处仍可只读查看 Session。",
       );
-    setOriginSession({
-      projectId: originProjectId,
-      spaceId: originSpaceId,
-      sessionId,
-    });
-    projectRef.current = originProjectId;
-    setProjectId(originProjectId);
-    setOverview(origin);
-    navigate(
-      originalSpace.capabilities.includes("work") &&
-        !originalSpace.capabilities.includes("learning")
-        ? "work"
-        : "learning",
-      true,
-    );
+    const next: View = originalSpace.capabilities.includes("work") && !originalSpace.capabilities.includes("learning") ? "work" : "learning";
+    const detail = await domainApi.session(sessionId);
+    if (detail.session.project_id !== originProjectId || detail.session.space_id !== originSpaceId)
+      throw new Error("会话不属于指定来源，无法继续讨论。");
+    if (detail.session.status === "paused") await domainApi.resumeSession(detail.session);
+    go({view: next, project: originProjectId, space: originSpaceId, session: sessionId, tab: "session"}, false, true);
   };
+  const routeAddress = JSON.stringify([route.view, route.project, route.space, route.item, route.fromProject, route.fromSpace]);
+  const recentAddress = JSON.stringify(route);
   useEffect(() => {
-    if (originSession && overview?.project.id === originSession.projectId)
-      setSelectedSpaceId(originSession.spaceId);
-  }, [originSession, overview?.project.id]);
+    if (route.view !== "learning" || (!route.item && !route.node && !route.session) || addressError) return;
+    let active = true;
+    const controller = new AbortController();
+    const deadline = window.setTimeout(() => controller.abort(), 10_000);
+    void validateRecentRoute(route, undefined, controller.signal).then(({route: target}) => {
+      if (!active) return;
+      try {
+        const key = "learning-os-recent-learning-v1";
+        const raw = localStorage.getItem(key);
+        const previous = raw && raw.length <= 32768 ? JSON.parse(raw) : [];
+        const rows = Array.isArray(previous) ? previous.flatMap((entry) => {
+          const clean = normalizeRecentRecord(entry);
+          return clean ? [clean] : [];
+        }) : [];
+        const identity = JSON.stringify(target);
+        localStorage.setItem(key, JSON.stringify([{route: target, openedAt: new Date().toISOString()},
+          ...rows.filter((entry) => entry && JSON.stringify(entry.route) !== identity)].slice(0, 8)));
+      } catch { /* Browser storage is optional; business content stays on the server. */ }
+    }).catch(() => undefined).finally(() => window.clearTimeout(deadline));
+    return () => {active = false; window.clearTimeout(deadline); controller.abort();};
+  }, [recentAddress, addressError]);
+  useEffect(() => {
+    let active = true;
+    const validate = async () => {
+      try {
+        if (addressError) throw new Error(addressError);
+        let title: string | undefined;
+        if (route.item) {
+          const item = route.view === "learning" ? await domainApi.learningItem(route.item) : await domainApi.workItem(route.item);
+          title = item.title;
+          if (route.fromProject) {
+            const parent = route.fromSpace ? await domainApi.spaceOverview(route.fromSpace) : await domainApi.overview(route.fromProject);
+            const parentProject = "space" in parent ? parent.space.project_id : parent.project.id;
+            const rows = route.view === "learning" ? parent.learning_items : parent.task_items;
+            if (parentProject !== route.fromProject || !rows.some((entry) => entry.id === route.item))
+              throw new Error("学习或任务内容不属于所指定的浏览来源，请从独立入口打开。");
+          }
+        }
+        if (route.project) {
+          const data = await domainApi.overview(route.project);
+          if (route.space) {
+            const target = data.spaces.find((entry) => entry.id === route.space);
+            if (!target) throw new Error("Space 不属于所指定的项目或已不可用。");
+            if (route.view !== "projects" && !target.capabilities.includes(route.view === "work" ? "work" : route.view === "explore" ? "reading" : "learning"))
+              throw new Error("此 Space 不支持所指定的页面。");
+          } else if (["learning", "work", "explore"].includes(route.view)) throw new Error("页面地址缺少 Space，请从项目结构选择。");
+          if (active) setOverview(data);
+        }
+        if (active) setValidated({address: routeAddress, title});
+      } catch (failure) { if (active) setValidated({address: routeAddress, error: humanError(failure)}); }
+    };
+    void validate();
+    return () => {active = false;};
+  }, [routeAddress, addressError]);
+
+  useEffect(() => {
+    if (
+      routeNotice &&
+      (route.view !== routeNotice.view || route.item !== routeNotice.itemId)
+    ) setRouteNotice(null);
+  }, [route.view, route.item, routeNotice]);
+
+  const itemParent: PageRoute = route.fromProject
+    ? {view: "projects", project: route.fromProject, space: route.fromSpace}
+    : {view};
 
   let content;
   if (view === "settings") {
-    content = <SettingsView action={action} busy={busy} />;
+    content = <SettingsView action={action} busy={busy} onNavigate={(target) => { go(target); }}
+      onOpenRun={(id) => openRun(id, { readOnly: true })} />;
   } else if (view === "projects") {
     content = (
       <Projects
         projects={projects}
-        createdProjectId={createdProjectId}
+        routeProjectId={route.project || ""}
+        routeSpaceId={route.space || ""}
+        onNavigate={(project, space) => go({view: "projects", project: project || undefined, space: space || undefined})}
         refreshKey={projectsRefresh}
+        onManagedChanged={() => refresh(true)}
         action={action}
         busy={busy}
+        onFormSettled={(form) => {
+          if (form) pendingProjectForms.current.delete(form);
+          else editedForm.current = false;
+        }}
         openOrigin={openOrigin}
-        open={(id) => setCreatedProjectId(id)}
+        open={(id) => go({view: "projects", project: id})}
         create={() => setCreating(true)}
-        openLearningItem={(id) => {
-          setLearningOpenItemId(id);
-          navigate("learning", false);
-        }}
-        openWorkItem={(id) => {
-          setWorkOpenItemId(id);
-          navigate("work", false);
-        }}
+        openLearningItem={(id, parent) => go({view: "learning", item: id, fromProject: parent.project, fromSpace: parent.space})}
+        openWorkItem={(id, parent) => go({view: "work", item: id, fromProject: parent.project, fromSpace: parent.space})}
       />
     );
   } else if (independentLearning) {
@@ -286,17 +584,17 @@ export default function App() {
         selectedProjectId={projectId}
         onSelectProject={(id) => setProjectId(id)}
         onCreateProject={() => setCreating(true)}
-        onEnterProject={() => {
-          if (projectId) {
-            setLearningContext(true);
-            localStorage.setItem("learning-os-learning-context", "project");
-            setSelectedSpaceId("");
-          }
-        }}
+        onEnterProject={() => void enterWorkspace("learning")}
         refreshKey={learningRefresh}
         leaveGuard={learningLeaveGuard}
         initialItemId={learningOpenItemId || undefined}
-        onInitialItemHandled={clearLearningOpenItem}
+        routeControlled
+        recentLearning={<RecentLearning onOpen={(target) => go(target)} />}
+        onInitialItemHandled={() => undefined}
+        onItemSaved={(id) => setRouteNotice({view: "learning", itemId: id, message: "学习已保存"})}
+        onItemEdited={() => setRouteNotice(null)}
+        onItemOpened={(id) => go({...route, item: id}, false, true)}
+        onItemClosed={() => go(itemParent, false, true)}
       />
     );
   } else if (independentWork) {
@@ -307,45 +605,58 @@ export default function App() {
         selectedProjectId={projectId}
         onSelectProject={(id) => setProjectId(id)}
         onCreateProject={() => setCreating(true)}
-        onEnterProject={() => {
-          if (projectId) {
-            setWorkContext(true);
-            setSelectedSpaceId("");
-          }
-        }}
+        onEnterProject={() => void enterWorkspace("work")}
         refreshKey={workRefresh}
         leaveGuard={workLeaveGuard}
         initialItemId={workOpenItemId || undefined}
-        onInitialItemHandled={clearWorkOpenItem}
+        routeControlled
+        onInitialItemHandled={() => undefined}
+        onItemSaved={(id) => setRouteNotice({view: "work", itemId: id, message: "任务已保存"})}
+        onItemEdited={() => setRouteNotice(null)}
+        onItemOpened={(id) => go({...route, item: id}, false, true)}
+        onItemClosed={() => go(itemParent, false, true)}
       />
     );
-  } else if (overview && selectedSpace) {
+  } else if (currentOverview && selectedSpace) {
     content = (
       <DomainWorkspace
         key={`${projectId}:${selectedSpace.id}`}
-        project={overview.project}
-        overview={overview}
+        project={currentOverview.project}
+        overview={currentOverview}
         space={selectedSpace}
         mode={mode}
         startTab={
           originSession?.spaceId === selectedSpace.id
             ? "session"
             : view === "explore"
-              ? "reading"
+              ? "resources"
               : undefined
         }
         initialSessionId={
           originSession?.spaceId === selectedSpace.id
             ? originSession.sessionId
-            : undefined
+            : route.session
         }
+        initialSessionReadOnly
+        initialPlanningVersionId={route.mode === "planning" || route.tab === "planning" ? route.version : undefined}
+        initialPracticeId={route.practice}
+        initialNode={route.node && route.version ? {nodeId: route.node, versionId: route.version} : undefined}
+        initialMaterialId={route.material}
+        initialMaterialPath={route.path}
+        routeTab={route.tab}
+        routeMode={route.mode}
+        routeSessionId={route.session}
+        onLocationChange={(change, replace = false) => go({...route, ...change}, replace, true)}
         action={action}
         busy={busy}
         runtime={runtime}
-        openRun={(run: Run | string) =>
-          setRunId(typeof run === "string" ? run : run.id)
-        }
+        openRun={openRun}
+        watchRun={watchRun}
         refresh={refresh}
+        exitGuard={domainExitGuard}
+        leaveGuard={domainLeaveGuard}
+        historyHost={workHistoryHost}
+        onHistoryNavigate={() => setMobileMenu(false)}
       />
     );
   } else if (view === "explore") {
@@ -367,7 +678,9 @@ export default function App() {
     view === "settings"
       ? [{ label: "设置与用量" }]
       : view === "projects"
-        ? [{ label: "项目" }]
+        ? [{ label: "项目", ariaLabel: "返回项目列表", action: () => go({view: "projects"}) },
+          ...(route.project && currentOverview ? [{label: currentOverview.project.title, ariaLabel: "返回项目结构", action: () => go({view: "projects", project: route.project})}] : []),
+          ...(route.space ? [{label: spaces.find((entry) => entry.id === route.space)?.name || "Space"}] : [])]
         : [
             {
               label:
@@ -376,23 +689,95 @@ export default function App() {
                   : view === "explore"
                     ? "Explore"
                     : "Learning",
+              action: () => go({view}),
+              ariaLabel: `返回 ${view === "work" ? "Work" : view === "explore" ? "Explore" : "Learning"} 首页`,
             },
-            ...(!independentEntry && overview
-              ? [{ label: overview.project.title }]
+            ...(!independentEntry && currentOverview
+              ? [{ label: currentOverview.project.title, ariaLabel: "返回项目结构", action: () => go({view: "projects", project: projectId}) }]
               : []),
             ...(!independentEntry && selectedSpace
-              ? [{ label: selectedSpace.name }]
+              ? [{ label: selectedSpace.name, ariaLabel: "返回 Space 结构", action: () => go({view: "projects", project: projectId, space: selectedSpace.id}) }]
               : []),
+            ...(route.item ? [{label: validated?.address === routeAddress ? validated.title || "学习内容" : "正在读取内容"}] : []),
+            ...(route.node ? [{label: "节点学习"}] : route.session ? [{label: "会话"}] : []),
           ];
   const back =
-    view === "settings" || view === "projects" || independentEntry
+    route.item && route.fromProject
+      ? {label: "返回项目 Space", action: () => go(itemParent)}
+      : route.node
+      ? {label: "返回能力地图", action: () => go({...route, node: undefined, version: undefined, session: undefined, practice: undefined, tab: "map"})}
+      : view === "settings" || view === "projects" || independentEntry
       ? undefined
       : selectedSpace
-        ? { label: "返回项目 Space", action: () => navigate("projects") }
+        ? { label: "返回项目 Space", action: () => go({view: "projects", project: projectId, space: selectedSpace.id}) }
         : undefined;
 
+  if (addressError || (validated?.address === routeAddress && validated.error)) {
+    content = <><PageIntro eyebrow="导航" title="无法打开此页面" /><p role="alert" className="error-text">{addressError || validated?.error}</p><button onClick={() => go({view: "learning"})}>返回学习首页</button><button onClick={() => go({view: "projects"})}>返回项目列表</button></>;
+  } else if ((route.item || route.project) && validated?.address !== routeAddress) {
+    content = <p role="status">正在校验并恢复页面…</p>;
+  }
+
+  if (exitState !== "open") {
+    return (
+      <main id="main-content" className="workspace" tabIndex={-1}>
+        <PageIntro
+          eyebrow="LEARNING OS"
+          title={
+            exitState === "stopped"
+              ? "Learning OS 已退出"
+              : "正在退出 Learning OS…"
+          }
+        />
+        <Panel>
+          <p role="status">
+            {exitState === "stopped"
+              ? "Learning OS 已退出，可关闭此页面。"
+              : "正在停止任务并关闭本机服务，请稍候。"}
+          </p>
+          {exitState === "stopped" && <p>再次使用请双击桌面启动脚本。</p>}
+          {exitError && (
+            <div role="alert" className="alert error">
+              {exitError}
+            </div>
+          )}
+          {exitState === "stopping" && exitError && (
+            <button
+              onClick={() => {
+                setExitError("");
+                setExitProbeKey((value) => value + 1);
+              }}
+            >
+              再次检查退出状态
+            </button>
+          )}
+        </Panel>
+      </main>
+    );
+  }
+
   return (
-    <div className="app-shell">
+    <div
+      className={`app-shell ${navigationCollapsed ? "sidebar-collapsed" : ""} ${view === "work" && !independentWork && currentOverview && selectedSpace ? "work-project-shell" : ""}`}
+      inert={exitChecking}
+      onInputCapture={(event) => {
+        // Domain drafts and independent editors have their own authoritative guards.
+        // Conservatively protect the remaining forms, including modal creation forms.
+        const target = event.target as HTMLElement;
+        if (target.closest(".domain-workspace") || target.closest(".sidebar")) return;
+        if (target.closest(".history-search")) return;
+        if (target.closest(".lifecycle-management")) return;
+        if (independentEntry && !creating) return;
+        if (target.matches("input, textarea, select")) {
+          const form = target.closest(".project-structure-form-area form");
+          if (form instanceof HTMLFormElement) {
+            pendingProjectForms.current.add(form);
+            return;
+          }
+          editedForm.current = true;
+        }
+      }}
+    >
       <a className="skip-link" href="#main-content">
         跳到主要内容
       </a>
@@ -405,8 +790,31 @@ export default function App() {
             <h2>Learning OS</h2>
             <span>个人学习与工作空间</span>
           </div>
+          <button
+            className="sidebar-collapse-toggle"
+            type="button"
+            aria-label={navigationCollapsed ? "展开主导航" : "收起主导航"}
+            aria-expanded={!navigationCollapsed}
+            aria-controls="primary-navigation"
+            title={navigationCollapsed ? "展开主导航" : "收起主导航"}
+            onClick={() => {
+              const next = !navigationCollapsed;
+              setNavigationCollapsed(next);
+              setUiPreference("navigationCollapsed", next);
+            }}
+          >
+            <span aria-hidden="true">{navigationCollapsed ? "›" : "‹"}</span>
+          </button>
+          <button
+            className="mobile-drawer-close"
+            type="button"
+            aria-label="关闭导航菜单"
+            onClick={() => setMobileMenu(false)}
+          >
+            <span aria-hidden="true">×</span>
+          </button>
         </div>
-        <nav aria-label="主导航" className="primary-nav">
+        <nav id="primary-navigation" aria-label="主导航" className="primary-nav">
           {(
             [
               { id: "learning", label: "Learning", icon: "learning" },
@@ -420,9 +828,11 @@ export default function App() {
               className={view === item.id ? "active" : ""}
               onClick={() => navigate(item.id)}
               aria-current={view === item.id ? "page" : undefined}
+              aria-label={item.label}
+              title={item.label}
             >
               <Icon name={item.icon} />
-              {item.label}
+              <span className="sidebar-nav-label">{item.label}</span>
             </button>
           ))}
         </nav>
@@ -444,7 +854,9 @@ export default function App() {
             <select
               id="project-select"
               value={projectId}
-              onChange={(event) => setProjectId(event.target.value)}
+              onChange={(event) => {
+                setProjectId(event.target.value);
+              }}
             >
               {!projects.length && !loading && (
                 <option value="">还没有项目</option>
@@ -463,18 +875,7 @@ export default function App() {
                     key={space.id}
                     className={selectedSpace?.id === space.id ? "active" : ""}
                     onClick={() => {
-                      if (independentLearning && !learningLeaveGuard.current())
-                        return;
-                      if (independentWork && !workLeaveGuard.current()) return;
-                      setSelectedSpaceId(space.id);
-                      if (view === "work") setWorkContext(true);
-                      if (view === "learning") {
-                        setLearningContext(true);
-                        localStorage.setItem(
-                          "learning-os-learning-context",
-                          "project",
-                        );
-                      }
+                      go({view, project: projectId, space: space.id});
                     }}
                   >
                     <span>{space.name}</span>
@@ -493,20 +894,41 @@ export default function App() {
                 ))}
                 {!eligibleSpaces.length &&
                   overview?.project.id === projectId && (
-                    <p className="muted">此项目还没有适用于当前视图的 Space。</p>
+                    <p className="muted">
+                      此项目还没有适用于当前视图的 Space。
+                    </p>
                   )}
               </nav>
             )}
           </div>
         )}
+        {view === "work" && !independentWork && currentOverview && selectedSpace && (
+          <div className="work-history-host" ref={setWorkHistoryHost} />
+        )}
         <div className="sidebar-footer">
           <button
             className={view === "settings" ? "active" : ""}
             onClick={() => navigate("settings")}
+            aria-label="设置与用量"
+            title="设置与用量"
           >
             <Icon name="settings" />
-            设置与用量
+            <span className="sidebar-action-label">设置与用量</span>
           </button>
+          <button
+            onClick={() => void exitApplication()}
+            disabled={exitChecking}
+            aria-label={exitChecking ? "正在准备退出" : "退出 Learning OS"}
+            title={exitChecking ? "正在准备退出" : "退出 Learning OS"}
+          >
+            <span aria-hidden="true">⏻</span>
+            <span className="sidebar-action-label">{exitChecking ? "正在准备退出…" : "退出 Learning OS"}</span>
+          </button>
+          {exitError && (
+            <div role="alert" className="alert error">
+              {exitError}
+            </div>
+          )}
           <div className="local-status">
             <span aria-hidden="true" />
             本地个人工作空间
@@ -532,10 +954,10 @@ export default function App() {
               <h2>我的学习</h2>
             ) : independentWork ? (
               <h2>我的任务</h2>
-            ) : overview ? (
+            ) : currentOverview ? (
               <>
-                <h2>{overview.project.title}</h2>
-                <Badge status={overview.project.stage} />
+                <h2>{currentOverview.project.title}</h2>
+                <Badge status={currentOverview.project.stage} />
               </>
             ) : (
               <span>未选择项目</span>
@@ -565,8 +987,11 @@ export default function App() {
           </button>
         </header>
         <main id="main-content" tabIndex={-1}>
-          <Breadcrumbs items={crumbs} back={back} />
-          {error && !independentEntry && (
+          {!(view === "learning" && route.node) && <Breadcrumbs items={crumbs} back={back} />}
+          {routeNotice && route.view === routeNotice.view && route.item === routeNotice.itemId && (
+            <div className="alert success" role="status">{routeNotice.message}</div>
+          )}
+          {error && (!independentEntry || Boolean(projectId)) && (
             <div className="alert error" role="alert">
               <span>{error}</span>
               <button onClick={() => setError("")} aria-label="关闭错误信息">
@@ -582,7 +1007,14 @@ export default function App() {
               </button>
             </div>
           )}
-          {loading && !overview && !independentEntry && view !== "projects" ? (
+          <RunTray runs={watchedRuns} openedId={runId} open={id => openRun(id)}
+            close={() => {setRunId(""); setReadOnlyRunId("");}} action={action} refresh={refresh}
+            streamOwnerId={streamOwnerId} onStatus={updateRunStatus}
+            readOnly={id => view === "settings" || readOnlyRunId === id} />
+          {loading &&
+          !currentOverview &&
+          !independentEntry &&
+          view !== "projects" ? (
             <div className="loading" role="status">
               正在读取项目对象…
             </div>
@@ -597,30 +1029,28 @@ export default function App() {
       {creating && (
         <CreateProject
           busy={busy}
-          close={() => setCreating(false)}
+          close={() => {
+            editedForm.current = false;
+            setCreating(false);
+          }}
           create={async (title, goal) => {
             const created = await action(
               () => api.createProject(title, goal),
               "项目已创建",
             );
             if (created) {
+              editedForm.current = false;
               setCreating(false);
               if (viewRef.current === "projects") {
-                setCreatedProjectId(created.id);
+                go({view: "projects", project: created.id}, false, true);
               } else {
-                setProjectId(created.id);
-                navigate("learning", true);
+                setProjectChoice(created.id);
+                const spaces = await domainApi.spaces(created.id);
+                const target = spaces.find((entry) => entry.capabilities.includes("learning"));
+                if (target) go({view: "learning", project: created.id, space: target.id}, false, true);
               }
             }
           }}
-        />
-      )}
-      {runId && (
-        <RunPanel
-          runId={runId}
-          action={action}
-          close={() => setRunId("")}
-          refresh={refresh}
         />
       )}
     </div>
@@ -684,7 +1114,9 @@ function CreateProject({
 
 function Projects({
   projects,
-  createdProjectId,
+  routeProjectId,
+  routeSpaceId,
+  onNavigate,
   refreshKey,
   open,
   create,
@@ -692,26 +1124,29 @@ function Projects({
   openWorkItem,
   action,
   busy,
+  onFormSettled,
   openOrigin,
+  onManagedChanged,
 }: {
   projects: Project[];
-  createdProjectId: string;
+  routeProjectId: string;
+  routeSpaceId: string;
+  onNavigate: (projectId: string, spaceId?: string) => void;
   refreshKey: number;
   open: (id: string) => void;
   create: () => void;
-  openLearningItem: (id: string) => void;
-  openWorkItem: (id: string) => void;
+  openLearningItem: (id: string, parent: {project: string; space?: string}) => void;
+  openWorkItem: (id: string, parent: {project: string; space?: string}) => void;
   action: Action;
   busy: boolean;
+  onFormSettled: (form?: HTMLFormElement) => void;
   openOrigin: OpenOriginSession;
+  onManagedChanged: () => Promise<void>;
 }) {
-  const [selectedProjectId, setSelectedProjectId] = useState(
-    () => localStorage.getItem("learning-os-project-structure") || "",
-  );
-  const [selectedSpaceId, setSelectedSpaceId] = useState(
-    () => localStorage.getItem("learning-os-space-structure") || "",
-  );
+  const selectedProjectId = routeProjectId;
+  const selectedSpaceId = routeSpaceId;
   const [spaces, setSpaces] = useState<Space[]>([]);
+  const [spacesProjectId, setSpacesProjectId] = useState("");
   const [loadingSpaces, setLoadingSpaces] = useState(false);
   const [spacesError, setSpacesError] = useState("");
   const [creatingSpace, setCreatingSpace] = useState(false);
@@ -727,17 +1162,34 @@ function Projects({
   const [lifecycleImpact, setLifecycleImpact] = useState<LifecycleImpact>();
   const [lifecycleLoading, setLifecycleLoading] = useState(false);
   const [lifecycleError, setLifecycleError] = useState("");
+  const [managing, setManaging] = useState<{kind: "project"; item: Project} | {kind: "space"; item: Space}>();
+  const spacesRequestEpoch = useRef(0);
+  const requestedProjectId = useRef(selectedProjectId);
+  requestedProjectId.current = selectedProjectId;
   const selectedProject = projects.find(
     (project) => project.id === selectedProjectId,
   );
-  const selectedSpace = spaces.find((space) => space.id === selectedSpaceId);
+  const currentSpaces = spacesProjectId === selectedProjectId ? spaces : [];
+  const selectedSpace = currentSpaces.find(
+    (space) => space.id === selectedSpaceId && space.project_id === selectedProjectId,
+  );
+  const spaceContextPending = Boolean(
+    selectedProject && selectedSpaceId &&
+      (spacesProjectId !== selectedProjectId || loadingSpaces),
+  );
+  const spaceContextMissing = Boolean(
+    selectedProject && selectedSpaceId && !selectedSpace && !spaceContextPending,
+  );
+  const contentScopeReady = Boolean(
+    selectedProject && (!selectedSpaceId || selectedSpace),
+  );
 
   useEffect(() => {
     let active = true;
     setAssociatedItems([]);
     setAssociatedTasks([]);
     setAssociationsError("");
-    if (!selectedProject) return;
+    if (!selectedProject || (selectedSpaceId && !selectedSpace)) return;
     setAssociationsLoading(true);
     const request = selectedSpace
       ? domainApi.spaceOverview(selectedSpace.id)
@@ -757,59 +1209,47 @@ function Projects({
     return () => {
       active = false;
     };
-  }, [refreshKey, contentRefresh, selectedProject?.id, selectedSpace?.id]);
+  }, [refreshKey, contentRefresh, selectedProject?.id, selectedSpaceId, selectedSpace?.id]);
 
   const loadSpaces = useCallback(async (projectId: string) => {
+    const requestEpoch = ++spacesRequestEpoch.current;
+    setSpacesProjectId(projectId);
+    setSpaces([]);
     setLoadingSpaces(true);
     setSpacesError("");
     try {
       const result = await domainApi.spaces(projectId);
-      setSpaces(result);
+      if (requestEpoch === spacesRequestEpoch.current && requestedProjectId.current === projectId) {
+        setSpaces(result.filter((space) => space.project_id === projectId));
+      }
     } catch (failure) {
-      setSpacesError(humanError(failure));
+      if (requestEpoch === spacesRequestEpoch.current && requestedProjectId.current === projectId)
+        setSpacesError(humanError(failure));
     } finally {
-      setLoadingSpaces(false);
+      if (requestEpoch === spacesRequestEpoch.current && requestedProjectId.current === projectId)
+        setLoadingSpaces(false);
     }
   }, []);
 
   useEffect(() => {
-    if (createdProjectId) {
-      setSelectedProjectId(createdProjectId);
-      setSelectedSpaceId("");
-      localStorage.setItem("learning-os-project-structure", createdProjectId);
-      localStorage.removeItem("learning-os-space-structure");
-    }
-  }, [createdProjectId]);
-
-  useEffect(() => {
     if (!selectedProject) {
+      spacesRequestEpoch.current++;
       setSpaces([]);
+      setSpacesProjectId("");
+      setLoadingSpaces(false);
       return;
     }
     localStorage.setItem("learning-os-project-structure", selectedProject.id);
     void loadSpaces(selectedProject.id);
-  }, [loadSpaces, refreshKey, selectedProject]);
-
-  useEffect(() => {
-    if (
-      selectedSpaceId &&
-      !spaces.some((space) => space.id === selectedSpaceId)
-    ) {
-      setSelectedSpaceId("");
-      localStorage.removeItem("learning-os-space-structure");
-    }
-  }, [selectedSpaceId, spaces]);
+    return () => { spacesRequestEpoch.current++; };
+  }, [loadSpaces, refreshKey, selectedProject?.id]);
 
   const selectProject = (projectId: string) => {
-    setSelectedProjectId(projectId);
-    setSelectedSpaceId("");
-    localStorage.setItem("learning-os-project-structure", projectId);
-    localStorage.removeItem("learning-os-space-structure");
+    onNavigate(projectId);
   };
 
   const selectSpace = (spaceId: string) => {
-    setSelectedSpaceId(spaceId);
-    localStorage.setItem("learning-os-space-structure", spaceId);
+    onNavigate(selectedProjectId, spaceId);
   };
 
   const createSpace = async (name: string, capabilities: string[]) => {
@@ -824,6 +1264,7 @@ function Projects({
       });
       setSpaces((current) => [...current, created]);
       setCreatingSpace(false);
+      onFormSettled();
     } catch (failure) {
       setSpaceError(humanError(failure));
     } finally {
@@ -857,16 +1298,22 @@ function Projects({
         }
         actions={
           selectedSpace ? (
-            <button onClick={() => selectSpace("")}>返回项目结构</button>
+            <><button onClick={() => selectSpace("")}>返回项目结构</button>
+              <button onClick={() => setManaging({kind: "space", item: selectedSpace})}>管理 Space</button></>
           ) : selectedProject ? (
             <>
               <button onClick={() => selectProject("")}>返回项目列表</button>
-              <button onClick={() => void loadLifecycleImpact()} disabled={lifecycleLoading}>
+              <button onClick={() => setManaging({kind: "project", item: selectedProject})}>管理项目</button>
+              <button
+                onClick={() => void loadLifecycleImpact()}
+                disabled={lifecycleLoading}
+              >
                 {lifecycleLoading ? "读取影响中…" : "查看生命周期影响"}
               </button>
               <button
                 className="primary"
                 onClick={() => setCreatingSpace(true)}
+                disabled={selectedProject.lifecycle_state !== undefined && selectedProject.lifecycle_state !== "active"}
               >
                 新建 Space
               </button>
@@ -894,10 +1341,16 @@ function Projects({
           {spaceError}
         </div>
       )}
-      {lifecycleError && <div className="alert error" role="alert">{lifecycleError}</div>}
+      {lifecycleError && (
+        <div className="alert error" role="alert">
+          {lifecycleError}
+        </div>
+      )}
       {lifecycleImpact && selectedProject && (
         <Panel title="Lifecycle Dependency Graph / 删除影响预览">
-          <p className="muted">摘要只读，用于后续确认时检测预览是否过期；本次不会归档、删除或修改文件。</p>
+          <p className="muted">
+            摘要只读，用于后续确认时检测预览是否过期；本次不会归档、删除或修改文件。
+          </p>
           <div className="card-meta">
             <span>节点 {lifecycleImpact.nodes.length}</span>
             <span>关系 {lifecycleImpact.edges.length}</span>
@@ -905,17 +1358,25 @@ function Projects({
             <span>Run {lifecycleImpact.runs.length}</span>
             <span>Usage {lifecycleImpact.usage.length}</span>
           </div>
-          <p className="tiny">dependency_digest：<code>{lifecycleImpact.dependency_digest}</code></p>
+          <p className="tiny">
+            dependency_digest：<code>{lifecycleImpact.dependency_digest}</code>
+          </p>
           {lifecycleImpact.blockers.length ? (
             <div className="alert error" role="alert">
               {lifecycleImpact.blockers.map((blocker) => (
-                <div key={`${blocker.code}:${blocker.id}`}>{blocker.code} · {blocker.reason}</div>
+                <div key={`${blocker.code}:${blocker.id}`}>
+                  {blocker.code} · {blocker.reason}
+                </div>
               ))}
             </div>
-          ) : <p className="muted">当前没有检测到活动 Run、待审批或未审成果阻断。</p>}
+          ) : (
+            <p className="muted">
+              当前没有检测到活动 Run、待审批或未审成果阻断。
+            </p>
+          )}
         </Panel>
       )}
-      {selectedProject && !selectedSpace && (
+      {selectedProject && !selectedSpaceId && (
         <Panel
           title="Project Space"
           actions={
@@ -932,12 +1393,13 @@ function Projects({
             <div className="loading" role="status">
               正在读取 Space…
             </div>
-          ) : spaces.length ? (
+          ) : currentSpaces.length ? (
             <div className="project-grid">
-              {spaces.map((space) => (
+              {currentSpaces.map((space) => (
                 <Panel className="space-card" key={space.id}>
                   <div className="card-meta">
                     <Badge status={space.status} />
+                    {space.lifecycle_state && space.lifecycle_state !== "active" && <span>{space.lifecycle_state === "archived" ? "已归档" : "已标记删除"}</span>}
                     <span>
                       {space.preset === "custom"
                         ? "自定义 Space"
@@ -956,6 +1418,7 @@ function Projects({
                   >
                     进入 Space {space.name}
                   </button>
+                  <button onClick={() => setManaging({kind: "space", item: space})}>管理 Space</button>
                 </Panel>
               ))}
             </div>
@@ -965,6 +1428,14 @@ function Projects({
             </Empty>
           )}
         </Panel>
+      )}
+      {spaceContextPending && (
+        <p role="status">正在验证当前 Project 与 Space…</p>
+      )}
+      {spaceContextMissing && (
+        <div role="alert" className="alert error">
+          当前 Space 不属于此 Project，或已不可用。请从项目结构重新选择。
+        </div>
       )}
       {selectedSpace && (
         <Panel title={selectedSpace.name}>
@@ -1001,11 +1472,12 @@ function Projects({
           action={action}
           busy={busy}
           refreshKey={contentRefresh}
+          onFormSettled={onFormSettled}
           onChanged={() => setContentRefresh((value) => value + 1)}
           openOrigin={openOrigin}
         />
       )}
-      {selectedProject && (
+      {contentScopeReady && selectedProject && (
         <SharedContentPanel
           key={`${selectedProject.id}:${selectedSpace?.id || "project"}`}
           project={selectedProject}
@@ -1013,11 +1485,12 @@ function Projects({
           action={action}
           busy={busy}
           refreshKey={contentRefresh + refreshKey}
+          onFormSettled={onFormSettled}
           onChanged={() => setContentRefresh((value) => value + 1)}
           openOrigin={openOrigin}
         />
       )}
-      {selectedProject && (
+      {contentScopeReady && selectedProject && (
         <Panel title="关联学习内容">
           {associationsError ? (
             <div className="alert error" role="alert">
@@ -1038,7 +1511,7 @@ function Projects({
                   <button
                     className="quiet"
                     aria-label={`在 Learning 中打开 ${item.title}`}
-                    onClick={() => openLearningItem(item.id)}
+                    onClick={() => openLearningItem(item.id, {project: selectedProjectId, space: selectedSpaceId || undefined})}
                   >
                     在 Learning 中打开
                   </button>
@@ -1050,7 +1523,7 @@ function Projects({
           )}
         </Panel>
       )}
-      {selectedProject && (
+      {contentScopeReady && selectedProject && (
         <Panel title="关联任务">
           {associationsError ? (
             <div className="alert error" role="alert">
@@ -1071,7 +1544,7 @@ function Projects({
                   <button
                     className="quiet"
                     aria-label={`在 Work 中打开 ${task.title}`}
-                    onClick={() => openWorkItem(task.id)}
+                    onClick={() => openWorkItem(task.id, {project: selectedProjectId, space: selectedSpaceId || undefined})}
                   >
                     在 Work 中打开
                   </button>
@@ -1083,12 +1556,13 @@ function Projects({
           )}
         </Panel>
       )}
-      {projects.length ? (
+      {!selectedSpaceId && projects.length ? (
         <div className="project-grid">
           {projects.map((project) => (
             <Panel key={project.id}>
               <div className="card-meta">
                 <Badge status={project.stage} />
+                {project.lifecycle_state && project.lifecycle_state !== "active" && <span>{project.lifecycle_state === "archived" ? "已归档" : "已标记删除"}</span>}
                 <span>本地项目</span>
               </div>
               <h2>{project.title}</h2>
@@ -1102,10 +1576,12 @@ function Projects({
               >
                 查看结构
               </button>
+              <button onClick={() => setManaging({kind: "project", item: project})}>管理项目</button>
+              <button onClick={() => selectProject(project.id)}>管理 Space</button>
             </Panel>
           ))}
         </div>
-      ) : (
+      ) : !selectedSpaceId && (
         <Empty
           title="还没有项目"
           action={
@@ -1120,10 +1596,19 @@ function Projects({
       {creatingSpace && (
         <CreateSpace
           busy={savingSpace}
-          close={() => setCreatingSpace(false)}
+          close={() => {
+            onFormSettled();
+            setCreatingSpace(false);
+          }}
           create={createSpace}
         />
       )}
+      {managing && <LifecycleManagement target={managing} close={() => {onFormSettled(); setManaging(undefined);}}
+        onChanged={async () => {
+          await onManagedChanged();
+          if (selectedProjectId) await loadSpaces(selectedProjectId);
+          setContentRefresh(value => value + 1);
+        }} />}
     </>
   );
 }

@@ -1,5 +1,81 @@
 # Learning OS Technical Architecture v0.3
 
+## v0.3.3 版本入口责任（2026-10-30）
+
+`scripts/v033_environment.py` 只读核对本工作区既有 B2 验收记录、目录边界和数据库/当前迁移 head，输出无凭据绑定；它不承担迁移、服务状态机或第二套 Settings。`start-v033.ps1` 将该绑定传给原 `start.ps1`，只修改并恢复当前进程环境；桌面通过原 `start-desktop.ps1` 的白名单参数复用失败弹窗，默认旧行为保持。独立安装器只写新名字的桌面入口，碰撞时保留已有文件并拒绝覆盖。
+
+当前 API/Worker 使用既有 B2 0018 库及 loopback 18770；可选 Vite 使用 5183 并明确代理到 18770。缺少显式 API 地址时，Vite serve 拒绝启动；build 不要求运行中的 API，Playwright 保持其自有隔离地址。旧正式 8000/0015 与本目录 0017 合成基线不参与此入口，不因新增入口自动迁移或复制。控制凭据、Run Bearer、预算、沙箱和原业务责任不变。
+
+
+﻿## v0.3.3 B2 资料库实现边界（2026-10-25；技术完成，待统一验收）
+
+`materials/library.py` 持有上传限额、内容分类、路径/类型/密文校验、原始文件与不可变结果路径、目录 hash 和 manifest 规则；`materials/access.py` 持有所有读取门控与安全 DTO；`materials/b2_router.py` 只编排 upload/library/document/original/parse/receipt/lifecycle/node-link。`runtime/material_handler.py` 在 Worker 内执行本机 `material_parse`，先用 manifest 复核原件哈希，再写不可变 JSON；不经过模型 Gateway。
+
+原件和结果进入 lifecycle 文件图、依赖 digest 和备份合同。Material 删除/恢复复用 ContentLifecycle；删除只关闭正文读取，不删除原件、结果、节点链接和幂等回执。Work Coding/Apply 对 `source_path=upload:*` 明确拒绝，避免把 reading 扩大为 source-write。B2 不改变既有 Space/Project 所有权和 worker 调度，只新增非模型 Run kind 与四张 B2 表。
+
+## v0.3.1 F2/F3 责任边界（2026-10-18）
+
+practices/service.py负责Practice归属与原出题目标快照；runtime/practice_handlers.py复用Gateway/Worker生成问题和文本评阅。queue/handlers仅增加用途分派，不改变沙箱或执行授权。NodePractice.tsx及现有DomainWorkspace/LearningNode消费真实Run和持久化答案；导航新增稳定practice ID，深链接刷新只读恢复，不自动新建Session/调用模型。
+
+lifecycle/sessions.py持有Session生命周期唯一转换和影响检查，原content_sharing与sessions/router委派。LifecycleManagement.tsx连接原Project/Space接口及Session管理；HistoryCenter展示元数据，后端决定可读/可继续。没有依赖升级、领域重构或新数据库结构；当前0015不因本批变化。最终本机同步和技术验证见VERIFICATION最新记录，产品验收仍由用户决定。
+
+
+## v0.3.1 U2–U6 当前实现状态（2026-10-16）
+
+U2设置/历史投影、U3侧栏折叠、U4聊天Run状态、U5-A节点资料面板与U5-B对话时间轴均已实现并按授权纳入一个统一产品验收门，尚待用户实际体验。U4只增加对既有持久化`RunEvent(type=text_delta)`的布尔存在投影；不返回事件payload、不伪称思考或工具阶段。U5-A新增节点资料表及节点级CRUD，U5-B在现有非虚拟消息列表旁加入基于稳定Message ID的定位控件；没有重构Gateway、消息存储或三栏Work布局。
+
+当前仓库及正式`data/learning.db`迁移head均为`20261016_0015_node_resources`；U5-A经独立授权完成正式切换，F1也已受控同步。旧U2–U6开发阶段的0014及未同步记录仅适用于当时，不代表当前状态；F2/F3的同步以本轮验证记录为准。
+
+## v0.3.1 U1 页面导航责任（2026-10-15；用户已验收 2026-10-16）
+
+`web/src/navigation.ts` 是页面地址解析和 History API 的唯一责任：查询字段白名单、对象 ID 格式、上下文组合校验、push/replace/popstate 及离开拒绝后的历史协调。App 根据地址验证项目/Space/独立条目与来源，再传给原页面；同 Space 内 tab/node/session 改变不卸载整个 DomainWorkspace。Projects 选择、独立编辑器外部恢复和 DomainWorkspace 局部位置回调消费同一地址，不新增路由依赖或业务对象模型。`RecentLearning.tsx` 只读验证已有内容，有限本浏览器记录只含 route/openedAt，避免用有初始化副作用的 Space graph GET 校验最近入口。
+
+普通地址恢复只读；显式“在来源继续”先校验原归属，再沿用 paused resume，许可不绑定为永久 Session ID 偏好。旧 `type:node` 焦点在 serialization 的纯解析责任转换为 `kind` 输出；freeze_context 复用解析后保留原验证和快照流程，GET 不调用冻结或写历史。无 Schema/迁移、网关重构、启动器或沙箱变更；正式同步与后端重启另获授权。
+
+## v0.3.1 U2 历史与设置（2026-10-16；纳入统一验收）
+
+`Settings.tsx`按“历史与运行记录、模型与API、执行环境、通用偏好”分区。历史由`HistoryCenter.tsx`消费新增只读`GET /history`；服务端`history/router.py`和`history/service.py`把现有LearningGraph、Session、Task、ExecutionRun与project可见Artifact投影成有界响应，不建历史模型、不改生命周期/归属合同。`get_default_workspace()`只读取得迁移已建立的默认Workspace，不因GET初始化身份。
+
+API复用现有Workspace/生命周期过滤与列级`load_only`，避免加载Run结果等正文；游标绑定筛选上下文。历史搜索输入从App通用未保存业务表单守卫排除，以便导航来源页面而不弹错的草稿确认。History页面每次请求全量收集对象，再内存筛选/排序/分页；合成小样本约30ms，但不代表大数据性能。没有新增表、迁移、配置来源或模型网关状态机。历史Run在Settings上下文只读打开现有RunPanel，并隐藏取消/审批/Apply操作。
+
+## v0.3.1 U3 侧栏与偏好（2026-10-16；纳入统一验收）
+
+全局左栏折叠为图标rail，窄屏继续使用原抽屉；Work右侧讨论收起但保留组件身份、Session、编辑草稿和滚动读位。偏好使用版本化UI设置并兼容旧右栏key，不复用模型配置。短屏/窄屏响应式布局在CSS与Playwright中覆盖。
+
+## v0.3.1 U4 聊天状态与停止（2026-10-16；纳入统一验收）
+
+Learning Tutor、Work主聊天和辅助讨论复用`ChatRunStatus`与既有Run取消/观察。queued/running分别说明排队和等待；只有持久化真实`text_delta`存在时显示生成。chat Run没有可信工具事件，不显示工具执行状态；失败/取消/中断可读，明确重新发送创建新request_id，ACK不确定的同一提交则沿用原request_id。不称模型内部思考，不重构Gateway，不增加Run状态机或Schema。
+
+## v0.3.1 U5-A/U5-B 学习资料与对话定位（2026-10-16；纳入统一验收）
+
+节点资料表按稳定node_id关联；URL不由后端抓取，iframe使用不透明来源的严格sandbox和始终可见的外部打开。首次默认折叠；布局/比例/选中项偏好写入节点级localStorage，链接仍以数据库为真源。折叠不卸载Tutor。
+
+时间轴从已有user Message生成轮次，依据data-message-id滚动定位；20轮逐条展示，超过40轮按连续组压缩并可从组内选择，提示词预览仅直接读已有消息文本。当前消息列表没有虚拟化/分页，定位更新不自动滚动到底部；全量长对话性能边界仍需在统一验收中体验。
+
+## Work R1 前端草稿与运行观察（2026-10-14）
+
+目标草稿由 useProposalRequestDraft 复用 sessions 的 message_composer/proposal_request CAS 接口；DomainWorkspace 负责用户选择保存会话及材料可选的 Proposal 输入，不改变后端授权。App 将提交登记和主动展开区分；RunStatus/useRunMonitor 在详情关闭时继续读取运行状态，RunPanel 复用同一观察结果。观察最多一个 SSE、两个短 Run/Artifact 读取，单请求 10 秒；事件缓存最多 256 条/256 KiB，截断提示可从持久化历史重读，终态摘要保留最近八个及当前打开详情。活动/待审批/待审阅状态保留，不让 UI 裁剪改变领域事实。
+
+共享项目/Runtime/overview 刷新合并并发读取，10 秒取消停滞请求，核对当前项目 ID 后才展示目标编辑器或应用 overview；Project B 加载时不能保存到 A。写入 ACK 与读取失败分开，Run 一收到 ACK 即登记，失败读取不重放写入。退出仍沿用原生命周期协议。R1 仅前端和现有接口消费；R2 组合方式见下，不改服务进程、沙箱、模型预算、数据库或 Session 生命周期。
+
+## Work R2 三栏组合（2026-10-15）
+
+App 提供已有左栏的历史挂载点与固定高度外壳；DomainWorkspace 通过 React portal 将自己负责的 Work Space 历史放入左栏，保留主会话、领域动作与原页签。WorkDiscussion 独立管理辅助 Session 的读取、CAS 草稿、发送、轮询和离开保护；收起不卸载编辑状态，隐藏时暂停消息轮询。主辅共用既有接口，但 ID 不同且恢复时校验 Project/Space。辅助消息发送的不确定响应重试复用同一 request_id；新建会话响应完全丢失仍无幂等保证，不自动重放创建。
+
+localStorage 仅记按 Project/Space 区分的主辅 Session ID 与展开偏好，不保存正文或凭据；刷新恢复只读，不隐式恢复暂停会话。主会话显式历史打开保留原恢复语义，辅助暂停历史单独恢复。异步加载可取消并限制 10 秒，序列守卫拒绝过期读取；主辅提交选择前读取对方同步 ID，避免并发选择同一 Session 后清空草稿。发送使此前主轮询失效，保存/发送期间跳过新轮询；保存响应保留之后输入，失败不覆盖文本。父工作区导航/退出调用主辅保护，运行观察复用 R1，辅助面板不承担进程或执行授权。未新增后端模型、Schema、Session 类型或 API。
+
+## R1 模型调用总时限（2026-10-15）
+
+R1 的 2026-10-15 补修获单独授权扩展到 `model_gateway/service.py`：非流式响应使用 asyncio 总超时，流式的响应头与每次读取共用绝对期限（180 秒）；超时上下文在 yield 前退出，避免生成器暂停时的定时取消传播给消费者。终态事件后关闭上游连接，不等 EOF。期限不改变预算或费用释放规则，取消与未知用量继续复用既有结算；不新增表、迁移或领域状态。DomainWorkspace 空材料入口复用已有 reading 页签，不增加材料模型或另建导入路径。
+
+## 本机服务启动与退出（2026-10-14）
+
+`scripts/start.ps1` 保留固定基础 CPython + 项目 venv 启动合同；桌面入口使用隐藏 PowerShell 调用 `start-desktop.ps1` 的 Detached 模式。`serve.py` 持有本数据目录的 OS 文件锁，在受保护 `control/launcher` 发布实例 UUID、API/Worker/启动器 PID 与创建时间；重复启动须同时验证注册身份、管理 API 的实例身份和 Worker 存活。占用端口或无有效实例时失败关闭，不按端口/进程名终止其他程序。
+
+`runtime/processes.py` 持有真实进程句柄并核对创建时间，持续收集可确认的后代，排除快照后 PID 复用；已观察的短命父进程退出后，仍依据其退出时间识别子进程。退出先关闭新写入、提交既有 Run 取消，再由 Worker 完成清理，API 最后停止，启动器对持有的所属句柄限时清理并对账。`api_service.py` 使用原 uvicorn 生命周期；队列复用现有相关 Task/Practice/Approval 收尾，不新增数据库表、迁移或领域状态机。日志和信号仅位于私有控制目录。
+
+不增加 Windows Job，不改变原生沙箱、浏览器管理认证、Run Bearer、预算或日常 Codex 配置。浏览器由系统打开并由用户关闭。完全脱离且未被观察到的祖先链、启动器被外力强杀和系统断电不属于已验证退出保证；正常原生执行、已观察短命父进程和重复启动/退出/重启有真实证据，详见验证记录。
+
 2026-10-12 当前状态：S1–S6 技术实施与正式切换已有记录，源码和正式库 head 为 `20261012_0014_content_lifecycle`。本轮生命周期访问、错误脱敏、最终删除摘要缺陷已修复并自动验证，待最终用户产品验收；2026-10-13 用户授权重启正式 8000 的 API/Worker，当前已加载本轮补丁与新前端构建；实际启动证据见验证记录。模型事实见 [DOMAIN_MODEL.md](DOMAIN_MODEL.md)，接口见 [API_CONTRACT.md](API_CONTRACT.md)，运行证据见 [VERIFICATION.md](VERIFICATION.md)，授权/停止点见[活动计划](superpowers/plans/2026-10-09-v0.3-domain-upgrade.md)。
 
 ## 当前访问与错误责任边界
@@ -10,7 +86,7 @@
 
 Worker 在保存 Run.error 前使用现有 `security.py` 脱敏，保留异常类型和诊断；`serialization.py` 对旧 Run.error/RunEvent 的响应副本再保护。AppError 和校验错误响应也脱敏。历史数据库不会因读取而改写。
 
-真实 Python/Coder/Apply 继续禁用；三缺陷修复批次没有付费模型调用或 Gateway 预算实现变更。2026-10-13 按用户授权重启正式 API/Worker 供验收，启动检查未触发模型调用。原隔离验收示例没有 Worker 和密钥；公开发布、永久 GC、完整跨关联 Project 掌握矩阵及 Memory 重设计仍属后续范围。
+2026-10-13 C 批次已把验收后的 Windows 启动链和前端同步到正式 8000，原生离线/L0/联网探测通过、正式手工 Python 页面链已验证，execution_enabled=true；真实收费 Coding/Apply 未验证，C 产品验收待用户确认。本批没有 Schema/Gateway/预算规则变化或收费模型调用；历史行和关联文件对账保留。公开发布、永久 GC、完整跨关联 Project 掌握矩阵及 Memory 重设计仍属后续范围。
 
 ## S0 架构决策与历史调查边界（2026-10-10）
 
@@ -68,9 +144,11 @@ Codex 使用 Learning OS 独立配置和绑定 Run 的临时凭据连接本地 G
 
 练习通过 command/exec 在 scratch 目录执行固定 Python argv，默认禁止网络、限制输出与时长；HTTP/API 练习可显式授权网络。Work 在独立任务副本中执行，默认允许网络，可在启动前关闭；文件权限仍由 L0/L1 控制。网络选择作为严格布尔值保存到 Run，后续审批只允许已有授权范围，不追加宿主目录权限。禁止调用不带沙箱的 process/spawn。
 
-Windows 默认显式使用 MXC，保留严格读取隔离；受保护的工作区外文件不因网络授权而可读。工具所需的 Python、PowerShell 和 Windows 运行目录仅给予读取权限。启动环境保留 Windows 平台目录变量，排除模型密钥；PowerShell 使用只根植于任务副本的进程内 PSDrive，避免读取父目录。执行器关闭额外 Agent、Apps 和搜索工具。程序不会自动设置系统用户、防火墙规则或退回无隔离执行。
+Windows 默认显式使用 MXC。普通路径广泛只读，Learning OS 正式 data、backend/data、当前配置 data、项目与任务 .env、用户 .codex 及显式 CODEX_HOME 拒读；当前 scratch 任务是私有 data 中唯一的按 L0 读/L1 写例外，不能以控制目录、scratch 总目录或私有目录祖先作为任务根。数据库/WAL/SHM、DPAPI 密钥、浏览器控制凭据和备份均留在拒读范围。网络授权不扩展文件权限。启动环境保留 Windows 平台目录变量，排除模型密钥；Run Bearer 仅交给可信 App Server，不传给 task。PowerShell 使用只根植于任务副本的进程内 PSDrive。执行器关闭额外 Agent、Apps 和搜索工具，不自动设置系统用户、防火墙规则或退回无隔离执行。
 
-原生探测分别验证离线和联网策略，包含 Python、PowerShell、工作区正向读写及越界拒绝；联网额外验证 localhost 与 HTTPS。联网检查失败不会关闭已通过的离线模式。探测与执行器、运行目录及策略指纹绑定并限制 24 小时有效期。权限不能靠 Prompt 保证，未验证的模式停用。
+原生探测验证离线、L0 只读和联网策略，包含 Python、PowerShell、普通文件读取、私有目录/单文件拒读、任务写入边界、环境过滤及目录外拒写；联网额外验证 localhost、HTTPS 与无管理凭据时 API 返回 401。哨兵均为合成文件，不读取真实私有正文。离线和 L0 通过后才启用离线，联网失败不关闭已通过的离线。指纹包含执行器、Python 基础路径/venv/版本/Windows token 状态、运行目录、文件策略及策略版本，有效期 24 小时。旧启动或策略探测不复用。
+
+项目入口 start.ps1 根据现有 pyvenv.cfg 找到基础解释器，使用进程内 __PYVENV_LAUNCHER__ 保留现有 venv 依赖，避免 CPython venv redirector 的 Job 使 MXC 启动失败。该内部约定仅验证 CPython 3.11.4；runtime/python_launch.py 在业务启动前校验版本、路径、依赖来源与 Windows token，serve.py 对 API/Worker 子进程使用同一合同。它只启动可信服务；任务执行仍只有原生沙箱 command/exec。环境设置不写全局，版本或依赖变化失败关闭。serve.py 在 Ctrl+C/异常时清理所属服务进程树；不据此承诺宿主断电或强杀父进程时的同等行为。B-W 隔离接入获认可后，C 按另行授权同步正式启动与前端；不同部署上下文须重新验证指纹。
 
 同一项目最多一个活动写 Run，SSE 事件持久化；Worker 崩溃后活动 Run 标为 interrupted，不自动重放副作用。执行成功 → awaiting_review，用户验收后 Task → done。验收应用文件前校验原始哈希，冲突拒绝覆盖；修改文件备份并可回滚。
 
@@ -79,3 +157,16 @@ Windows 默认显式使用 MXC，保留严格读取隔离；受保护的工作�
 ## 验证
 
 使用真实临时 SQLite 测业务规则，仅在服务边界替换模型和 Codex。真实 DeepSeek 与 Windows 沙箱另外运行集成检查，未通过不得以模拟测试宣称通过。原生沙箱不提供容器级 CPU/内存隔离。
+
+## v0.3.2 实施边界（2026-10-24；待统一人工验收）
+
+现有 React/FastAPI/SQLite/Worker/Gateway 栈保持。LearningWorkspace 唯一负责节点分屏与界面偏好；NodeResourcePanel 只呈现安全外链，LearningMap 使用真实 GraphVersion 边，纯布局上限200节点/500边。LearningPlanner 消费 learning/planning.py 的工作区 CAS、不可变候选和历史会话绑定，讨论继续复用原 Session/Message/Draft；候选生成冻结最多40条已保存讨论、合计32000字符，截断显式记录，未发送草稿不入上下文。
+
+practices/interaction.py 负责受限练习状态、确定性检查和建议决策，practice_interaction_handler 通过既有 Worker/Gateway 生成协作结果。CodeMirror 仅编辑练习内部文本，无文件系统或编译权限；建议按基线修订及文件hash显式接受，不触及正式项目文件。私有 grading 独立保存，公开 API、Run/SSE及协作模型上下文不返回答案。历史仍由 history/service.py 投影，不新建历史状态机。
+
+冻结迁移0016规划、0017交互仅升级合成环境；正式0015与关联资产保持，正式切换另行授权。领域字段与API分别见 DOMAIN_MODEL、API_CONTRACT，验证与未覆盖边界见 VERIFICATION。没有引入新Provider、C++执行器或绕过沙箱。
+
+
+## 2026-10-30 v0.3.3 工作区归并事实
+
+固定主源码目录为 `E:\learning work`，分支 `codex/v033-learning-experience`。0018持久开发验收数据位于本目录 `data/control/b2-acceptance-8c8be864c0c44ccbbb50e1cf7dcad8e8`；18770后端与5183开发前端绑定同一环境。旧0015库原样保留在 `data/learning.db`，未合并其业务数据。旧worktree与历史保护/测试目录保留。证据和验收状态见VERIFICATION的E1记录。

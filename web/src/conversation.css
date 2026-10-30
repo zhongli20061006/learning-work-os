@@ -416,3 +416,11 @@
   height: 16px;
   flex-shrink: 0;
 }
+
+/* Fixed-distance ticks keep short and long conversations equally readable. */
+.conversation-timeline-ticks { flex: 0 1 auto; justify-content: flex-start; gap: 0; overflow-y: auto; overflow-x: hidden; scrollbar-width: none; }
+.conversation-timeline-item { flex: 0 0 15px; height: 15px; min-height: 15px; }
+.conversation-timeline-tick { height: 15px; min-height: 15px; }
+.conversation-timeline-preview.timeline-floating,
+.conversation-timeline-choices.timeline-floating { position: fixed; z-index: 1100; transform: none; width: min(280px, calc(100vw - 24px)); }
+.conversation-timeline-preview.timeline-floating { pointer-events: none; }

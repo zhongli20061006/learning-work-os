@@ -1,6 +1,19 @@
 # Learning OS v0.3 领域模型真源
 
-2026-10-12 当前实现：S1–S6 技术实施与受控切换已有证据，源码/正式库 head 均为 `20261012_0014_content_lifecycle`。本轮不修改 Schema 或正式数据；三项缺陷修复已自动验证，等待最终用户产品验收。2026-10-13 已按用户授权重启正式 API/Worker 加载补丁，未新增迁移或修改业务行；授权及分阶段历史见[活动计划](superpowers/plans/2026-10-09-v0.3-domain-upgrade.md)，本轮实测见 [VERIFICATION.md](VERIFICATION.md)。下方 S0/S1/S2 的迁移与授权描述保留对应日期的历史范围，不能覆盖本段现状。
+﻿## v0.3.3 B2 资料库领域增量（2026-10-25；技术完成，待统一验收）
+
+B2 在既有 Material 身份上增加四个独立事实：`MaterialDocument`（单文件/目录、媒体类型、大小、hash、当前结果和 parse status）、`MaterialParseResult`（不可变逐件结果与 diagnostics）、`MaterialRequest`（upload/parse/link/unlink 幂等回执与请求哈希）、`LearningNodeMaterial`（节点精确版本下的资料链接与单调 revision）。上传 Material 仍通过既有 SpaceMaterial 获得 Space 归属，使用 `source_path=upload:<id>` 和独立原件/结果目录，不伪装成旧快照。
+
+`MaterialDocument.current_parse_result_id` 只指向可读的成功结果；新解析失败不覆盖旧当前结果。节点 link 使用硬删除且回执保留，旧 unlink 不能删除后来重建的 link。Material 生命周期复用 ContentLifecycle：active/deleted 只切换正文可用性，原对象、历史结果、链接和回执保留。目录原件以 manifest 中每件相对路径为身份；目录 hash 仅用于审计，不把目录误当单文件。PDF/Office/图片解析能力不在 B2 伪造，B3/B4 另行授权。
+
+## v0.3.1 F2/F3 领域适配（2026-10-18；实现不等于验收）
+
+2026-10-19本机已同步F2/F3，产品验收待用户完成；复用现有Practice/Attempt/Assessment/Run/ContextSnapshot和ContentLifecycle，不新增表或迁移，正式head仍0015。节点生成可产生coding/quiz/writing，均可提交文本AI点评；coding题型不代表具备执行器配置。只有原Python PracticeCodingConfig可运行unittest。speaking/experiment仍未适配。每次答案有独立Attempt/Run及未确认tutor_evaluation，原节点目标由出题快照冻结，点评不自动改变掌握度。
+
+Session业务status和ContentLifecycle.state继续分离。归档可把active Session原子暂停，恢复仅恢复生命周期可用性，已完成Session不重新激活；正文隐藏后来源、证据、快照和费用保留。生命周期唯一责任为lifecycle/sessions.py，content_sharing入口委派该owner，不建并行台账。Project/Space删除UI仅进入deleted_pending，终态逻辑删除/永久GC未接入本批。
+
+
+2026-10-16 当前状态：仓库与正式`data/learning.db`迁移head均为`20261016_0015_node_resources`；U2–U6正式迁移/实现已有独立批次记录，随后F1只修复现有Space内容边界、历史Session路由与前端导航，不新增领域表或迁移。F1候选前端和当前后端代码已同步到本机8000受控服务，F1与U2–U6的产品人工验收仍待用户完成。重启后只读接口报告管理实例ready、Worker在线且无活动Run；`runtime/status`报告执行状态ready，但本轮未运行新探针或真实执行。S1–S6及下方历史迁移记录保留各自日期事实，不覆盖本段当前状态。详见[活动计划](superpowers/plans/2026-10-15-v0.3.1-implementation-plan.md)及[验证记录](VERIFICATION.md)。
 
 ## v0.3 内容软生命周期的当前实现
 
@@ -303,6 +316,8 @@ summary 本轮为用户编辑的主题摘要，通过 Session PATCH 保存，不
 
 草稿首轮支持 message_composer 与 practice_code。前端编辑后 750ms 自动保存，并在失焦或应用内切换前尝试保存；显示“未保存/保存中/已保存”。恢复加载最后成功保存的版本。更新包含 expected_revision；冲突返回 `DRAFT_CONFLICT`，保留当前编辑缓冲供比较，不静默覆盖。断网或强制关闭前尚未成功保存的内容不承诺恢复。
 
+2026-10-14 R1 的 AI 方案目标复用 message_composer 的 proposal_request target，与普通对话 default target 分开；不新增 Schema 或修改 Session 身份/焦点。用户明确选择当前 Work Space 的会话，或保存时显式创建“方案起草”会话；已完成会话只读。首次选择保存位置后，目标编辑延迟 750ms 自动保存，离开时仍有未保存内容则提示放弃。浏览器只记选择的会话 ID，目标正文和 revision 以现有 session_draft 为准；保存目标不形成 Proposal、Task 或模型费用。
+
 同一 Session 同时最多一个 active chat Run；用户提交有 request_id，重复请求返回原 message/run。编程任务与阅读会话可并行，但仍受同项目写 Run 限制。
 
 ### 4.5 练习、资料、任务与成果
@@ -318,7 +333,7 @@ summary 本轮为用户编辑的主题摘要，通过 Session PATCH 保存，不
 | artifact | project_id、origin_space_id 可空、session_id 可空、task_id 可空、node_id 可空、source_run_id 可空、creator_kind、creator_user_id 可空、kind、title、status、visibility、current_version_id |
 | artifact_version | artifact_id、version、content 可空、file_relpath 可空、content_hash、source_run_id 可空；(artifact_id,version) 唯一，不可变 |
 
-difficulty 为可空的 1–5 整数，旧数据缺失时保持未知。quiz/writing/speaking/experiment 是后续类型，本轮 API 拒绝尚无适配器的提交，不展示伪运行入口。
+difficulty 为可空的 1–5 整数，旧数据缺失时保持未知。F2新增coding/quiz/writing文本点评适配；speaking/experiment仍拒绝无适配器提交，不展示伪运行入口。
 
 代码练习继续通过固定 Python/unittest 命令运行，默认离线，HTTP/API 练习可明确授权联网；默认时长 15 秒、输出 64KiB。测试实际为零项时不能报告“练习通过”。默认题目 DTO 不含 solution；Tutor 上下文不含 solution/test_code。
 
@@ -351,4 +366,16 @@ MemoryCandidate/MemoryEntry 继续作为统一 Memory 领域的两类记录。�
 已确认个人记忆跨项目可用；其他层按项目及相关 Session/节点过滤。候选、expired 和 deleted 记忆不进入长期上下文。confidence 可空且仅表示建议置信信息，不能控制权限或替代确认。
 
 跨项目学习证据首版采用用户显式选入：Session 或 Navigator 请求携带 assessment_ids；后端仅接受同一工作区中用户确认的评价摘要。AI 可以引用其目标、结论和来源，但不能自动写入当前状态。本轮不做全工作区对话扫描、向量检索或自动能力同名合并。
+
+## v0.3.1 U5-A 节点网页资料（2026-10-16）
+
+`LearningNodeResource`是用户保存的网页引用，使用独立`learning_node_resource`表，通过外键关联稳定`LearningNode.id`，不依赖Session或`LearningNodeRevision`。字段为`id,node_id,title,url,revision,created_at,updated_at`；同节点规范URL唯一，标题/URL长度和revision由Schema约束。节点删除按外键级联移除其资料引用；修改节点标题、地图版本、掌握度或学习笔记不会隐式改链接。
+
+资料URL由用户明确提交，后端只校验/规范化并持久化，不抓取页面、不生成Material/Session/Run/Usage、不注入Tutor上下文。前端选中的网页在受限iframe中打开；外部打开保持显式路径。该表是v0.3.1唯一新增业务表，迁移为`20261016_0015_node_resources`。旧节点没有自动提取或回填资料。U5-A开发时0014→0015仅在一致性副本验证；随后经独立授权已完成正式切换至0015，不能将此历史开发记录理解为当前库仍在0014。
+
+## v0.3.2领域增量合同（2026-10-24；合成环境已实施，待统一人工验收）
+
+本轮获批V1–V5，详见活动计划§4.2/4.4。规划内容仍唯一存GraphVersion/节点修订/边，新增LearningPlanWorkspace协调当前Session与候选，LearningPlanSession保存历史归属，LearningPlanRequest保存幂等；候选目标新增可空version.goal，不回填旧版本。工作区revision采用CAS，AI输入冻结候选/active/revision，迟到结果保留历史但不覆盖当前指针。
+
+交互练习保留Practice与有真实Run来源的Attempt/Assessment，新增只含公开definition及私有grading的不可变InteractionConfig、CAS Workspace、EditProposal和幂等StepCheck。定义上限20步骤/20选项/10文件、单文件32000/合计100000字符，标签路径拒绝绝对/驱动器/UNC/上级路径；不据此写本机文件。grading不进入公开详情、Run结果、事件或普通协作上下文。步骤检查只记录确定性反馈，不创建虚假Attempt或掌握度；AI仍走原Run/预算/用量。所有新记录经父Practice/Graph/Session的归属、生命周期与来源校验。0016/0017迁移限隔离数据，旧Python与text-only练习不转换；正式0015保持。
 

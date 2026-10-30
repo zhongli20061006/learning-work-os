@@ -33,6 +33,7 @@ export function SharedContentPanel({
   action,
   busy,
   onChanged,
+  onFormSettled,
   openOrigin,
 }: {
   project: Project;
@@ -41,6 +42,7 @@ export function SharedContentPanel({
   action: Action;
   busy: boolean;
   onChanged: () => void;
+  onFormSettled: (form: HTMLFormElement) => void;
   openOrigin: OpenOriginSession;
 }) {
   const [kind, setKind] = useState<SharedContentKind>("material");
@@ -127,7 +129,7 @@ export function SharedContentPanel({
   };
 
   return (
-    <Panel title="共享内容">
+    <Panel title="共享内容" className="project-structure-form-area">
       <p className="fine-print">
         关联同一份内容，保留来源和历史。移除关联不会删除原内容；承载保留内容的来源项目暂时禁止删除。
       </p>
@@ -140,12 +142,16 @@ export function SharedContentPanel({
         className="domain-inline-form"
         onSubmit={async (event) => {
           event.preventDefault();
+          const form = event.currentTarget;
           if (!candidateId || loading) return;
           const result = await action(
             () => domainApi.createContentAssociation(kind, candidateId, target),
             "内容已关联",
           );
-          if (result) onChanged();
+          if (result) {
+            onFormSettled(form);
+            onChanged();
+          }
         }}
       >
         <Field label="共享内容类型">

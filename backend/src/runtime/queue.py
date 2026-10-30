@@ -5,12 +5,24 @@ from sqlalchemy.exc import IntegrityError
 
 from src.errors import AppError
 from src.lifecycle.access import require_content_access, require_lifecycle_access
-from src.models import Approval, ExecutionRun, PracticeAttempt, Project, RunEvent, Session, Task, new_id
+from src.models import (
+    Approval,
+    ExecutionRun,
+    MaterialDocument,
+    MaterialParseResult,
+    PracticeAttempt,
+    Project,
+    RunEvent,
+    Session,
+    Task,
+    new_id,
+)
 from src.security import redact_secrets
 
 TERMINAL = {"succeeded", "failed", "cancelled", "interrupted", "awaiting_review"}
 KINDS = {"chat", "roadmap", "hint", "explain", "proposal", "exercise", "exercise_generate", "coding",
-         "graph_generate", "mastery_assess", "navigator"}
+         "graph_generate", "mastery_assess", "navigator", "node_practice_generate", "practice_review",
+         "practice_assist", "material_parse"}
 
 
 async def add_event(session, run_id: str, event_type: str, payload: dict | None = None) -> RunEvent:
@@ -117,12 +129,46 @@ async def cancel_run(session, run_id: str) -> ExecutionRun:
             attempt = await session.get(PracticeAttempt, run.input_data["attempt_id"])
             if attempt:
                 attempt.status = "cancelled"
+        if run.kind == "material_parse":
+            result = await session.get(MaterialParseResult, run.input_data.get("parse_result_id"))
+            if result:
+                result.status = "cancelled"
+                document = await session.get(MaterialDocument, result.material_id)
+                if document:
+                    document.parse_status = "cancelled"
+                    document.revision += 1
         if run.task_id:
             task = await session.get(Task, run.task_id)
             if task:
                 task.status = "planned"
     await add_event(session, run.id, "cancel_requested", {"status": run.status})
     return run
+
+
+async def finish_run_related(session, run, status):
+    """Keep task, attempt and approval outcomes with their Run when it stops."""
+    if run.task_id:
+        task = await session.get(Task, run.task_id)
+        if task:
+            task.status = "planned" if status in {"failed", "cancelled", "interrupted"} else status
+    if run.input_data.get("attempt_id"):
+        attempt = await session.get(PracticeAttempt, run.input_data["attempt_id"])
+        if attempt:
+            attempt.status = status
+    if run.kind == "material_parse":
+        result = await session.get(MaterialParseResult, run.input_data.get("parse_result_id"))
+        if result:
+            result.status = status if status in {"failed", "cancelled"} else "failed"
+            if status == "interrupted":
+                result.diagnostics = {**(result.diagnostics or {}), "reason": "Worker restarted during parse."}
+            document = await session.get(MaterialDocument, result.material_id)
+            if document:
+                document.parse_status = result.status
+                document.revision += 1
+    for approval in await session.scalars(
+        select(Approval).where(Approval.run_id == run.id, Approval.status == "pending")
+    ):
+        approval.status = "expired"
 
 
 def _inside(root: str | None, path: str) -> bool:

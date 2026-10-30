@@ -358,18 +358,28 @@ def read_snapshot_file(material, path: str) -> dict:
     entry = material.manifest.get(path)
     if entry is None:
         raise AppError("FILE_NOT_FOUND", "File is not included in this snapshot", 404)
-    target = safe_child(Path(material.snapshot_path), path)
+    if entry.get("media_kind") not in {None, "text", "code"}:
+        raise AppError("BINARY_ORIGINAL_UNSUPPORTED", "Use the explicit original endpoint for binary media.", 409)
+    root = Path(material.snapshot_path)
+    if root.is_file():
+        if path != next(iter(material.manifest), ""):
+            raise AppError("FILE_NOT_FOUND", "File is not included in this snapshot", 404)
+        target = root
+    else:
+        target = safe_child(root, path)
     try:
         data = target.read_bytes()
     except OSError as exc:
         raise AppError("FILE_NOT_FOUND", "Snapshot file is unavailable", 404) from exc
     if hashlib.sha256(data).hexdigest() != entry["sha256"]:
         raise AppError("SNAPSHOT_CHANGED", "Snapshot integrity check failed", 409)
+    if b"\x00" in data:
+        raise AppError("BINARY_ORIGINAL_UNSUPPORTED", "Use the explicit original endpoint for binary media.", 409)
     return {
         "path": path,
         "content": data.decode("utf-8-sig"),
-        "language": entry["language"],
-        "analysis": entry["analysis"],
+        "language": entry.get("language"),
+        "analysis": entry.get("analysis", {}),
     }
 
 
@@ -378,6 +388,8 @@ def validate_lines(material, path: str, start_line: int, end_line: int):
     entry = material.manifest.get(path)
     if entry is None:
         raise AppError("FILE_NOT_FOUND", "File is not included in this snapshot", 404)
+    if entry.get("line_count") is None:
+        raise AppError("MEDIA_UNSUPPORTED", "Line selection is only available for text or code files.", 409)
     if start_line < 1 or end_line < start_line or end_line > entry["line_count"]:
         raise AppError("INVALID_LINES", "Line range must refer to existing snapshot lines")
     return path

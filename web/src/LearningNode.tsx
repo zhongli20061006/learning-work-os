@@ -1,6 +1,12 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { ApiError } from "./api";
 import { domainApi } from "./domainApi";
+import { ChatRunStatus, latestChatTurn } from "./ChatRunStatus";
+import { ConversationTimeline } from "./ConversationTimeline";
 import { Markdown } from "./Markdown";
+import { LearningWorkspace } from "./LearningWorkspace";
+import { NodeResourcePanel } from "./NodeResourcePanel";
+import { NodePracticeGeneration } from "./NodePractice";
 import { projectMasteryScope } from "./domainTypes";
 import type {
   Draft,
@@ -76,13 +82,17 @@ export function LearningNode(
     runtime?: RuntimeStatus;
     executionEnabled: boolean;
     openRun: (run: Run | string) => void;
+    watchRun?: (run: Run | string) => void;
     selectExercise: (id: string) => void;
     /** Opening with a node pre-binds the practice this view will create. */
-    openExercise: (id: string, node?: GraphNode) => void;
+    openExercise: (id: string) => void;
+    practiceRuns: Run[];
+    practiceContent?: ReactNode;
+    activePracticeId?: string;
     onSend: (
       content: string,
       requestId: string,
-      expectedDraftRevision: number,
+      expectedDraftRevision?: number,
     ) => Promise<{
       message: SessionMessage;
       run: Run | null;
@@ -90,6 +100,8 @@ export function LearningNode(
       draft_state?: Draft;
     } | undefined>;
     onLeave: () => void;
+    leaveGuard?: {current: () => boolean};
+    onStartDiscussion?: () => void;
     onChanged: () => void;
   },
 ) {
@@ -103,11 +115,12 @@ export function LearningNode(
     binding,
     busy,
     openRun,
-    executionEnabled,
-    selectExercise,
+    watchRun,
     openExercise,
     onSend,
     onLeave,
+    leaveGuard,
+    onStartDiscussion,
     onChanged,
   } = props;
   const [mastery, setMastery] = useState<MasteryDetail>();
@@ -116,6 +129,19 @@ export function LearningNode(
   const [level, setLevel] = useState<MasteryLevel>(node.mastery.level);
   const [notes, setNotes] = useState("");
   const [saving, setSaving] = useState(false);
+  const tutorLeaveGuard = useRef<() => boolean>(() => true);
+  const savedNotes = useRef({notes: "", level: node.mastery.level});
+  const notesDirty = Boolean(mastery) && (notes !== savedNotes.current.notes || level !== savedNotes.current.level);
+  useEffect(() => {
+    if (!leaveGuard) return;
+    leaveGuard.current = () => tutorLeaveGuard.current() && (!notesDirty || window.confirm("节点状态与笔记尚未保存，离开会放弃修改。确定继续吗？"));
+    return () => {leaveGuard.current = () => true;};
+  }, [leaveGuard, notesDirty]);
+  useEffect(() => {
+    const protect = (event: BeforeUnloadEvent) => {if (notesDirty || saving) {event.preventDefault(); event.returnValue = "";}};
+    window.addEventListener("beforeunload", protect);
+    return () => window.removeEventListener("beforeunload", protect);
+  }, [notesDirty, saving]);
   const scope = projectMasteryScope(projectId);
 
   useEffect(() => {
@@ -129,7 +155,14 @@ export function LearningNode(
         if (!active) return;
         setMastery(detail);
         setLevel(detail.state.level);
-        setNotes(String(detail.assessments[0]?.findings?.notes || ""));
+        const selfReport = detail.assessments.find(assessment => assessment.kind === "self_report" &&
+          (assessment.findings.scope === scope ||
+            (assessment.findings.scope == null && assessment.project_id === projectId)));
+        // Old self reports without scope belong to their original Project.
+        // Newer AI evidence must never replace the user's saved note.
+        const savedNote = String(selfReport?.findings.notes || "");
+        savedNotes.current = {notes: savedNote, level: detail.state.level};
+        setNotes(savedNote);
         setPractices(
           space.practices.filter(
             (item) => item.node_revision_id === node.node_revision_id,
@@ -160,6 +193,7 @@ export function LearningNode(
       );
       setMastery(detail);
       setLevel(detail.state.level);
+      savedNotes.current = {notes, level: detail.state.level};
       onChanged();
     } catch (failure) {
       setLocalError(humanError(failure));
@@ -171,15 +205,25 @@ export function LearningNode(
   const latest = mastery?.assessments[0];
 
   return (
-    <div className="learning-node-layout">
+    <LearningWorkspace nodeId={node.node_id} title={node.title} onLeave={onLeave} activePracticeId={props.activePracticeId}
+      resources={(selectedId, onSelect) => <NodeResourcePanel nodeId={node.node_id} spaceId={props.spaceId} selectedId={selectedId} onSelect={onSelect} />}
+      tutor={<NodeTutorPane
+        key={session?.session.id || "unbound"}
+        nodeTitle={node.title}
+        session={session}
+        messages={messages}
+        binding={binding}
+        busy={busy}
+        openRun={openRun}
+        watchRun={watchRun}
+        onSend={onSend}
+        leaveGuard={tutorLeaveGuard}
+        onStartDiscussion={onStartDiscussion}
+      />}
+      notes={<>
       <Panel
         title="当前节点目标"
         className="node-goal"
-        actions={
-          <button className="quiet" onClick={onLeave}>
-            返回能力地图
-          </button>
-        }
       >
         <div className="card-meta">
           <Badge status={mastery?.state.level || node.mastery.level} />
@@ -208,15 +252,7 @@ export function LearningNode(
         )}
       </Panel>
 
-      <NodeTutorPane
-        nodeTitle={node.title}
-        session={session}
-        messages={messages}
-        binding={binding}
-        busy={busy}
-        openRun={openRun}
-        onSend={onSend}
-      />
+
 
       <Panel title="学习状态与笔记" className="node-progress">
         <form onSubmit={(event) => void saveMastery(event)}>
@@ -276,7 +312,8 @@ export function LearningNode(
         )}
       </Panel>
 
-      <Panel title="在练习中应用" className="node-practice">
+      </>}
+      practice={props.practiceContent || <Panel title="在练习中应用" className="node-practice">
         <div className="node-content">
           {practices.length ? (
             <div className="record-list">
@@ -286,7 +323,6 @@ export function LearningNode(
                   className="record-button"
                   aria-label={practice.title}
                   onClick={() => {
-                    selectExercise(practice.id);
                     openExercise(practice.id);
                   }}
                 >
@@ -300,24 +336,14 @@ export function LearningNode(
               <p className="muted">
                 当前节点还没有关联练习。先让导师给出一个小问题，或创建练习来检验理解。
               </p>
-              <button
-                onClick={() => {
-                  selectExercise("");
-                  openExercise("", node);
-                }}
-              >
-                创建节点练习
-              </button>
             </>
           )}
-          <p className="fine-print">
-            {executionEnabled
-              ? "练习会在本机沙箱中运行测试。"
-              : "本机沙箱未就绪，练习运行已停用。"}
-          </p>
+          <NodePracticeGeneration spaceId={spaceId} versionId={version.id} nodeId={node.node_id}
+            revisionId={node.node_revision_id} runs={props.practiceRuns} watchRun={watchRun || openRun}
+            openRun={openRun} onCreated={id => openExercise(id)} />
         </div>
-      </Panel>
-    </div>
+      </Panel>}
+    />
   );
 }
 
@@ -329,7 +355,10 @@ function NodeTutorPane({
   binding,
   busy,
   openRun,
+  watchRun,
   onSend,
+  leaveGuard,
+  onStartDiscussion,
 }: {
   nodeTitle: string;
   session?: SessionDetail;
@@ -337,16 +366,19 @@ function NodeTutorPane({
   binding: boolean;
   busy: boolean;
   openRun: (run: Run | string) => void;
+  watchRun?: (run: Run | string) => void;
   onSend: (
     content: string,
     requestId: string,
-    expectedDraftRevision: number,
+    expectedDraftRevision?: number,
   ) => Promise<{
     message: SessionMessage;
     run: Run | null;
     draft_cleared?: boolean;
     draft_state?: Draft;
   } | undefined>;
+  leaveGuard?: {current: () => boolean};
+  onStartDiscussion?: () => void;
 }) {
   const sessionId = session?.session.id || "";
   const [composer, setComposer] = useState("");
@@ -354,7 +386,24 @@ function NodeTutorPane({
   const [draftDirty, setDraftDirty] = useState(false);
   const localDraftEdited = useRef(false);
   const [sending, setSending] = useState(false);
+  const [submissionState, setSubmissionState] = useState<"sending" | "uncertain">();
   const [error, setError] = useState("");
+  const messageScrollRef = useRef<HTMLDivElement>(null);
+  const pendingSaves = useRef(0);
+  const savedComposer = useRef("");
+  const currentDraft = useRef({sessionId, composer});
+  currentDraft.current = {sessionId, composer};
+  const attempted = useRef<{sessionId: string; content: string; requestId: string; expectedDraftRevision?: number} | undefined>(undefined);
+  useEffect(() => {
+    if (!leaveGuard) return;
+    leaveGuard.current = () => !sending && !pendingSaves.current && (composer === savedComposer.current || window.confirm("节点讨论草稿尚未保存，离开会放弃修改。确定继续吗？"));
+    return () => {leaveGuard.current = () => true;};
+  }, [leaveGuard, sending, composer]);
+  useEffect(() => {
+    const protect = (event: BeforeUnloadEvent) => {if (draftDirty || sending || pendingSaves.current) {event.preventDefault(); event.returnValue = "";}};
+    window.addEventListener("beforeunload", protect);
+    return () => window.removeEventListener("beforeunload", protect);
+  }, [draftDirty, sending]);
 
   useEffect(() => {
     if (!sessionId) return;
@@ -365,6 +414,7 @@ function NodeTutorPane({
       .then((draft) => {
         if (!active || localDraftEdited.current) return;
         setComposer(draft.content);
+        savedComposer.current = draft.content;
         setDraftRevision(draft.revision);
         setDraftDirty(false);
       })
@@ -375,9 +425,10 @@ function NodeTutorPane({
   }, [sessionId]);
 
   useEffect(() => {
-    if (!sessionId || !draftDirty) return;
+    if (!sessionId || binding || !draftDirty || session?.session.status !== "active" || session.session.lifecycle_state === "archived") return;
     const timer = window.setTimeout(async () => {
       try {
+        pendingSaves.current++;
         const saved = await domainApi.saveDraft(
           sessionId,
           "message_composer",
@@ -385,70 +436,98 @@ function NodeTutorPane({
           composer,
           draftRevision,
         );
+        if (currentDraft.current.sessionId !== sessionId) return;
         setDraftRevision(saved.revision);
-        setDraftDirty(false);
+        savedComposer.current = composer;
+        setDraftDirty(currentDraft.current.composer !== composer);
       } catch (failure) {
-        setError(humanError(failure));
-      }
+        if (currentDraft.current.sessionId === sessionId) setError(humanError(failure));
+      } finally {pendingSaves.current--;}
     }, 650);
     return () => window.clearTimeout(timer);
-  }, [sessionId, composer, draftDirty, draftRevision]);
+  }, [sessionId, binding, session?.session.status, composer, draftDirty, draftRevision]);
 
-  const send = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!session || sending || busy || !composer.trim()) return;
+  const send = async (event?: FormEvent<HTMLFormElement>, retryQuestion?: string, reuseAttempt = false) => {
+    event?.preventDefault();
+    const fromComposer = retryQuestion === undefined;
+    const question = fromComposer ? composer.trim() : retryQuestion!.trim();
+    if (!session || binding || sending || busy || session.session.status !== "active" || session.session.lifecycle_state === "archived" || !question) return;
     setSending(true);
+    setSubmissionState("sending");
     setError("");
     try {
-      let expectedRevision = draftRevision;
-      if (draftDirty) {
-        const saved = await domainApi.saveDraft(
-          sessionId,
-          "message_composer",
-          "default",
-          composer,
-          draftRevision,
-        );
-        expectedRevision = saved.revision;
-        setDraftRevision(saved.revision);
-        setDraftDirty(false);
+      let request = reuseAttempt ? attempted.current : undefined;
+      if (!request && fromComposer && attempted.current?.sessionId === sessionId && attempted.current.content === question) {
+        request = attempted.current;
       }
-      const reply = await onSend(
-        composer.trim(),
-        crypto.randomUUID(),
-        expectedRevision,
-      );
+      if (!request && fromComposer && attempted.current) {
+        if (!window.confirm("上次提交结果尚未确认，服务器可能已收到。编辑后发送会创建新的一轮问题，原请求仍可能继续。确定继续吗？")) {
+          setSending(false);
+          setSubmissionState(undefined);
+          return;
+        }
+        attempted.current = undefined;
+      }
+      if (!request) {
+        let expectedDraftRevision: number | undefined;
+        if (fromComposer) {
+          expectedDraftRevision = draftRevision;
+          if (draftDirty) {
+            const saved = await domainApi.saveDraft(sessionId, "message_composer", "default", composer, draftRevision);
+            expectedDraftRevision = saved.revision;
+            setDraftRevision(saved.revision);
+            setDraftDirty(false);
+          }
+        }
+        request = {sessionId, content: question, requestId: crypto.randomUUID(), expectedDraftRevision};
+        attempted.current = request;
+      }
+      const reply = await onSend(request.content, request.requestId, request.expectedDraftRevision);
       if (reply) {
+        attempted.current = undefined;
+        setSubmissionState(undefined);
         localDraftEdited.current = true;
-        setComposer(reply.draft_state?.content || "");
-        setDraftRevision(reply.draft_state?.revision ?? expectedRevision);
-        setDraftDirty(false);
-        if (reply.run) openRun(reply.run);
-      }
+        if (fromComposer) {
+          setComposer(reply.draft_state?.content || "");
+          savedComposer.current = reply.draft_state?.content || "";
+          setDraftRevision(reply.draft_state?.revision ?? request.expectedDraftRevision ?? draftRevision);
+          setDraftDirty(false);
+        }
+        if (reply.run) watchRun?.(reply.run);
+      } else setSubmissionState("uncertain");
     } catch (failure) {
+      const rejected = failure instanceof ApiError && failure.status >= 400 && failure.status < 500;
+      if (rejected) attempted.current = undefined;
+      setSubmissionState(rejected ? undefined : "uncertain");
       setError(humanError(failure));
     } finally {
       setSending(false);
     }
   };
 
+  const activeChatTurn = latestChatTurn(messages, session?.runs || []);
   return (
     <Panel
       className="conversation-panel"
       title={session ? session.session.title : "AI 导师"}
       actions={session && <Badge status={session.session.status} />}
     >
+
       {session ? (
         <>
           <div className="session-context">
             <span>当前焦点</span>
             <strong>{nodeTitle}</strong>
           </div>
-          <div className="domain-messages" aria-live="polite">
+          <div className="conversation-history">
+          <ConversationTimeline messages={messages} scrollRef={messageScrollRef} />
+          <div className="domain-messages" aria-live="polite" ref={messageScrollRef}>
             {messages.map((message) => (
               <article
                 className={`domain-message ${message.role === "user" ? "message-user" : "message-assistant"}`}
                 key={message.id}
+                data-message-id={message.id}
+                data-role={message.role}
               >
                 <div className="domain-message-meta">
                   <strong>{message.role === "user" ? "你" : "AI 导师"}</strong>
@@ -461,6 +540,15 @@ function NodeTutorPane({
                     <p className="pre-wrap">{message.content}</p>
                   )}
                 </div>
+                {activeChatTurn.message?.id === message.id && activeChatTurn.run && (
+                  <ChatRunStatus
+                    run={activeChatTurn.run}
+                    hasAssistantReply={activeChatTurn.hasAssistantReply}
+                    canRetry={session.session.status === "active" && session.session.lifecycle_state !== "archived"}
+                    retryQuestion={activeChatTurn.message.content}
+                    onRetry={(question) => send(undefined, question)}
+                  />
+                )}
               </article>
             ))}
             {!messages.length && (
@@ -472,13 +560,25 @@ function NodeTutorPane({
                 </p>
               </div>
             )}
+            {submissionState && (
+              <ChatRunStatus
+                submission={{
+                  state: submissionState,
+                  onRetry: () => {
+                    const pending = attempted.current;
+                    if (pending) return send(undefined, pending.content, true);
+                  },
+                }}
+              />
+            )}
+          </div>
           </div>
           <form className="composer-form" onSubmit={(event) => void send(event)}>
             <Field label="给当前导师留言">
               <textarea
                 rows={3}
                 value={composer}
-                disabled={sending}
+                disabled={binding || sending || session.session.status !== "active" || session.session.lifecycle_state === "archived"}
                 onChange={(event) => {
                   localDraftEdited.current = true;
                   setComposer(event.target.value);
@@ -495,9 +595,10 @@ function NodeTutorPane({
                 className="primary"
                 disabled={
                   busy ||
+                  binding ||
                   sending ||
                   !composer.trim() ||
-                  session.session.status !== "active"
+                  session.session.status !== "active" || session.session.lifecycle_state === "archived"
                 }
               >
                 发送
@@ -509,13 +610,14 @@ function NodeTutorPane({
                 」，恢复后才能继续提问。
               </p>
             )}
+            {session.session.lifecycle_state === "archived" ? <p className="fine-print">此会话已归档，只读查看。请先在设置与用量 → 历史与运行记录中恢复归档。</p> : session.session.status === "paused" && onStartDiscussion && <button type="button" onClick={onStartDiscussion}>继续节点讨论</button>}
           </form>
         </>
       ) : (
-        <p className="muted" role="status">
-          {binding ? "正在为这个节点建立 Session…" : "正在读取这个节点的 Session…"}
-        </p>
+        <><p className="muted" role="status">{binding ? "正在读取这个节点的 Session…" : "此节点尚无讨论。打开或刷新页面不会自动建立会话。"}</p>
+        {!binding && onStartDiscussion && <button onClick={onStartDiscussion}>开始节点讨论</button>}</>
       )}
+
       {error && (
         <p className="error-text" role="alert">
           {error}

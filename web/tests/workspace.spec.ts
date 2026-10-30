@@ -1,6 +1,18 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { fileURLToPath } from "node:url";
 import { controlledApi, openApp } from "./helpers";
+
+async function openSpacePage(page: Page, projectId: string, spaceId: string, view: string, tab: string) {
+  const route = new URLSearchParams({view, project: projectId, space: spaceId, tab});
+  await page.goto(`/?${route}#access=${encodeURIComponent(process.env.PLAYWRIGHT_CONTROL_CAPABILITY!)}`);
+}
+
+async function openTrackedRun(page: Page) {
+  const tray = page.getByLabel("运行入口", {exact: true});
+  const menu = tray.locator(":scope > details");
+  if (await menu.getAttribute("open") === null) await menu.locator("summary").click();
+  await menu.locator(".run-tray-list > button").first().click();
+}
 
 test("S2-C Space creates an independent manual Task and keeps Work identity", async ({
   page,
@@ -24,6 +36,7 @@ test("S2-C Space creates an independent manual Task and keeps Work identity", as
     );
     await openApp(page);
     await page.getByRole("button", { name: "项目", exact: true }).click();
+    await page.locator(".project-grid .panel").filter({has: page.getByRole("heading", {name: project.title, exact: true})}).getByRole("button", {name: "查看结构", exact: true}).click();
     await page
       .getByRole("button", { name: `进入 Space ${spaces[0].name}` })
       .click();
@@ -98,6 +111,7 @@ test("S2-B shares one paused Session and Material with read-only history and rev
     });
     await openApp(page);
     await page.getByRole("button", { name: "项目", exact: true }).click();
+    await page.locator(".project-grid .panel").filter({has: page.getByRole("heading", {name: origin.title, exact: true})}).getByRole("button", {name: "查看结构", exact: true}).click();
     await page
       .getByRole("button", { name: `进入 Space ${originSpaces[0].name}` })
       .click();
@@ -164,8 +178,12 @@ test("S2-B shares one paused Session and Material with read-only history and rev
       await (await api.get(`/api/v1/projects/${origin.id}/overview`)).json()
     ).runs;
     await page
-      .getByRole("heading", { name: target.title, exact: true })
-      .locator("..")
+      .getByRole("navigation", { name: "面包屑" })
+      .getByRole("button", { name: "返回项目列表", exact: true })
+      .click();
+    await page
+      .locator(".project-grid .panel")
+      .filter({ has: page.getByRole("heading", { name: target.title, exact: true }) })
       .getByRole("button", { name: "查看结构", exact: true })
       .click();
     await page.getByLabel("共享内容类型").selectOption("session");
@@ -351,6 +369,7 @@ test("S2-C manual node creates a candidate preserving previous nodes and edges u
     }, project.id);
     await openApp(page);
     await page.getByRole("button", { name: "项目", exact: true }).click();
+    await page.locator(".project-grid .panel").filter({has: page.getByRole("heading", {name: project.title, exact: true})}).getByRole("button", {name: "查看结构", exact: true}).click();
     await page
       .getByRole("button", { name: `进入 Space ${space.name}` })
       .click();
@@ -707,6 +726,11 @@ test("S2-LA opens the same Learning item from a Project Space and keeps it after
 
     await page.getByRole("button", { name: "项目", exact: true }).click();
     await page
+      .getByRole("heading", { name: project.title, exact: true })
+      .locator("..")
+      .getByRole("button", { name: "查看结构", exact: true })
+      .click();
+    await page
       .getByRole("button", { name: "进入 Space Model Experiment Space" })
       .click();
     await expect(
@@ -737,6 +761,11 @@ test("S2-LA opens the same Learning item from a Project Space and keeps it after
     expect(persisted.status()).toBe(200);
     expect((await persisted.json()).title).toBe(renamedTitle);
     await page.getByRole("button", { name: "项目", exact: true }).click();
+    await page
+      .getByRole("heading", { name: project.title, exact: true })
+      .locator("..")
+      .getByRole("button", { name: "查看结构", exact: true })
+      .click();
     await expect(page.getByText("还没有关联学习内容")).toBeVisible();
   } finally {
     await api.dispose();
@@ -815,6 +844,11 @@ test("S2-WT opens the same manual Task from a Project Space and keeps it after u
 
     await page.getByRole("button", { name: "项目", exact: true }).click();
     await page
+      .getByRole("heading", { name: project.title, exact: true })
+      .locator("..")
+      .getByRole("button", { name: "查看结构", exact: true })
+      .click();
+    await page
       .getByRole("button", { name: "进入 Space Data Pipeline Space" })
       .click();
     await expect(page.getByRole("heading", { name: "关联任务" })).toBeVisible();
@@ -843,6 +877,11 @@ test("S2-WT opens the same manual Task from a Project Space and keeps it after u
     expect(persisted.status()).toBe(200);
     expect((await persisted.json()).title).toBe(renamedTitle);
     await page.getByRole("button", { name: "项目", exact: true }).click();
+    await page
+      .getByRole("heading", { name: project.title, exact: true })
+      .locator("..")
+      .getByRole("button", { name: "查看结构", exact: true })
+      .click();
     await expect(page.getByText("还没有关联任务")).toBeVisible();
   } finally {
     await api.dispose();
@@ -939,11 +978,16 @@ test("S1-P Projects creates and browses Spaces without Runtime or Learning/Work 
       .click();
     await expect(page.getByRole("heading", { name: "空间结构" })).toBeVisible();
     await expect(page.getByText("未启用能力", { exact: true })).toBeVisible();
-    await page
+    await page.getByRole("navigation", { name: "面包屑", exact: true })
       .getByRole("button", { name: "返回项目结构", exact: true })
       .click();
     await page.reload();
     await page.getByRole("button", { name: "项目", exact: true }).click();
+    await page
+      .getByRole("heading", { name: "Protein Design Research", exact: true })
+      .locator("..")
+      .getByRole("button", { name: "查看结构", exact: true })
+      .click();
     await expect(page.getByRole("heading", { name: "项目结构" })).toBeVisible();
     await expect(
       page.getByRole("button", { name: /进入 Space Model Experiment Space/ }),
@@ -1004,7 +1048,7 @@ test("project creation and Learning / Work navigation preserve project stage", a
   expect(createdProject.stage).toBe("learning");
 
   await expect(
-    page.getByRole("heading", { name: "围绕能力节点学习与实践", exact: true }),
+    page.getByRole("heading", { name: "学习概览", exact: true }),
   ).toBeVisible();
   await page.getByRole("button", { name: "Work", exact: true }).click();
   await expect(
@@ -1016,7 +1060,7 @@ test("project creation and Learning / Work navigation preserve project stage", a
     .click();
   await expect(
     page.getByRole("heading", {
-      name: "把已确认的想法推进为交付",
+      name: "开始工作",
       exact: true,
     }),
   ).toBeVisible();
@@ -1087,11 +1131,25 @@ test("confirmed ability starts a focused Session whose composer draft survives r
     expect(confirmed.ok()).toBeTruthy();
 
     await openApp(page, project.id);
-    await expect(page.getByRole("heading", { name: "函数抽象" })).toBeVisible();
-    await page.getByRole("button", { name: "围绕此能力继续" }).click();
+    const activeGraph = await (await api.get(`/api/v1/spaces/${learningSpace!.id}/graph`)).json() as {
+      active_version: { id: string; nodes: { node_id: string }[] };
+    };
+    const activeNode = activeGraph.active_version.nodes[0];
+    await page.getByRole("button", { name: "学习地图", exact: true }).click();
+    const tools = page.locator(".map-node-tools");
+    if (await tools.getAttribute("open") === null) await tools.locator(":scope > summary").click();
+    await page.locator(".capability-node").filter({hasText: "函数抽象"})
+      .getByRole("button", { name: "围绕此能力继续" }).click();
+    await expect.poll(() => new URL(page.url()).searchParams.get("session")).toBeTruthy();
+    const sessionId = new URL(page.url()).searchParams.get("session")!;
+    const nodeRoute = new URLSearchParams({
+      view: "learning", project: project.id, space: learningSpace!.id,
+      tab: "map", version: activeGraph.active_version.id, node: activeNode.node_id, session: sessionId,
+    });
+    await page.goto(`/?${nodeRoute}#access=${encodeURIComponent(process.env.PLAYWRIGHT_CONTROL_CAPABILITY!)}`);
     await expect(page.getByText("当前焦点")).toBeVisible();
     await expect(
-      page.getByRole("heading", { name: "函数抽象", exact: true }),
+      page.getByRole("heading", { name: "函数抽象", exact: true, level: 1 }),
     ).toBeVisible();
 
     const composer = page.getByLabel("给当前导师留言");
@@ -1115,8 +1173,6 @@ test("confirmed ability starts a focused Session whose composer draft survives r
     expect(savedDraft.revision).toBe(1);
 
     await page.reload();
-    await page.getByRole("button", { name: "Session 与导师" }).click();
-    await page.getByRole("button", { name: /函数抽象/ }).click();
     await expect(page.getByLabel("给当前导师留言")).toHaveValue(draftText);
   } finally {
     await api.delete(`/api/v1/projects/${project.id}`);
@@ -1147,9 +1203,14 @@ test("snapshot reading annotations feed an approved Proposal and delivery Task",
     );
     expect(imported.ok()).toBeTruthy();
     const material = (await imported.json()) as { id: string };
+    const spaces = (await (
+      await api.get(`/api/v1/projects/${project.id}/spaces`)
+    ).json()) as { id: string; capabilities: string[] }[];
+    const sourceSpace = spaces.find((space) => space.capabilities.includes("learning"))!;
+    const deliverySpace = spaces.find((space) => space.capabilities.includes("work"))!;
 
     await openApp(page, project.id);
-    await page.getByRole("button", { name: "项目阅读", exact: true }).click();
+    await openSpacePage(page, project.id, sourceSpace.id, "learning", "resources");
     await page.getByRole("button", { name: "tools.py", exact: true }).click();
     await page
       .getByRole("button", { name: "选择第 4 行", exact: true })
@@ -1160,14 +1221,8 @@ test("snapshot reading annotations feed an approved Proposal and delivery Task",
       page.getByText("这段逻辑需要覆盖连续空白输入。"),
     ).toBeVisible();
 
-    await page.getByRole("button", { name: "Work", exact: true }).click();
-    await page
-      .getByRole("navigation", { name: "项目 Space", exact: true })
-      .getByRole("button", { name: "工作 Work" })
-      .click();
-    await page
-      .getByRole("button", { name: "Proposal 与 Task", exact: true })
-      .click();
+    await expect(page.getByRole("status")).toContainText("标注已保存");
+    await openSpacePage(page, project.id, deliverySpace.id, "work", "work");
     await page.getByLabel("方案标题").fill("验证分词边界");
     await page.getByLabel("目标", { exact: true }).fill("检查空字符串和连续空白的行为");
     await page.getByLabel("验收标准").fill("空字符串返回 0，两个单词返回 2");
@@ -1246,15 +1301,7 @@ test("Work can queue an AI Proposal draft from a learning source Space", async (
     expect(workSpace).toBeTruthy();
 
     await openApp(page, project.id);
-    await page.getByRole("button", { name: "项目阅读", exact: true }).click();
-    await page.getByRole("button", { name: "Work", exact: true }).click();
-    await page
-      .getByRole("navigation", { name: "项目 Space", exact: true })
-      .getByRole("button", { name: "工作 Work" })
-      .click();
-    await page
-      .getByRole("button", { name: "Proposal 与 Task", exact: true })
-      .click();
+    await openSpacePage(page, project.id, workSpace!.id, "work", "work");
     await page.getByLabel("AI 方案来源 Space").selectOption(sourceSpace!.id);
     await page.getByLabel("AI 方案关联材料").selectOption(material.id);
     await page.getByLabel("AI 方案目标").fill("检查分词器对空白输入的处理");
@@ -1282,11 +1329,13 @@ test("Work can queue an AI Proposal draft from a learning source Space", async (
       material_id: material.id,
       space_id: sourceSpace!.id,
     });
+    await expect(page.getByRole("dialog", { name: "运行详情" })).toHaveCount(0);
+    await openTrackedRun(page);
     await expect(page.getByRole("dialog", { name: "运行详情" })).toBeVisible();
     await expect(
       page.getByText("AI 方案生成已排队，等待 Worker 处理。"),
     ).toBeVisible();
-    await expect(page.getByText(run.id.slice(0, 8))).toBeVisible();
+    await expect(page.getByRole("dialog", { name: "运行详情" }).getByText(run.id.slice(0, 8))).toBeVisible();
   } finally {
     if (runId) await api.post(`/api/v1/runs/${runId}/cancel`);
     await api.delete(`/api/v1/projects/${project.id}`);
@@ -1429,15 +1478,7 @@ test("Work reopens the same Coder review and requires review before apply", asyn
     });
 
     await openApp(page, project.id);
-    await page.getByRole("button", { name: "项目阅读", exact: true }).click();
-    await page.getByRole("button", { name: "Work", exact: true }).click();
-    await page
-      .getByRole("navigation", { name: "项目 Space", exact: true })
-      .getByRole("button", { name: "工作 Work" })
-      .click();
-    await page
-      .getByRole("button", { name: "Proposal 与 Task", exact: true })
-      .click();
+    await openSpacePage(page, project.id, workSpace!.id, "work", "work");
     const taskCard = page
       .locator(".work-object")
       .filter({ has: page.getByRole("button", { name: "查看运行差异" }) });
@@ -1462,12 +1503,6 @@ test("Work reopens the same Coder review and requires review before apply", asyn
 
     const readsBeforeReload = runReads;
     await page.reload();
-    await page.getByRole("button", { name: "Work", exact: true }).click();
-    await page
-      .getByRole("navigation", { name: "项目 Space", exact: true })
-      .getByRole("button", { name: "工作 Work" })
-      .click();
-    await page.getByRole("button", { name: "Proposal 与 Task", exact: true }).click();
     await page.getByRole("button", { name: "查看运行差异" }).click();
     await expect(page.getByText("+ return len(value.split())")).toBeVisible();
     await expect.poll(() => runReads).toBeGreaterThan(readsBeforeReload);
@@ -1487,13 +1522,19 @@ test("settings keep the provider key masked and show configurable budgets", asyn
 }) => {
   await openApp(page);
   await page.getByRole("button", { name: "设置与用量" }).click();
+  await expect(page.getByRole("heading", { name: "历史与运行记录" })).toBeVisible();
+  await page.getByRole("tab", { name: "模型与 API", exact: true }).click();
   await expect(page.getByLabel("DeepSeek API Key")).toHaveAttribute(
     "type",
     "password",
   );
   await expect(page.getByLabel("每日 Token 上限")).toBeVisible();
   await expect(page.getByLabel("价格生效日期")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "本机执行环境" })).not.toBeVisible();
+  await page.getByRole("tab", { name: "执行环境", exact: true }).click();
   await expect(
     page.getByRole("heading", { name: "本机执行环境" }),
   ).toBeVisible();
+  await page.getByRole("tab", { name: "通用偏好", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "通用偏好" })).toBeVisible();
 });

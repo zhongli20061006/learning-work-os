@@ -169,6 +169,27 @@ async def test_historical_run_error_is_redacted_in_responses_without_rewriting_d
         assert (await session.get(RunEvent, event.id)).payload["error"] == raw_error
 
 
+async def test_chat_run_progress_is_a_bounded_projection_without_event_payload(runtime_db):
+    from src.runtime.queue import create_run
+    from src.runtime.router import get_run
+
+    db, project = runtime_db
+    private_delta = "private streamed answer body"
+    async with db.session() as session:
+        run = await create_run(session, project.id, "chat", {"content": "private prompt"})
+        run.status = "running"
+        session.add_all([
+            RunEvent(run_id=run.id, seq=2, type="text_delta", payload={"text": private_delta}),
+            RunEvent(run_id=run.id, seq=3, type="codex_event", payload={"params": {"token": "private"}}),
+        ])
+        await session.commit()
+        result = await get_run(run.id, session)
+
+    assert result["progress"] == {"generation_started": True}
+    assert private_delta not in str(result)
+    assert '"params"' not in str(result)
+
+
 async def test_structured_app_error_does_not_return_credential_body(tmp_path):
     from httpx import ASGITransport, AsyncClient
 
@@ -347,7 +368,7 @@ async def test_worker_recovery_reconciles_application_journal(runtime_db, tmp_pa
         assert (source / "main.py").read_bytes() == b"original\n"
 
 
-def test_named_permissions_only_allow_interpreter_and_workspace(tmp_path):
+def test_named_permissions_allow_ordinary_reads_and_only_workspace_writes(tmp_path):
     import sys
 
     from src.runtime.codex import permissions_profile
@@ -355,7 +376,7 @@ def test_named_permissions_only_allow_interpreter_and_workspace(tmp_path):
     profile = permissions_profile(tmp_path, writable=False)
     assert profile["filesystem"][str(tmp_path.resolve())] == "read"
     assert profile["filesystem"][str(__import__("pathlib").Path(sys.base_prefix).resolve())] == "read"
-    assert ":root" not in profile["filesystem"]
+    assert profile["filesystem"][":root"] == "read"
     assert profile["network"]["enabled"] is False
 
 
