@@ -1,0 +1,73 @@
+.pdf-reader {display:grid;gap:8px;min-width:0}
+.pdf-reader-toolbar,.image-reader-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.pdf-reader-toolbar span,.image-reader-toolbar span{font-size:.86rem;color:var(--muted)}
+.pdf-reader-page{position:relative;max-height:520px;overflow:auto;border:1px solid var(--line);border-radius:8px;background:#fff;padding:4px}
+.pdf-reader-page canvas{display:block}
+.pdf-selection-actions{position:absolute;z-index:4;display:flex;padding:4px;border:1px solid var(--line);border-radius:7px;background:#fff;box-shadow:0 3px 10px rgb(28 48 24 / 12%)}
+.pdf-selection-actions button{padding:5px 10px;font-size:12px;white-space:nowrap;color:var(--green);background:#edf2e9}
+.pdf-reader-page .textLayer{position:absolute;inset:0 auto auto 0;transform-origin:0 0}
+/* Text-layer rules adapted from Mozilla PDF.js (Copyright 2014 Mozilla Foundation,
+ * Apache-2.0, https://www.apache.org/licenses/LICENSE-2.0).
+ * Only this reader owns these rules; the full viewer stylesheet also styles the
+ * application's .sidebar, dialogs and global color scheme.
+ */
+.pdf-reader .textLayer {
+  color-scheme: only light;
+  text-align: initial;
+  overflow: clip;
+  line-height: 1;
+  letter-spacing: normal;
+  word-spacing: normal;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+  caret-color: CanvasText;
+  --min-font-size: 1;
+  --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size));
+  --min-font-size-inv: calc(1 / var(--min-font-size));
+}
+.pdf-reader .textLayer :is(span, br) {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0 0;
+  user-select: text;
+}
+.pdf-reader .textLayer > :not(.markedContent),
+.pdf-reader .textLayer .markedContent span:not(.markedContent) {
+  z-index: 1;
+  --font-height: 0;
+  font-size: calc(var(--text-scale-factor) * var(--font-height));
+  --scale-x: 1;
+  --rotate: 0deg;
+  transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv));
+}
+.pdf-reader .textLayer .markedContent {display:contents}
+.pdf-reader .textLayer span[role="img"] {user-select:none;cursor:default}
+.pdf-reader .textLayer ::selection {color:transparent}
+.pdf-reader-page .textLayer ::selection{background:rgba(47,111,79,.35)}
+.image-reader{display:grid;gap:8px;min-width:0}
+.image-reader-scroll{max-height:520px;overflow:auto;border:1px solid var(--line);border-radius:8px;background:repeating-conic-gradient(#f4f5f1 0% 25%, #fff 0% 50%) 50% / 16px 16px}
+.image-reader-scroll canvas{display:block;touch-action:none;cursor:crosshair}
+.material-library.compact .pdf-reader-page,.material-library.compact .image-reader-scroll{max-height:300px}
+.source-picker{display:grid;gap:8px;border:1px solid var(--line);border-radius:8px;padding:10px;background:var(--surface-2,#f4f5f1)}
+.source-picker-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.source-picker-chip{display:flex;align-items:center;gap:8px;justify-content:space-between;border:1px solid var(--line);border-radius:8px;padding:6px 8px;background:#fff;min-width:0}
+.source-picker-chip code{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.source-picker-actions{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.source-picker-actions select{min-width:180px;max-width:100%}
+.source-chips{list-style:none;margin:0 0 6px;padding:0;display:grid;gap:6px}
+.source-chips li{display:flex;align-items:center;justify-content:space-between;gap:8px;border:1px solid var(--line);border-radius:8px;padding:6px 9px;background:var(--surface-2,#f4f5f1);min-width:0}
+.source-chips li span{display:grid;gap:2px;min-width:0;overflow:hidden}
+.source-chips strong{font-size:.86rem}
+.source-chips small{color:var(--muted);font-size:.78rem}
+.office-reader{display:grid;gap:10px;max-height:460px;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:10px;background:#fff}
+.office-block{display:grid;gap:4px;border-bottom:1px dashed var(--line);padding-bottom:6px}
+.office-block:last-child{border-bottom:none}
+.office-block-heading{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.office-block p{margin:0;white-space:pre-wrap;line-height:1.6}
+.office-slide-heading{display:block;margin:2px 0 6px;font-size:.85rem}
+.office-table{border-collapse:collapse;width:100%;font-size:.85rem}
+.office-table th,.office-table td{border:1px solid var(--line);padding:3px 6px;text-align:left;vertical-align:top}
+.office-table th{background:var(--surface-2,#f4f5f1);white-space:nowrap}
+.material-library.compact .office-reader{max-height:300px}

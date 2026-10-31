@@ -18,7 +18,9 @@ import type {
   SessionDetail,
   SessionMessage,
 } from "./domainTypes";
-import type { Run, RuntimeStatus } from "./types";
+import type { Run, RuntimeStatus, SourceReference, SourceReferenceInput } from "./types";
+import { ReferenceChips } from "./materials/ReferenceChips";
+import { referenceInput } from "./materials/references";
 import { Badge, Field, Panel, humanError, time } from "./ui";
 import type { Action } from "./ui";
 
@@ -93,6 +95,8 @@ export function LearningNode(
       content: string,
       requestId: string,
       expectedDraftRevision?: number,
+      sourceReferences?: SourceReferenceInput[],
+      expectedReferencesRevision?: number,
     ) => Promise<{
       message: SessionMessage;
       run: Run | null;
@@ -129,6 +133,7 @@ export function LearningNode(
   const [level, setLevel] = useState<MasteryLevel>(node.mastery.level);
   const [notes, setNotes] = useState("");
   const [saving, setSaving] = useState(false);
+  const [referenceDraftUpdate, setReferenceDraftUpdate] = useState<{sessionId: string; draft: Draft; focusTutor?: boolean}>();
   const tutorLeaveGuard = useRef<() => boolean>(() => true);
   const savedNotes = useRef({notes: "", level: node.mastery.level});
   const notesDirty = Boolean(mastery) && (notes !== savedNotes.current.notes || level !== savedNotes.current.level);
@@ -203,10 +208,18 @@ export function LearningNode(
   };
 
   const latest = mastery?.assessments[0];
+  const tutorSessionId = session && !binding && !busy && focusMatchesNode(session.focus, version, node) &&
+    session.session.status === "active" && session.session.lifecycle_state !== "archived" &&
+    session.session.lifecycle_state !== "redacted" ? session.session.id : undefined;
 
   return (
     <LearningWorkspace nodeId={node.node_id} title={node.title} onLeave={onLeave} activePracticeId={props.activePracticeId}
-      resources={(selectedId, onSelect) => <NodeResourcePanel nodeId={node.node_id} spaceId={props.spaceId} selectedId={selectedId} onSelect={onSelect} />}
+      activateTutorRequest={referenceDraftUpdate?.focusTutor && referenceDraftUpdate.sessionId === tutorSessionId
+        ? referenceDraftUpdate : undefined}
+      resources={(selectedId, onSelect) => <NodeResourcePanel nodeId={node.node_id} spaceId={props.spaceId}
+        selectedId={selectedId} onSelect={onSelect}
+        tutorSessionId={tutorSessionId} tutorBusy={binding || busy}
+        onReferencesSaved={(sessionId, draft, focusTutor) => setReferenceDraftUpdate({sessionId, draft, focusTutor})} />}
       tutor={<NodeTutorPane
         key={session?.session.id || "unbound"}
         nodeTitle={node.title}
@@ -219,6 +232,7 @@ export function LearningNode(
         onSend={onSend}
         leaveGuard={tutorLeaveGuard}
         onStartDiscussion={onStartDiscussion}
+        referenceDraftUpdate={referenceDraftUpdate}
       />}
       notes={<>
       <Panel
@@ -359,6 +373,7 @@ function NodeTutorPane({
   onSend,
   leaveGuard,
   onStartDiscussion,
+  referenceDraftUpdate,
 }: {
   nodeTitle: string;
   session?: SessionDetail;
@@ -371,6 +386,8 @@ function NodeTutorPane({
     content: string,
     requestId: string,
     expectedDraftRevision?: number,
+    sourceReferences?: SourceReferenceInput[],
+    expectedReferencesRevision?: number,
   ) => Promise<{
     message: SessionMessage;
     run: Run | null;
@@ -379,21 +396,28 @@ function NodeTutorPane({
   } | undefined>;
   leaveGuard?: {current: () => boolean};
   onStartDiscussion?: () => void;
+  referenceDraftUpdate?: {sessionId: string; draft: Draft; focusTutor?: boolean};
 }) {
   const sessionId = session?.session.id || "";
   const [composer, setComposer] = useState("");
   const [draftRevision, setDraftRevision] = useState(0);
   const [draftDirty, setDraftDirty] = useState(false);
+  const [references, setReferences] = useState<SourceReference[]>([]);
+  const [referencesRevision, setReferencesRevision] = useState(0);
+  const currentReferencesRevision = useRef(0);
+  currentReferencesRevision.current = referencesRevision;
   const localDraftEdited = useRef(false);
   const [sending, setSending] = useState(false);
   const [submissionState, setSubmissionState] = useState<"sending" | "uncertain">();
   const [error, setError] = useState("");
   const messageScrollRef = useRef<HTMLDivElement>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
   const pendingSaves = useRef(0);
   const savedComposer = useRef("");
   const currentDraft = useRef({sessionId, composer});
   currentDraft.current = {sessionId, composer};
-  const attempted = useRef<{sessionId: string; content: string; requestId: string; expectedDraftRevision?: number} | undefined>(undefined);
+  const attempted = useRef<{sessionId: string; content: string; requestId: string; expectedDraftRevision?: number;
+    sourceReferences?: SourceReferenceInput[]; expectedReferencesRevision?: number} | undefined>(undefined);
   useEffect(() => {
     if (!leaveGuard) return;
     leaveGuard.current = () => !sending && !pendingSaves.current && (composer === savedComposer.current || window.confirm("节点讨论草稿尚未保存，离开会放弃修改。确定继续吗？"));
@@ -412,17 +436,42 @@ function NodeTutorPane({
     domainApi
       .draft(sessionId, "message_composer", "default")
       .then((draft) => {
-        if (!active || localDraftEdited.current) return;
-        setComposer(draft.content);
-        savedComposer.current = draft.content;
-        setDraftRevision(draft.revision);
-        setDraftDirty(false);
+        if (!active) return;
+        if (!localDraftEdited.current) {
+          setComposer(draft.content);
+          savedComposer.current = draft.content;
+          setDraftRevision(draft.revision);
+          setDraftDirty(false);
+        }
+        if ((draft.references_revision ?? 0) >= currentReferencesRevision.current) {
+          setReferences(draft.references || []);
+          setReferencesRevision(draft.references_revision ?? 0);
+        }
       })
       .catch(() => undefined);
     return () => {
       active = false;
     };
   }, [sessionId]);
+
+  useEffect(() => {
+    if (!referenceDraftUpdate || referenceDraftUpdate.sessionId !== sessionId) return;
+    const draft = referenceDraftUpdate.draft;
+    const revision = draft.references_revision ?? 0;
+    if (revision < currentReferencesRevision.current) return;
+    currentReferencesRevision.current = revision;
+    setReferences(draft.references || []);
+    setReferencesRevision(revision);
+    if (!referenceDraftUpdate.focusTutor || binding || sending || busy || session?.session.status !== "active" ||
+        session.session.lifecycle_state === "archived" || session.session.lifecycle_state === "redacted") return;
+    if (!currentDraft.current.composer.trim() && !draft.content.trim()) {
+      localDraftEdited.current = true;
+      setComposer("请解释这段内容。");
+      setDraftDirty(true);
+    }
+    const frame = window.requestAnimationFrame(() => composerRef.current?.focus());
+    return () => window.cancelAnimationFrame(frame);
+  }, [referenceDraftUpdate, sessionId]);
 
   useEffect(() => {
     if (!sessionId || binding || !draftDirty || session?.session.status !== "active" || session.session.lifecycle_state === "archived") return;
@@ -446,6 +495,19 @@ function NodeTutorPane({
     }, 650);
     return () => window.clearTimeout(timer);
   }, [sessionId, binding, session?.session.status, composer, draftDirty, draftRevision]);
+
+  const removeReference = async (index: number) => {
+    if (!sessionId) return;
+    try {
+      const next = references.filter((_item, position) => position !== index);
+      const saved = await domainApi.saveReferences(sessionId, next.map(referenceInput), referencesRevision);
+      setReferences(saved.references || []);
+      setReferencesRevision(saved.references_revision ?? referencesRevision);
+      setError("");
+    } catch (failure) {
+      setError(humanError(failure));
+    }
+  };
 
   const send = async (event?: FormEvent<HTMLFormElement>, retryQuestion?: string, reuseAttempt = false) => {
     event?.preventDefault();
@@ -479,10 +541,15 @@ function NodeTutorPane({
             setDraftDirty(false);
           }
         }
-        request = {sessionId, content: question, requestId: crypto.randomUUID(), expectedDraftRevision};
+        request = {
+          sessionId, content: question, requestId: crypto.randomUUID(), expectedDraftRevision,
+          sourceReferences: references.length ? references.map(referenceInput) : undefined,
+          expectedReferencesRevision: references.length || referencesRevision > 0 ? referencesRevision : undefined,
+        };
         attempted.current = request;
       }
-      const reply = await onSend(request.content, request.requestId, request.expectedDraftRevision);
+      const reply = await onSend(request.content, request.requestId, request.expectedDraftRevision,
+        request.sourceReferences, request.expectedReferencesRevision);
       if (reply) {
         attempted.current = undefined;
         setSubmissionState(undefined);
@@ -491,6 +558,8 @@ function NodeTutorPane({
           setComposer(reply.draft_state?.content || "");
           savedComposer.current = reply.draft_state?.content || "";
           setDraftRevision(reply.draft_state?.revision ?? request.expectedDraftRevision ?? draftRevision);
+          setReferences(reply.draft_state?.references || []);
+          setReferencesRevision(reply.draft_state?.references_revision ?? 0);
           setDraftDirty(false);
         }
         if (reply.run) watchRun?.(reply.run);
@@ -574,8 +643,10 @@ function NodeTutorPane({
           </div>
           </div>
           <form className="composer-form" onSubmit={(event) => void send(event)}>
+            <ReferenceChips references={references} onRemove={removeReference} disabled={binding || sending} />
             <Field label="给当前导师留言">
               <textarea
+                ref={composerRef}
                 rows={3}
                 value={composer}
                 disabled={binding || sending || session.session.status !== "active" || session.session.lifecycle_state === "archived"}

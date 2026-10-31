@@ -1,4 +1,4 @@
-﻿"""Bounded upload staging, media validation and immutable local parsing for B2."""
+"""Bounded upload staging, media validation and immutable local parsing for B2."""
 
 from __future__ import annotations
 
@@ -62,6 +62,15 @@ MIME_TYPES = {
 }
 MEDIA_BY_SUFFIX = {".pdf": "pdf", ".docx": "docx", ".pptx": "pptx", ".xlsx": "xlsx",
                    ".png": "image", ".jpg": "image", ".jpeg": "image", ".webp": "image"}
+# Windows resolves these names to the same file, so accepting both would let one
+# entry of a single upload silently overwrite another entry's original bytes.
+WINDOWS_RESERVED_NAMES = {
+    "con", "prn", "aux", "nul",
+    *(f"com{index}" for index in range(1, 10)),
+    *(f"lpt{index}" for index in range(1, 10)),
+}
+WINDOWS_FORBIDDEN_CHARS = set('<>:"|?*')
+WINDOWS_CONTROL_CHARS = {chr(code) for code in range(32)}
 
 
 @dataclass
@@ -145,6 +154,28 @@ def media_kind_for(relative: str) -> tuple[str, str] | None:
     return None
 
 
+def validate_upload_relative(raw: str) -> str:
+    """Reject Windows path aliases that would resolve to another entry's file.
+
+    ``dir./a.py``, ``dir/a.py `` and ``dir/a.py.`` are all stored as ``dir\\a.py`` on
+    Windows, so accepting more than one form in a single upload would let the later
+    entry overwrite the earlier original while the manifest keeps both hashes.
+    """
+    candidate = unicodedata.normalize("NFC", raw if isinstance(raw, str) else "")
+    for part in candidate.split("/"):
+        if part != part.rstrip(" ."):
+            raise AppError("INVALID_PATH",
+                           "Upload path segments must not end with a dot or a space.", 422)
+    relative = normalize_relative(raw)
+    for part in relative.split("/"):
+        stem = part.split(".")[0].strip().casefold()
+        if stem in WINDOWS_RESERVED_NAMES:
+            raise AppError("INVALID_PATH", "Upload path uses a reserved Windows device name.", 422)
+        if any(char in WINDOWS_FORBIDDEN_CHARS or char in WINDOWS_CONTROL_CHARS for char in part):
+            raise AppError("INVALID_PATH", "Upload path contains characters Windows cannot store.", 422)
+    return relative
+
+
 def _directory_hash(entries: list[StagedEntry]) -> str:
     payload = {
         "algorithm": "learning-os:material-directory:v1",
@@ -223,26 +254,109 @@ def validate_image(data: bytes, suffix: str) -> str:
     return expected
 
 
+IMAGE_HEADER_BYTES = 512 * 1024
+
+
+def image_dimensions(path: Path, *, header_bytes: int = IMAGE_HEADER_BYTES) -> tuple[int, int] | None:
+    """Original pixel dimensions from the stored header only; bounded read, no decode."""
+    try:
+        with path.open("rb") as handle:
+            data = handle.read(header_bytes)
+    except OSError:
+        return None
+    for probe in (_png_dimensions, _webp_dimensions, _jpeg_dimensions):
+        dimensions = probe(data)
+        if dimensions and dimensions[0] > 0 and dimensions[1] > 0:
+            return dimensions
+    return None
+
+
+MAX_OOXML_COMPRESSION_RATIO = 100
+MAX_OOXML_ENTRY_BYTES = 25 * 1024 * 1024
+OOXML_MAIN_PARTS = {".docx": "word/document.xml", ".pptx": "ppt/presentation.xml",
+                    ".xlsx": "xl/workbook.xml"}
+OOXML_RELATIONSHIP_SUFFIX = {"word/": "_rels/document.xml.rels", "ppt/": "_rels/presentation.xml.rels",
+                             "xl/": "_rels/workbook.xml.rels"}
+
+
+def _ooxml_rejects_dtd(archive: zipfile.ZipFile, names: set[str]) -> bool:
+    """Any XML part declaring a DTD or entity is not a document we will parse."""
+    for name in sorted(names):
+        if not name.lower().endswith((".xml", ".rels")):
+            continue
+        with archive.open(name) as handle:
+            head = handle.read(4096).lower()
+        if b"<!doctype" in head or b"<!entity" in head:
+            return True
+    return False
+
+
 def validate_ooxml(data: bytes, suffix: str) -> None:
+    """Bounded package validation before any reader touches the document (03-C)."""
     required_prefix = {".docx": "word/", ".pptx": "ppt/", ".xlsx": "xl/"}[suffix]
+    main_part = OOXML_MAIN_PARTS[suffix]
+    rels_name = required_prefix + OOXML_RELATIONSHIP_SUFFIX[required_prefix]
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             infos = archive.infolist()
             if len(infos) > MAX_OOXML_ENTRIES:
                 raise AppError("MEDIA_INVALID", "Office archive contains too many entries.", 422)
             names = {info.filename.replace("\\", "/") for info in infos}
-            if "[Content_Types].xml" not in names or not any(name.startswith(required_prefix) for name in names):
+            if "[Content_Types].xml" not in names or main_part not in names or rels_name not in names:
                 raise AppError("MEDIA_INVALID", "Office archive does not have the expected OOXML structure.", 422)
             if any("vbaproject" in name.casefold() for name in names):
                 raise AppError("MEDIA_INVALID", "Macro-enabled Office files are not accepted.", 422)
+            if _ooxml_rejects_dtd(archive, names):
+                raise AppError("MEDIA_INVALID", "Office XML with a DTD or entity declaration is not accepted.", 422)
             total = sum(info.file_size for info in infos)
             if total > MAX_OOXML_UNCOMPRESSED:
                 raise AppError("MEDIA_TOO_LARGE", "Office archive expands beyond the safe limit.", 413)
             for info in infos:
-                if info.file_size and info.compress_size and info.file_size / info.compress_size > 200:
+                if info.is_dir():
+                    continue
+                if info.file_size > MAX_OOXML_ENTRY_BYTES:
+                    raise AppError("MEDIA_TOO_LARGE", "An Office part expands beyond the 25 MiB part limit.", 413)
+                if info.file_size and info.compress_size and info.file_size / info.compress_size > MAX_OOXML_COMPRESSION_RATIO:
                     raise AppError("MEDIA_INVALID", "Office archive has an unsafe compression ratio.", 422)
+            with archive.open("[Content_Types].xml") as handle:
+                content_types = handle.read(64 * 1024).lower()
+            if b"macroenabled" in content_types:
+                raise AppError("MEDIA_INVALID", "Macro-enabled Office content types are not accepted.", 422)
+            missing_targets = _ooxml_missing_targets(archive, rels_name, names)
+            if missing_targets:
+                raise AppError("MEDIA_INVALID", "Office relationships point at missing package parts.", 422)
     except zipfile.BadZipFile as exc:
         raise AppError("MEDIA_INVALID", "Office file is not a valid OOXML archive.", 422) from exc
+
+
+def _ooxml_missing_targets(archive: zipfile.ZipFile, rels_name: str, names: set[str]) -> list[str]:
+    """Internal relationship targets must exist; external ones are never fetched."""
+    import xml.etree.ElementTree as ElementTree
+
+    try:
+        with archive.open(rels_name) as handle:
+            root = ElementTree.fromstring(handle.read(1024 * 1024))
+    except ElementTree.ParseError:
+        return ["<relationships>"]
+    base = rels_name.rsplit("_rels/", 1)[0]
+    missing = []
+    for relationship in root:
+        if relationship.get("TargetMode") == "External":
+            continue
+        raw = (relationship.get("Target") or "").replace("\\", "/")
+        absolute = raw.startswith("/")
+        target = raw.lstrip("/")
+        resolved = target if absolute else f"{base}{target}"
+        parts = []
+        for segment in resolved.split("/"):
+            if segment == "..":
+                if parts:
+                    parts.pop()
+            elif segment not in {"", "."}:
+                parts.append(segment)
+        if "/".join(parts) not in names:
+            missing.append(target)
+    return missing
 
 
 def _read_entry(relative: str, source: Path, size: int, media: tuple[str, str]) -> StagedEntry:
@@ -307,7 +421,7 @@ def prepare_upload(
     if total_size > (MAX_DIRECTORY_BYTES if kind == "directory" else MAX_OFFICE_BYTES):
         raise AppError("MATERIAL_TOO_LARGE", "Upload exceeds the configured byte limit.", 413)
     for raw_relative, source, fallback in staged:
-        relative = normalize_relative(raw_relative or fallback)
+        relative = validate_upload_relative(raw_relative or fallback)
         key = relative.casefold()
         if key in seen:
             raise AppError("INVALID_PATH", "Upload contains duplicate or case-colliding paths.", 422)
@@ -325,7 +439,10 @@ def prepare_upload(
         media = media_kind_for(relative)
         if media is None:
             if kind == "file":
-                raise AppError("MEDIA_UNSUPPORTED", "This file type is not supported by B2.", 422)
+                if pure.suffix.lower() == ".doc":
+                    raise AppError("MEDIA_UNSUPPORTED",
+                                   "暂不支持旧版 Word .doc。请在 Word 或 WPS 中另存为 .docx 后重新上传，不能只修改扩展名。", 422)
+                raise AppError("MEDIA_UNSUPPORTED", "暂不支持此文件格式；Office 文件请使用 .docx、.pptx 或 .xlsx。", 422)
             skipped.append({"path": relative, "reason": "unsupported_type"})
             continue
         size = source.stat().st_size

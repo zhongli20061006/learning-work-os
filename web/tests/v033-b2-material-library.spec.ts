@@ -79,6 +79,12 @@ test("B2 上传资料库、文本原件与节点多关联/解除不触发模型"
   await expect(reloaded.getByRole("button", { name: "解除关联", exact: true })).toHaveCount(0);
   const unlinked = await (await request.get(`/api/v1/nodes/${node.node_id}/materials`)).json() as {items: unknown[]};
   expect(unlinked.items).toHaveLength(0);
+  // Removing the last link advances the collection even though there are no row versions left.
+  await reloaded.getByRole("button", { name: "关联资料", exact: true }).click();
+  await expect(reloaded.getByRole("button", { name: "解除关联", exact: true })).toBeVisible();
+  await expect(reloaded.getByText(/关联 v3/)).toBeVisible();
+  await reloaded.getByRole("button", { name: "解除关联", exact: true }).click();
+  await expect(reloaded.getByRole("button", { name: "解除关联", exact: true })).toHaveCount(0);
   const runsAfter = await (await request.get(`/api/v1/projects/${project.id}/overview`)).json() as { runs: unknown[] };
   expect(runsAfter.runs).toHaveLength(runsBefore.runs.length);
   await request.delete(`/api/v1/projects/${project.id}`);

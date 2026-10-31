@@ -35,10 +35,11 @@ function read(id: string): Preference {
 }
 
 /** One layout owner; hidden panes stay mounted so drafts and frames survive resizing. */
-export function LearningWorkspace({nodeId, title, onLeave, notes, resources, practice, tutor, activePracticeId}: {
+export function LearningWorkspace({nodeId, title, onLeave, notes, resources, practice, tutor, activePracticeId, activateTutorRequest}: {
   nodeId: string; activePracticeId?: string; title: string; onLeave: () => void; notes: ReactNode;
   resources: (selectedId: string, select: (id: string) => void) => ReactNode;
   practice: ReactNode; tutor: ReactNode;
+  activateTutorRequest?: object;
 }) {
   const [preference, setPreference] = useState(() => read(nodeId));
   const [narrow, setNarrow] = useState(() => window.matchMedia("(max-width: 760px)").matches);
@@ -48,6 +49,11 @@ export function LearningWorkspace({nodeId, title, onLeave, notes, resources, pra
   const notesPanel = useRef<HTMLElement>(null);
   useEffect(() => {if (activePracticeId) setPreference(value => ({...value, pane: "practice"}));}, [activePracticeId]);
   const patch = (change: Partial<Preference>) => setPreference(value => ({...value, ...change}));
+  useEffect(() => {
+    if (!activateTutorRequest) return;
+    setPreference(value => value.mode === "main" ? {...value, mode: "split"} : value);
+    setMobileAI(true);
+  }, [activateTutorRequest]);
   useEffect(() => {
     try {localStorage.setItem(keyFor(nodeId), JSON.stringify(preference));} catch { /* Layout works without browser storage. */ }
   }, [nodeId, preference]);

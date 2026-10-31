@@ -6,6 +6,7 @@ import type {
   Project,
   Proposal,
   Run,
+  SourceReference,
   Task,
 } from "./types";
 export type Capability = "learning" | "reading" | "work";
@@ -98,6 +99,8 @@ export interface Draft {
   target_id: string;
   content: string;
   revision: number;
+  references?: SourceReference[];
+  references_revision?: number;
 }
 export interface Snapshot extends Entity {
   scope: string;

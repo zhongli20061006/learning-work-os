@@ -5,7 +5,7 @@ from typing import Literal
 from sqlalchemy import select
 
 from src.errors import AppError
-from src.models import Assessment, ContentLifecycle, ContextSnapshot, ExecutionRun, Proposal, Task
+from src.models import Assessment, ContentLifecycle, ContextSnapshot, ExecutionRun, Material, Proposal, Task
 from src.projects.service import lock_project
 from src.serialization import serialize
 
@@ -151,6 +151,11 @@ async def require_run_access(session, run, *, action: Access = "read"):
     if material_id:
         await require_lifecycle_access(session, "material", material_id, action=action)
     if snapshot:
+        if action in {"write", "reference"}:
+            from src.materials.references import hidden_material_ids
+
+            for identifier in hidden_material_ids(snapshot.resolved_context or {}):
+                await require_lifecycle_access(session, "material", identifier, action="reference")
         for reference in snapshot.evidence_refs:
             evidence = await session.get(Assessment, reference["assessment_id"])
             if evidence:
@@ -188,6 +193,26 @@ async def public_snapshot(session, snapshot):
         references.append({**{key: field for key, field in reference.items() if key != "findings"}, "body_hidden": True}
                           if hidden else dict(reference))
     value["evidence_refs"] = references
+    resolved = value.get("resolved_context")
+    if isinstance(resolved, dict) and isinstance(resolved.get("source_references"), list):
+        from src.materials.references import hidden_material_ids, public_references
+
+        hidden_materials: set[str] = set()
+        for material_id in hidden_material_ids(resolved):
+            material = await session.get(Material, material_id)
+            if material is None:
+                hidden_materials.add(material_id)
+                continue
+            try:
+                await require_content_access(session, "material", material)
+            except AppError as error:
+                if error.code != "CONTENT_LIFECYCLE_CLOSED":
+                    raise
+                hidden_materials.add(material_id)
+        value["resolved_context"] = {
+            **resolved,
+            "source_references": public_references(resolved, hidden=hidden_materials),
+        }
     return value
 
 

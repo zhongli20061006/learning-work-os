@@ -42,6 +42,9 @@ function controlHeaders(): Record<string, string> {
   const token = localStorage.getItem(controlStorage);
   return token ? { "X-Learning-OS-Control": token } : {};
 }
+export { controlHeaders };
+export const materialOriginalUrl = (materialId: string, spaceId?: string) =>
+  `${prefix}/materials/${encodeURIComponent(materialId)}/original${spaceId ? `?space_id=${encodeURIComponent(spaceId)}` : ""}`;
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -369,7 +372,7 @@ export const api = {
   materialOriginalFile: (materialId: string, filePath: string, spaceId?: string, range?: string) =>
     materialBlob(`/materials/${id(materialId)}/original/files/${filePath.split("/").map(id).join("/")}${spaceQuery(spaceId)}`, "GET", range),
   nodeMaterials: (nodeId: string) =>
-    request<{ node_id: string; graph_version_id: string; node_revision_id: string; items: NodeMaterialLink[] }>(
+    request<{ node_id: string; graph_version_id: string; node_revision_id: string; collection_revision: number; items: NodeMaterialLink[] }>(
       `/nodes/${id(nodeId)}/materials`,
     ),
   linkNodeMaterial: (nodeId: string, data: { material_id: string; request_id: string; expected_revision: number }) =>

@@ -1,5 +1,37 @@
 # Learning OS Technical Architecture v0.3
 
+2026-10-31 快捷发问当前责任：PdfReader 仅产出选区与页码，MaterialLibraryPanel 协调已有引用草稿 CAS，LearningNode 提供准确可写目标，LearningWorkspace 仅负责露出原 Tutor；引用可信度、冻结与调用前复核仍由后端负责。后续跨文档复用该协调路径，Message 来源需独立判别合同，不能伪造材料字段或把授权放进 Markdown。B5／B6 等未来活动／续学／作用域结构尚未实现，详细现有 owner 与缺口见版本总计划第 8 节，不能把拟议模块写成当前架构。
+
+2026-10-31 PDF 样式边界：PdfReader 不导入全量 pdf_viewer.css，避免其全局 .sidebar、:root 和 color-scheme 改写应用。必要文字层样式由 materials/readers.css 的 .pdf-reader 前缀隔离，局部维护 PDF 缩放变量；应用导航继续由 styles.css 唯一负责，PDF 加载不改变主题或布局。
+
+2026-10-31 旧浏览器缓存补充：PDF.js worker URL 增加稳定的 module=javascript-v1 缓存键，使曾缓存 text/plain 的旧标签加载新的正确表示；静态 .mjs 增加 Cache-Control: no-cache，后续每次按 HTTP 验证，未清除用户全局缓存／站点数据。测试开发服务器与新浏览器无法证明旧标签缓存已恢复，须另外核对原正常入口。
+
+2026-10-31 静态模块边界修复：生产入口仍由 main.SPAFiles 提供；对已存在且成功返回的 .mjs 固定 JavaScript MIME，不依赖 Windows 注册表的文件关联，不改全局 MIME 设置。普通静态文件、HEAD／Range、认证和缺失模块的 404 保持原责任。PDF.js worker 的生产入口验证须覆盖 FastAPI 实际静态服务，Vite 开发入口通过不能代替此边界。
+
+2026-10-31 修复责任：materials/references.py 统一核验原件字节与冻结引用，domain_handlers.model_input 在实际调用前复核；lifecycle/access 保留来源关闭拒绝与历史投影责任。readers/sandbox 资源控制设置或绑定失败即终止／拒绝，pdf／office 调用方再次验证 limits_verified。前端引用插入由资料面板显式回调交给目标 Session 的 composer，独立保留正文与引用版本；节点关联消费服务端 collection_revision，不从链接行推断。解析成功后重新读取同一资料文档与结果，沿用请求身份保护。
+
+## v0.3.3 03-B 有界读取与引用核验（2026-10-30；技术完成，待统一验收）
+
+格式读取在**独立子进程**里完成，父进程从不 import 解析库：`materials/readers/sandbox.py` 用基础解释器（绕过 Windows venv redirector）启动 `-B -E` 进程，把进程句柄装入 Job Object（`PROCESS_TERMINATE|PROCESS_SET_QUOTA|PROCESS_QUERY_INFORMATION`，关闭即杀），内存上限由 Job 的 ProcessMemoryLimit 强制，墙钟由父进程计时并在超时或输出超限时 TerminateJobObject。stdin/stdout 只走一份 JSON 请求／响应；父进程按字节上限读取 stdout，超限先杀子进程再排空管道，并用轮询退场码代替 `Process.wait()`，避免已终止子进程的管道使事件循环卡死。子进程退出码、峰值内存、耗时与 `limits_verified` 一并写入结果诊断；无法证明资源限制时该格式以 `unsupported` 结束，绝不无界读取。没有新增表、列或迁移，读取结果只是 `material_parse_result.body` 的版本化内容扩展（`reader`／`document`）。
+
+PDF 用锁定 `pypdf==6.4.2` 逐页 `extract_text()`，页内字符、总字符、内容流字节和页数各自有界；`page` 是从 1 开始的原始 page_index，page label 只作显示。加密、损坏、超页／超字符或内容流超限都产出有界诊断；全部页有文字才 `ready`，任一无文字／失败／受限为 `partial`，其余为 `unsupported`。`parser_identity()` 在入队时冻结 parser 名与版本，与执行时的实际代码一致；新结构仍带 `schema_version=1`，由 `materials/readers/__init__.py` 统一组装，解析发布路径不分叉。
+
+引用的可信来源在 `materials/references.py`：输入只接受 `material_id/source_sha256/parse_result_id/locator/quote`，服务端重新走 `access.require_uploaded_read`（active Project、生命周期、reading Space、成员关系），比对原件 hash 与结果归属／状态，PDF 页按冻结结果核验页数与选中文字，图片按原图头字节尺寸与 EXIF 方向核验展示尺寸和区域；核不上的定位明确降级或拒绝。`agents/context.freeze_context` 只在快照创建前调用一次并把结果写入 `resolved_context.source_references`；`lifecycle/access.public_snapshot` 在返回投影时按来源生命周期把受控原文置空。草稿引用复用既有 `session_draft` 行的保留 `target_id`，正文与引用各自 CAS，资料库只用只写引用的原子端点，不触碰正文。
+
+前端 `materials/PdfReader.tsx` 用锁定 `pdfjs-dist@6.4.299`：worker 由本地依赖经 `?url` 打包为独立资源，字体走浏览器系统字体，不使用 CDN 或 query token；原件请求复用既有控制头与范围请求，PDF.js 与阅读器样式经 `React.lazy` 单独分块，首屏资料库不加载 PDF.js。`ImageReader.tsx` 解码原图、支持缩放与拖拽框选，区域按展示尺寸与 EXIF 方向提交，只发送位置不发送图片。两者都只在当前页／当前图渲染，切换资料或卸载时取消渲染并销毁文档。
+
+### 03-C Office 责任边界（2026-10-30）
+
+`materials/library.validate_ooxml` 是 Office 的唯一包校验入口，上传与解析前都用它：要求 `[Content_Types].xml`、格式主部件与主关系部件；流式读取各 XML 前 4 KiB 拒绝 DTD／实体，拒绝 `vbaProject`／`macroEnabled` 内容类型、单部件 >25 MiB、压缩比 >100、累计解压超限，并按 OPC 规则解析主关系（外部关系不获取，缺失目标即拒绝）。读取本身在 03-B 的同一有界子进程里执行（`readers/office_worker.py`），只 import 锁定的 python-docx／python-pptx／openpyxl，不 import 应用代码；父进程侧的预算、超时、内存上限与输出上限完全复用，不另起进程模型或第二套限额。XLSX 用同一原件的两次 `read_only` 视图（公式与缓存值）在同一预算内读取，公式文本与缓存值分别记录，缓存缺失不补算。前端 `materials/OfficeReader.tsx` 同样按需分块，用整块／整形状／单元格按钮产生确定性定位，不做块内文本偏移映射。
+
+## v0.3.3 03-A1 共享基础责任边界（2026-10-30；技术完成，待用户验收）
+
+上传请求体的 30 MiB 上限只有一个执行点：`materials/b2_router.py` 在上传路由的 ASGI receive 包装器内按实际字节计数，`Content-Length` 只作提前拒绝提示，因此 chunked／缺失／偏小的声明值同样受限，且拒绝发生在 multipart 解析完成前。逐件类型与大小限制、NFC 与大小写碰撞检查仍在 `materials/library.py`；Windows 路径别名（段尾点／空格、设备名、保留字符）在登记原件前逐段拒绝，不靠重命名规避。
+
+`materials/access.py` 是读取门控唯一入口：显式与省略 `space_id` 共用 active Project、生命周期、reading Space 与成员关系判定，省略上下文不得更宽。`materials/parse_state.py` 是解析阶段唯一状态所有者，用 `ExecutionRun.input_data` 冻结的文档阶段版本做比较交换，取代原先分散在 `b2_router`／`material_handler`／`queue`／`worker` 中各写一次 `document.revision` 的做法；router 只编排入队，handler 只执行与发布，queue／worker 只通过该所有者收尾。没有新增表、列、迁移或第二队列。
+
+`web/src/MaterialLibraryPanel.tsx` 用递增的列表、明细与解析请求身份丢弃迟到响应：资料库刷新、正文／原件、目录文件与解析轮询的结果只在仍属于当前选择时写入状态，迟到 blob 立即回收。多选文件按一文件一 Material 逐件上传，各自保留稳定 `request_id` 与上传状态；目录仍聚合成一件。上传成功不自动解析。
+
 ## v0.3.3 版本入口责任（2026-10-30）
 
 `scripts/v033_environment.py` 只读核对本工作区既有 B2 验收记录、目录边界和数据库/当前迁移 head，输出无凭据绑定；它不承担迁移、服务状态机或第二套 Settings。`start-v033.ps1` 将该绑定传给原 `start.ps1`，只修改并恢复当前进程环境；桌面通过原 `start-desktop.ps1` 的白名单参数复用失败弹窗，默认旧行为保持。独立安装器只写新名字的桌面入口，碰撞时保留已有文件并拒绝覆盖。

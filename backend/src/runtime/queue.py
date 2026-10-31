@@ -5,11 +5,10 @@ from sqlalchemy.exc import IntegrityError
 
 from src.errors import AppError
 from src.lifecycle.access import require_content_access, require_lifecycle_access
+from src.materials import parse_state
 from src.models import (
     Approval,
     ExecutionRun,
-    MaterialDocument,
-    MaterialParseResult,
     PracticeAttempt,
     Project,
     RunEvent,
@@ -119,6 +118,7 @@ async def cancel_run(session, run_id: str) -> ExecutionRun:
     if run.status in TERMINAL - {"awaiting_review"}:
         return run
     run.cancel_requested = True
+    stage = None
     if run.status in {"queued", "awaiting_approval", "awaiting_review"}:
         run.status = "cancelled"
         for approval in await session.scalars(
@@ -130,18 +130,13 @@ async def cancel_run(session, run_id: str) -> ExecutionRun:
             if attempt:
                 attempt.status = "cancelled"
         if run.kind == "material_parse":
-            result = await session.get(MaterialParseResult, run.input_data.get("parse_result_id"))
-            if result:
-                result.status = "cancelled"
-                document = await session.get(MaterialDocument, result.material_id)
-                if document:
-                    document.parse_status = "cancelled"
-                    document.revision += 1
+            stage = await parse_state.settle(session, run, "cancelled", reason="cancel_requested")
         if run.task_id:
             task = await session.get(Task, run.task_id)
             if task:
                 task.status = "planned"
-    await add_event(session, run.id, "cancel_requested", {"status": run.status})
+    await add_event(session, run.id, "cancel_requested",
+                    {"status": run.status, **({"material_stage": stage} if stage else {})})
     return run
 
 
@@ -156,15 +151,10 @@ async def finish_run_related(session, run, status):
         if attempt:
             attempt.status = status
     if run.kind == "material_parse":
-        result = await session.get(MaterialParseResult, run.input_data.get("parse_result_id"))
-        if result:
-            result.status = status if status in {"failed", "cancelled"} else "failed"
-            if status == "interrupted":
-                result.diagnostics = {**(result.diagnostics or {}), "reason": "Worker restarted during parse."}
-            document = await session.get(MaterialDocument, result.material_id)
-            if document:
-                document.parse_status = result.status
-                document.revision += 1
+        # The document stage is only moved by the Run that still owns it.
+        reason = ("Worker restarted during parse." if status == "interrupted"
+                  else getattr(run, "error", None))
+        await parse_state.settle(session, run, status, reason=reason)
     for approval in await session.scalars(
         select(Approval).where(Approval.run_id == run.id, Approval.status == "pending")
     ):

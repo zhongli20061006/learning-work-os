@@ -13,11 +13,10 @@ from sqlalchemy import select, text
 from src.config import settings
 from src.database import Database
 from src.errors import AppError
+from src.materials import parse_state
 from src.models import (
     Approval,
     ExecutionRun,
-    MaterialDocument,
-    MaterialParseResult,
     PracticeAttempt,
     RuntimeState,
     Task,
@@ -112,15 +111,12 @@ class Worker:
                     if attempt:
                         attempt.status = "interrupted"
                 if run.kind == "material_parse":
-                    result = await session.get(MaterialParseResult, run.input_data.get("parse_result_id"))
-                    if result:
-                        result.status = "failed"
-                        result.diagnostics = {**(result.diagnostics or {}),
-                                              "reason": "Worker restarted during parse; unchanged current result was retained."}
-                        document = await session.get(MaterialDocument, result.material_id)
-                        if document:
-                            document.parse_status = "failed"
-                            document.revision += 1
+                    # Only a Run that still owns the document stage may close it.
+                    await parse_state.settle(
+                        session, run, run.status,
+                        reason=None if run.cancel_requested
+                        else "Worker restarted during parse; unchanged current result was retained.",
+                    )
             await session.commit()
             return len(active)
 

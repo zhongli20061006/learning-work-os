@@ -149,7 +149,9 @@ async def require_reading_space(session, material, *, space_id: str | None = Non
 async def require_uploaded_read(session, material, *, space_id: str | None = None):
     if not is_uploaded(material):
         raise AppError("MATERIAL_NOT_UPLOADED", "This material uses the legacy snapshot contract.", 409)
-    await require_owned_project(session, material.project_id)
+    # The explicit and implied Space routes share this gate, so an omitted space_id
+    # can never reach a wider Project, Space, reading or lifecycle state.
+    await require_owned_project(session, material.project_id, active=True)
     await require_content_access(session, "material", material, action="read")
     space = await require_reading_space(session, material, space_id=space_id)
     document = await require_document(session, material)

@@ -1,14 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { domainApi } from "./domainApi";
-import type { LearningNodeResource } from "./domainTypes";
+import type { Draft, LearningNodeResource } from "./domainTypes";
 import type { Material, NodeMaterialLink } from "./types";
 import { humanError } from "./ui";
 import { MaterialLibraryPanel } from "./MaterialLibraryPanel";
 
 import { learningResourceTarget } from "./learningResources";
 
-export function NodeResourcePanel({nodeId, spaceId, selectedId, onSelect}: {nodeId: string; spaceId: string; selectedId: string; onSelect: (id: string) => void}) {
+export function NodeResourcePanel({nodeId, spaceId, selectedId, onSelect, onReferencesSaved, tutorSessionId, tutorBusy}: {
+  nodeId: string; spaceId: string; selectedId: string; onSelect: (id: string) => void;
+  tutorSessionId?: string; tutorBusy?: boolean;
+  onReferencesSaved?: (sessionId: string, draft: Draft, focusTutor?: boolean) => void;
+}) {
   const [resources, setResources] = useState<LearningNodeResource[]>([]);
   const [url, setUrl] = useState("");
   const [title, setTitle] = useState("");
@@ -19,6 +23,7 @@ export function NodeResourcePanel({nodeId, spaceId, selectedId, onSelect}: {node
   const [reloadKey, setReloadKey] = useState(0);
   const [frameStatus, setFrameStatus] = useState("");
   const [uploadedLinks, setUploadedLinks] = useState<NodeMaterialLink[]>([]);
+  const [collectionRevision, setCollectionRevision] = useState(0);
   const [libraryItems, setLibraryItems] = useState<Material[]>([]);
   const [materialChoice, setMaterialChoice] = useState("");
   const [materialBusy, setMaterialBusy] = useState(false);
@@ -42,6 +47,7 @@ export function NodeResourcePanel({nodeId, spaceId, selectedId, onSelect}: {node
     try {
       const [links, library] = await Promise.all([api.nodeMaterials(nodeId), api.materialLibrary(spaceId)]);
       setUploadedLinks(links.items);
+      setCollectionRevision(links.collection_revision);
       setLibraryItems(library.items);
       setMaterialChoice(previous => library.items.some(item => item.id === previous)
         ? previous : library.items.find(item => !links.items.some(link => link.material_id === item.id))?.id || "");
@@ -54,9 +60,8 @@ export function NodeResourcePanel({nodeId, spaceId, selectedId, onSelect}: {node
     if (!materialChoice || materialBusy) return;
     setMaterialBusy(true); setError("");
     try {
-      const revision = Math.max(0, ...uploadedLinks.map(link => link.revision));
       await api.linkNodeMaterial(nodeId, {
-        material_id: materialChoice, request_id: crypto.randomUUID(), expected_revision: revision,
+        material_id: materialChoice, request_id: crypto.randomUUID(), expected_revision: collectionRevision,
       });
       await refreshUploaded();
     } catch (failure) {setError(humanError(failure));}
@@ -171,7 +176,8 @@ export function NodeResourcePanel({nodeId, spaceId, selectedId, onSelect}: {node
         </select>
         <button type="button" disabled={materialBusy || !materialChoice || uploadedLinks.some(link => link.material_id === materialChoice)} onClick={() => void linkUploaded()}>关联资料</button>
       </div>}
-      <MaterialLibraryPanel spaceId={spaceId} compact />
+      <MaterialLibraryPanel spaceId={spaceId} compact onReferencesSaved={onReferencesSaved}
+        tutorSessionId={tutorSessionId} tutorBusy={tutorBusy} />
     </section>
     <p className="fine-print">资料保存于当前节点。刷新恢复链接与布局；跨域阅读位置和实际视频进度不会自动同步。B 站视频默认不自动播放。</p>
   </section>;

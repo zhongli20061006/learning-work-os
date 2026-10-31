@@ -1,5 +1,5 @@
 import { request } from "./api";
-import type { Run } from "./types";
+import type { Run, SourceReferenceInput } from "./types";
 import type {
   ArtifactVersion,
   Assessment,
@@ -238,6 +238,8 @@ export const domainApi = {
     content: string,
     request_id: string,
     expected_draft_revision?: number,
+    source_references?: SourceReferenceInput[],
+    expected_references_revision?: number,
   ) =>
     request<{
       message: SessionMessage;
@@ -252,6 +254,8 @@ export const domainApi = {
         request_id,
         expected_session_revision: session.revision,
         expected_draft_revision,
+        ...(source_references && source_references.length ? {source_references} : {}),
+        ...(expected_references_revision === undefined ? {} : {expected_references_revision}),
       },
     ),
   draft: (sessionId: string, kind: string, targetId: string, signal?: AbortSignal) =>
@@ -269,6 +273,12 @@ export const domainApi = {
       `/sessions/${id(sessionId)}/drafts/${id(kind)}/${id(targetId)}`,
       "PUT",
       { content, expected_revision },
+    ),
+  saveReferences: (sessionId: string, references: SourceReferenceInput[], expected_references_revision: number) =>
+    request<Draft>(
+      `/sessions/${id(sessionId)}/drafts/message_composer/default/references`,
+      "PUT",
+      { source_references: references, expected_references_revision },
     ),
   evidence: () => request<Assessment[]>("/assessments?confirmed_only=true"),
   sessionEvidence: (session: Session, assessment_ids: string[]) =>

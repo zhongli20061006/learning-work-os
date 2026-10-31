@@ -1,4 +1,4 @@
-﻿"""B2 upload, library, immutable parse, original Range and C05 node-link APIs."""
+"""B2 upload, library, immutable parse, original Range and C05 node-link APIs."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from src.content_sharing import require_owned_project, require_owned_space, reta
 from src.dependencies import SessionDep
 from src.errors import AppError
 from src.lifecycle.access import require_content_access, visible_content
-from src.materials import access, library
+from src.materials import access, library, readers
 from src.materials.lifecycle import material_lifecycle_payload
 from src.models import (
     ContentLifecycle,
@@ -31,6 +31,7 @@ from src.models import (
     MaterialDocument,
     MaterialParseResult,
     MaterialRequest,
+    Space,
     SpaceMaterial,
     new_id,
 )
@@ -62,6 +63,30 @@ def _hash(payload: dict) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
+def bounded_request_body(request: Request, limit: int) -> None:
+    """Count actual request bytes at the single ASGI read boundary.
+
+    Starlette parses multipart data from ``Request.stream()``, which pulls every chunk
+    from the receive callable, so counting here rejects an oversized body while it is
+    being read and before the multipart parse completes. ``Content-Length`` is only an
+    early rejection hint: a missing, chunked or understated length is still bounded by
+    the bytes actually received.
+    """
+    dispatch = request._receive
+    received = 0
+
+    async def receive():
+        nonlocal received
+        message = await dispatch()
+        if message.get("type") == "http.request":
+            received += len(message.get("body") or b"")
+            if received > limit:
+                raise AppError("MATERIAL_TOO_LARGE", "HTTP upload exceeds 30 MiB.", 413)
+        return message
+
+    request._receive = receive
+
+
 def receipt_value(row: MaterialRequest) -> dict:
     return {
         "id": row.id,
@@ -80,6 +105,28 @@ async def find_receipt(session, space_id: str, operation: str, request_id: str) 
         MaterialRequest.operation == operation,
         MaterialRequest.request_id == request_id,
     ))
+
+
+async def find_material_parse_receipt(session, material, request_id: str) -> MaterialRequest | None:
+    """Find the parse receipt of this material when the Space was not stated.
+
+    Only a receipt whose own result belongs to this material and request_id counts, so
+    an implied Space cannot reach another material's receipt.
+    """
+    rows = list(await session.scalars(
+        select(MaterialRequest).join(Space, Space.id == MaterialRequest.space_id).where(
+            Space.project_id == material.project_id,
+            MaterialRequest.operation == "parse",
+            MaterialRequest.request_id == request_id,
+        )
+    ))
+    matches: list[MaterialRequest] = []
+    for row in rows:
+        refs = row.result_refs if isinstance(row.result_refs, dict) else {}
+        result = await session.get(MaterialParseResult, refs.get("result_id"))
+        if result is not None and result.material_id == material.id:
+            matches.append(row)
+    return matches[0] if len(matches) == 1 else None
 
 
 async def node_material_collection_revision(session, node_id: str, space_id: str) -> int:
@@ -112,10 +159,10 @@ async def upload_material(space_id: str, request: Request, session: SessionDep) 
     if "reading" not in (space.capabilities or []):
         raise AppError("READING_REQUIRED", "Uploads require a Space with reading capability.", 409)
     content_length = request.headers.get("content-length")
-    if not content_length or not content_length.isdigit():
-        raise AppError("LENGTH_REQUIRED", "Uploads require a bounded Content-Length.", 411)
-    if int(content_length) > library.MAX_HTTP_BYTES:
+    declared = content_length.strip() if content_length else ""
+    if declared.isdigit() and int(declared) > library.MAX_HTTP_BYTES:
         raise AppError("MATERIAL_TOO_LARGE", "HTTP upload exceeds 30 MiB.", 413)
+    bounded_request_body(request, library.MAX_HTTP_BYTES)
     data_dir = Path(request.app.state.settings.data_dir)
     upload_root = data_dir / "control" / "uploads"
     await run_in_threadpool(upload_root.mkdir, parents=True, exist_ok=True)
@@ -319,13 +366,20 @@ async def get_parse_result(material_id: str, result_id: str, session: SessionDep
 
 
 @router.post("/materials/{material_id}/parse", status_code=201)
-async def parse_material(material_id: str, payload: ParseInput, request: Request, session: SessionDep) -> dict:
+async def parse_material(material_id: str, payload: ParseInput, session: SessionDep) -> dict:
     from src.runtime.queue import create_run
 
     material = await require_entity(session, Material, material_id)
+    # Enqueue under the project writer lock so permission, receipt and pending Run
+    # checks, the queued stage version and the frozen context are decided once.
+    await lock_project(session, material.project_id)
     document, space = await access.require_uploaded_read(session, material, space_id=payload.space_id)
+    await session.refresh(document)
     request_hash = _hash({"material_id": material.id, "source_sha256": document.source_sha256})
     existing = await find_receipt(session, space.id, "parse", payload.request_id)
+    if existing is None and payload.space_id is None:
+        # An implied Space must not make an existing receipt unreachable.
+        existing = await find_material_parse_receipt(session, material, payload.request_id)
     if existing:
         if existing.request_hash != request_hash:
             raise AppError("IDEMPOTENCY_CONFLICT", "This request_id was used for another parse source.", 409)
@@ -340,24 +394,41 @@ async def parse_material(material_id: str, payload: ParseInput, request: Request
     )))
     if any(run.input_data.get("material_id") == material.id for run in active_runs):
         raise AppError("MATERIAL_PARSE_BUSY", "This material already has an active parse Run.", 409)
+    lifecycle = await session.scalar(select(ContentLifecycle).where(
+        ContentLifecycle.kind == "material", ContentLifecycle.content_id == material.id,
+    ))
+    queued_revision = document.revision + 1
+    parser_name, parser_version = readers.parser_identity(document.media_kind)
     result_id = new_id()
     result = MaterialParseResult(
         id=result_id, material_id=material.id, source_sha256=document.source_sha256,
-        parser_name="local-material-reader", parser_version="1", schema_version=1,
+        parser_name=parser_name, parser_version=parser_version, schema_version=1,
         result_relpath=None, result_sha256=None, status="queued",
-        diagnostics={"scope": "B2 validated originals; PDF/Office/image extraction is deferred."},
+        diagnostics={"scope": "Bounded local extraction; unsupported media stay explicit."},
         source_run_id=None,
     )
     session.add(result)
     await session.flush()
     run = await create_run(
         session, material.project_id, "material_parse",
-        {"material_id": material.id, "parse_result_id": result.id,
-         "source_sha256": document.source_sha256},
+        {
+            "material_id": material.id,
+            "parse_result_id": result.id,
+            "source_sha256": document.source_sha256,
+            "space_id": space.id,
+            "project_id": material.project_id,
+            "document_revision": queued_revision,
+            "document_stage": "queued",
+            "parser_name": result.parser_name,
+            "parser_version": result.parser_version,
+            "schema_version": result.schema_version,
+            "material_lifecycle_revision": lifecycle.revision if lifecycle else 1,
+            "space_lifecycle_revision": space.lifecycle_revision,
+        },
     )
     result.source_run_id = run.id
     document.parse_status = "queued"
-    document.revision += 1
+    document.revision = queued_revision
     session.add(MaterialRequest(
         space_id=space.id, operation="parse", request_id=payload.request_id,
         request_hash=request_hash, result_refs={"run_id": run.id, "result_id": result.id},
@@ -429,8 +500,10 @@ async def list_node_materials(node_id: str, session: SessionDep) -> dict:
             raise
         document = await session.get(MaterialDocument, material.id)
         items.append(link_value(link, access.material_value(material, document)))
+    collection_revision = await node_material_collection_revision(session, node.id, space.id)
     return {"node_id": node.id, "graph_version_id": version.id,
-            "node_revision_id": member.node_revision_id, "items": items}
+            "node_revision_id": member.node_revision_id,
+            "collection_revision": collection_revision, "items": items}
 
 
 @router.post("/nodes/{node_id}/materials", status_code=201)
@@ -507,7 +580,9 @@ async def unlink_node_material(node_id: str, link_id: str, payload: NodeUnlinkIn
     if link.revision != payload.expected_revision:
         raise AppError("VERSION_CONFLICT", "Node material link changed; reload before unlinking.", 409)
     material_id = link.material_id
-    collection_revision = await node_material_collection_revision(session, node.id, space.id)
+    # The set version advances on removal too, so a stale expected_revision can never
+    # re-link the same node from an older selection view (ABA).
+    collection_revision = await node_material_collection_revision(session, node.id, space.id) + 1
     await session.delete(link)
     session.add(MaterialRequest(
         space_id=space.id, operation="unlink", request_id=payload.request_id,

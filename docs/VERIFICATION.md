@@ -1,5 +1,181 @@
 # Learning OS 验证与验收记录
 
+## 本批本地开发提交检查点（2026-10-31）
+
+用户明确“先提交这批改动”，授权将 Phase 03 阅读器／引用／保护修复、PDF 选区询问导师及相关计划／结构审查文档做一次当前开发分支本地提交，覆盖此前本阶段“不提交”限制；不授权 push、main 合并、发布或下一阶段实施。本记录随本批提交，具体 Git 哈希以包含本记录的提交结果为准，不把开发检查点当作整个版本产品验收。
+
+提交前核对 E:\learning work／codex/v033-learning-experience／基线108a3d3，初始暂存区为空。显式文件清单共63项（37项原跟踪修改、26项本批新增），包含必要源码、测试、依赖锁和文档；原未跟踪 learning work/ 嵌套仓库及 output/ 个人PDF／PPTX未纳入。data／数据库／凭据／web/dist／.task-temp／运行日志继续忽略并保留。凭据字面扫描未发现真实密钥；首次宽匹配命中 ask-tutor 任务目录名中的 sk-tutor 子串，人工核对后使用正确词边界复核，不输出敏感内容。
+
+本轮实际提交前验证：`test_app.py test_control_boundary.py test_b2_materials.py test_b3_readers.py test_b3_references.py test_b4_office.py test_contextual_learning.py` **68 passed in64.42s**，使用本任务独立临时数据目录、禁用缓存／真实模型凭据；相关 Ruff --no-cache 通过。TypeScript --noEmit --incremental false 通过，uv lock --check --offline 通过（44 packages），144处本地链接／17处锚点无缺失。代码归属与暂存文件类型／忽略规则、差异空白另在实际暂存内容上核对。此前5项快捷／Office浏览器验证与隔离构建的对应记录保留，本轮没有无变化重复运行浏览器或重建正在使用的dist。
+
+本次不修改业务实现、不重启服务、不调用模型或操作持久数据。只在当前开发分支创建本地开发检查点；旧工作树、个人输出、历史证据与用户业务数据保持。未推送、未合并、未打发布标签，B5／B6及快捷扩展仍以总计划第8节的准备审查状态为准。
+
+## 当前交付认可、后续文档与结构关联审查（2026-10-31）
+
+**用户依据与范围。** 用户在 PDF 选区“询问导师”交付后明确“嗯，可以继续开发后续内容了，先回写更新文档，然后根据计划逐项审查代码结构关联模块”，并要求该快捷功能正式记录，未来扩展到其他文档与普通对话。记录为当前局部交付认可与后续推进／本轮准备审查授权，不追认 B0／B1／B2、全部 Office 真实样本或整个版本正式验收；本轮没有 B5／B6 代码实现或高风险数据操作。既有不提交／不推送／不合并限制继续保留。
+
+**实际完成。** 先同步开发入口、总计划、决策台账与 Phase 03 当前交付认可，再按历史计划 B5→B6→B7／B8→B9 核对现有代码结构／函数／字段、调用者、消费者、迁移链与测试定义；独立只读后端／前端审查由主 agent 合并核对。详细结果唯一持有于[总计划第 8 节](superpowers/plans/2026-10-25-v0.3.3-master-plan.md#8-后续计划与代码结构关联审查2026-10-31)，不另建重复审查真源或改写历史长计划。PRODUCT 正式区分已实现 PDF 快捷与后续文档／消息扩展，UX 记录显式目标、草稿保护与零自动调用；ARCHITECTURE 记录当前协调责任，不把拟议模块写成已有架构。
+
+**关键审查结论。** B5 活动模型／端点尚不存在，精确图版本／节点修订键不能与 node＋competency 候选键混用；新绑定才施加活动锁定，保留旧未绑定会话合法 focus／memory 行为。整份上传资料 focus 尚不能直接复用旧 manifest path 合同。练习 assist 无准确 Session／双版本／公共 Message／持续前文，需同事务单 Run 接入；当前 chat-only 唯一约束不覆盖 assist。B6 仍为本地最近访问与历史投影，无服务端 resume 或 context_space_id，冻结与调用前两个 memory 消费者需同步约束。B7 缺交接派生链，B8 缺图片计量／附件审计，B9 缺未来迁移专项验证与失败库保留；不得拿旧方案文件名或测试名冒充已实现。
+
+**快捷扩展记录。** 优先复用 OfficeReader 已有块／形状／单元格引用及 MaterialLibraryPanel 原草稿协调；文本／代码行段需先有真实 locator，图片保持仅位置引用。普通对话入口属于掌握 Session／Message 身份的消息容器，Markdown 只安全渲染；未来消息来源须独立核验并接入现有草稿 CAS／冻结／关闭投影，不能伪装 Material，也不能把纯复制文本标为已核验引用。主／辅讨论目标和练习 assist 事务边界继续保持。以上扩展均未实施。
+
+**本轮新验证。** 核对当前 Git 根 E:\learning work、分支 codex/v033-learning-experience、HEAD 108a3d3、旧 detached worktree 与混合未提交修改；暂存区为空。对 285 个源码／测试／迁移／脚本文件做审查前后 SHA256 对比，0 变化；历史长计划无 Git 差异。AST 精确核验 8 个直接相关现有测试函数定义存在，没有执行这些测试。文档新增链接／锚点、事实状态和 Git 差异空白按交付检查；结果回写在本节末尾。此前 5 项快捷浏览器通过、构建与真实页面记录只是对应历史批次证据，不作为本轮新运行结果。
+
+**交付检查结果。** 144 处本地链接、其中 17 处锚点均有效，0 缺失；当前审查状态、PDF 已实现／后续扩展未实施以及 5 个拟议后续模块／脚本尚不存在的事实检查通过。Git 差异空白检查通过，暂存区仍为空。
+
+**限制及下一步。** 未运行业务测试／构建／浏览器／服务／解析／模型／沙箱，未查询或操作持久数据库，未更新静态资源，未安装依赖或改变分支／worktree。技能包所述 check_project_guardrails.py 在项目及当前两处技能目录未发现，未执行或声称通过；采用针对现有责任文档的路径／锚点／状态和文件不变性检查。下一步先按总计划 §8.6 校准 B5 活动合同与兼容／事务／迁移边界，再进入明确范围的实施；持久迁移、旧会话重绑、跨版延续和额外付费仍须具体授权。只撤本轮文档精确差异即可回退，不能撤此前实现、清理旧数据或覆盖用户后续修改。本轮文档与静态结构审查完成，不设新增技术子任务人工门，也不将审查视为新功能已完成。
+
+## PDF 选文询问导师快捷入口（2026-10-31；WAITING_FOR_USER_ACCEPTANCE）
+
+用户截图选中文字并要求增加“询问导师”。在现有引用合同内新增局部快捷入口，未新增 API／表／迁移／Session 生命周期。PdfReader 在有效页内文字选区旁显示按钮，鼠标点击保留选区，支持键盘选区；翻页／缩放／换资料清空浮层。MaterialLibraryPanel 复用同一引用构造、来源验证、CAS 保存函数与同步防重锁。LearningNode 仅把 focusMatchesNode＋active＋可写、非 binding／busy 的当前 Tutor ID 经 NodeResourcePanel 显式传入，避免猜选会话。
+
+引用保存成功后，通过原回调只同步引用与版本；LearningWorkspace 显露原已挂载 Tutor（桌面仅主区转分屏，窄屏显示 Tutor），不重建 Session、不改 focus。已有正文（含未保存本地编辑）不覆盖，空正文可预填“请解释这段内容。”，沿原自动保存；用户确认发送才创建消息／Run。没有当前 Tutor 时快捷操作仅定位原引用卡并聚焦显式目标选择，无会话提示手动开始，不自动创建／恢复。失败与超限沿原错误路径保留输入。
+
+源码范围：web/src/materials/PdfReader.tsx、materials/readers.css、MaterialLibraryPanel.tsx、NodeResourcePanel.tsx、LearningNode.tsx、LearningWorkspace.tsx。增强既有 web/tests/v033-b3-pdf-reader.spec.ts，复用 B4 用例做回归；同步本记录、开发计划、Phase 03 活动计划与 UX。
+
+实际验证：新增节点用例先 RED，缺少“询问导师”按钮而失败，前置解析／选区已正常。修复后首轮 PDF 集合 1 passed／1 failed，失败在新增测试的解析准备：默认 expect.poll 5s 等待不足；改用与已有解析 UI 相同的 20s 等待边界，产品代码和断言未削弱。最终 PDF 集合 **2 passed（27.1s）**：独立资料库快捷只聚焦选择器、目标仍空且引用草稿未写；节点快捷显露并聚焦 Tutor、保留正文、页码／原文引用冻结正确，主动发送前消息仍0；窄屏第二次选文复用同 Session、空正文预填且不增加消息。Office 引用及原节点草稿回归 **3 passed（40.7s）**。测试均单 worker 串行，解析 Worker 在聊天发送前终止，未外调模型。TypeScript --noEmit --incremental false 和隔离 Vite build 通过，保留既有大包警告。
+
+同步与实际入口：旧 dist 保护后，73 个候选生成文件哈希核对，先资产后原子替换 index，保留旧资产；未重启后端或写入真实业务数据。真实 18770 节点入口在只允许 GET／HEAD API 的诊断浏览器打开用户已选 PDF，16页，选文后按钮可见且可用，侧栏仍为原浅色，无 pageerror；没有点击写入用户真实草稿。原用户标签未自动刷新，以保留当时选区和阅读页码，用户刷新后体验。
+
+证据：`.task-temp/ask-tutor-20261031/{red-results,green-results,green-confirmed-results,regression-results,candidate,build.log}`。保护：`data/control/ask-tutor-20261031-706fe8833bdb4208b2a2da4ca6fa9d00/` 含 dist-before、assets.json、browser-verification.json。回退只精确撤本次六个前端模块／测试／文档差异及候选资源，保留此前修复及业务／费用数据。未提交／推送／合并，当前 WAITING_FOR_USER_ACCEPTANCE；真实模型效果、用户实际体验仍未验收。
+
+## PDF 样式导致侧边栏变黑（2026-10-31；WAITING_FOR_USER_ACCEPTANCE）
+
+用户截图反馈主导航侧边栏变黑且对比度下降。源码核实全量 pdfjs-dist/web/pdf_viewer.css 含独立 .sidebar（背景 light-dark(#fff,#23222b)、宽度239px）与 :root color-scheme: light dark，lazy 阅读器加载后覆盖原应用背景 #f0f0e9／248px，与业务数据或用户主动切换主题无关。
+
+修复：PdfReader.tsx 移除整套 PDF 查看器样式；materials/readers.css 只保留 .pdf-reader 后代的必要 textLayer 布局／选择样式，带原 Mozilla Apache-2.0 归属；局部设置 PDF 实际缩放与舍入变量，防止删除全量样式后文字层尺寸失效。未更改应用主题、导航或其他工作流。
+
+验证：增强既有 PDF 浏览器用例，系统深色偏好＋真实 PDF 加载后检查主侧栏颜色／宽度，并确认文字层字体非零、选文／引用／发送原链。RED 1 failed，实测 rgb(35,34,43)；修复后同用例 1 passed（15.3s 总计，用例6.0s）。TypeScript --noEmit --incremental false、隔离 Vite build 通过，保留既有大包提示。未新增无关测试。
+
+运行：完整旧 dist 保护后，73 个生成文件逐项哈希核对并同步，先资产后原子替换 index，保留所有旧资产；未重启后端、未迁移或写入业务数据、未调用模型、未提交／推送／合并。确认原页面输入为空后通过 Chrome 重新加载按钮刷新原标签。真实 18770 节点入口加载用户已选 PDF，深／浅媒体模式均得到背景 rgb(240,240,233)、宽248px、根 color-scheme normal；PDF 16页，文字层字体8.8px、区域非零，浏览器无 pageerror。该检查使用只读 GET／HEAD API。
+
+证据与回退：`.task-temp/pdf-style-isolation-20261031/{red-results,green-results,candidate,build.log}`；静态保护 `data/control/pdf-style-isolation-20261031-0645bd23020b4e879efaba6d4f3e0ddc/` 含 dist-before、assets.json、browser-verification.json。回退只撤本次三份源码／测试差异及相应静态候选，不恢复数据库或覆盖先前修复。当前 WAITING_FOR_USER_ACCEPTANCE，等待用户视觉体验确认，不自动进入下一阶段。
+
+## 原标签 PDF 仍失败与 02.doc 上传反馈（2026-10-31；WAITING_FOR_USER_ACCEPTANCE）
+
+**用户事实与复现。** 用户再次提供同一 18770 节点地址与原页面文本，确认仍为第 1 / ? 页、PDF 无法打开；02.doc 返回旧英文“不支持 B2”。通过 Windows UI Automation 只读取匹配 Learning OS 的 Chrome 地址及错误文字，确认用户 Chrome 156 原标签正常刷新后仍失败；新 Chrome 同节点 URL 可正常显示 1 / 16 页。上一轮新浏览器检查未覆盖旧页面保留的失败 worker 表示，不能据此声称用户页面已恢复。
+
+**修复。** PdfReader 对内容未改变但 MIME 已改变的 worker 使用新稳定 URL 缓存键 module=javascript-v1，SPAFiles 对 .mjs 增加 Cache-Control: no-cache，保留 JavaScript MIME、HEAD／Range、404。没有清理全局浏览器缓存／站点数据。library 对 .doc 明确中文拒绝并引导在 Word／WPS 另存为 .docx；不转换或改名用户原文件、不扩展旧 Office 支持。解析完成文案把 ready＋partial 计作可读，另显示部分可读数。该真实 PDF 解析包含 16 页，其中 14 text／2 no_text，所以 partial 合理，不是无法读取；保留原不可变结果，不自动重解析。
+
+**本轮验证与失败。** 新增／收紧回归先 RED 2 failed（无缓存策略、旧 .doc 缺少指引）。后端 app／control／B2 组合 24 passed／1 failed，唯一失败是新测试错误使用 /materials 而非既有 /materials/library；修正测试 URL 后该用例定向 1 passed，未改业务断言。相关 Ruff、TypeScript 与隔离 Vite build（390 modules）通过，保留既有大包警告。PDF＋Office 浏览器组合默认 2 workers：3 passed／PDF 1 timeout（30s，trace 保留）；随后仅将该 PDF 用例串行执行，1 passed（14.9s，总用例本身 6.6s），未放宽超时或修改产品代码以救测试，不声称原组合一次全绿。Office 的三项用例涵盖定位、页面解析／连续插入／发送、已挂载 Tutor 正文保护；合计 4 个不同浏览器用例已有通过证据。临时失败与串行复核位于 `.task-temp/pdf-word-followup-20261031/{browser-results,pdf-serial-results}`；构建位于同目录 candidate。
+
+**运行同步与原标签核验。** 原 0018／18770 身份及 pending_runs=0 核对后，保护当前 dist 与数据库一致性副本，经原 shutdown／start-v033 协议重启，新 instance_id=6ff8a230d1574e5094138a78e4718975。75 个候选文件逐项哈希一致叠加同步，不删旧资产。确认原网页输入字段为空后，通过 Chrome 重新加载按钮刷新原标签；直接读取该原标签可访问页面，得到第 1 / 16 页，正文存在、PDF 错误消失，而非另建浏览器替代。worker 实际 Content-Type=text/javascript、Cache-Control=no-cache。源 0015 数据文件 SHA256 保持；0018 仅 runtime_state 指纹变化，所有业务表保持，quick_check=ok、外键违规0、pending_runs=0。未迁移、未调用模型，未提交／推送／合并。
+
+保护：`data/control/pdf-word-followup-20261031/live-94af305b94b040b784bda7056063b225/`，包含 dist-before、acceptance-before.db、before.json、after.json。回退只精确撤本轮差异及静态资源，先保护业务与费用增量，绝不以旧 DB 覆盖；前次保护仍保留。用户的 .doc 原件未转换，另存后的 .docx 真实兼容性尚待用户验证。当前 WAITING_FOR_USER_ACCEPTANCE，用户反馈不记作已通过验收。
+
+## PDF 无法打开：静态模块 MIME 修复与运行同步（2026-10-31；WAITING_FOR_USER_ACCEPTANCE）
+
+**触发与根因。** 用户提供节点工作台截图，PDF 显示“无法打开”、页码未知。真实 18770 浏览器只读复现：`pdf.worker.min-*.mjs` HTTP 200 但 Content-Type 为 text/plain，模块 worker 及 fake worker 均被浏览器严格 MIME 校验拒绝。既有 Vite 测试绕过 FastAPI 静态服务，未覆盖此边界。
+
+**修改与针对性验证。** `backend/src/main.py` 的 SPAFiles 为成功返回的 `.mjs` 指定 `text/javascript; charset=utf-8`，不改用户全局注册表／mimetypes 或认证边界。`backend/tests/test_app.py` 增加一项真实静态 ASGI 回归：模拟 Windows MIME 映射返回 text/plain，同时核对 GET、HEAD、Range 与缺失 worker 的 404。先 RED **1 failed**，修复后 `tests/test_app.py tests/test_control_boundary.py` **7 passed in 2.88s**，相关 Ruff 通过。重新隔离 Vite 构建 **390 modules** 通过，保留既有大包提示；未新增依赖。
+
+**受控同步与保护。** 只读预检确认主目录／分支、源码 Schema 与当前 0018 库相符、原受控实例 49dae987c552405ea5f29c00ab845866、pending_runs=0。先保护完整旧 web/dist，再通过既有 `/runtime/shutdown` 协议关闭并核对所属 API／Worker／supervisor 全部退出；用 SQLite 一致性 backup 留存当前库与逐表指纹，非数据回退。75 个新候选文件逐项哈希一致叠加同步到 web/dist，不删除旧资产；经 `start-v033.ps1 -NoBrowser -Detached` 启动同一 18770 环境，新 instance_id=2a0d4d818ad24d8c92f97d1fc533d427，Worker alive，pending_runs=0。无迁移、无模型／沙箱调用、无业务夹具写入。原 0015 数据库及 WAL／SHM 文件 SHA256 全部保持；0018 所有业务表指纹保持，只有 runtime_state 因重启变化；quick_check=ok、外键违规0。
+
+保护目录：`data/control/pdf-worker-live-20261031-fe9f2722d3e141a0937958d00ae6bf91/`，包含 `dist-before/`、`acceptance-before.db`、`before.json`、`after.json`、不含论文正文的 `browser-verification.json`。候选：`.task-temp/pdf-worker-live-20261031/candidate/`。
+
+**真实文件浏览器检查。** 沿当前正常入口打开用户已选入的 `s41587-025-02761-2.pdf`，worker 返回 JavaScript MIME；原件请求 200／206。显示第 1 / 16 页，下一页显示第 2 / 16 页；首两页画布 654×869，文字层分别 198／339 项，无浏览器 warning／error。诊断浏览器禁止所有非 GET／HEAD API，未写入会话、引用或解析请求，未调用模型。既有解析结果仍为 partial，保留原结果，包含 16 页；未为了验收重写它。此前尚未同步在线环境的限制已由本记录更新。
+
+**产品验收与限制。** 用户刷新当前页面后核对 PDF 显示、翻页、缩放、选文引用以及此前修复范围；技术验证不等于用户验收。真实检查仅覆盖这份用户选入 PDF 的前两页渲染／文字层，不宣称全部 PDF、全部 16 页、字体／大文件性能或真实模型效果均通过；未扩展为 Office 原样还原或历史引用回跳。
+
+**回退。** 若出现新问题，先沿原协议确认无活动任务并停机，按本次精确代码差异和 dist-before 静态保护恢复；保留新增业务与费用，不将 acceptance-before.db 或旧 0015 备份覆盖现有增量。没有提交／推送／合并，当前 WAITING_FOR_USER_ACCEPTANCE，停止本阶段。
+
+## v0.3.3 审查修复批次（2026-10-31；WAITING_FOR_USER_ACCEPTANCE）
+
+**授权及结果。** 用户在本轮现状审查后明确“更新一下文档，然后开始修复吧”，授权先同步文档，再连续修复已确认的 8 项缺陷及直接相关阻断。沿用 `E:\learning work`／`codex/v033-learning-experience`／HEAD `108a3d3`，保留原有混合未提交修改、嵌套仓库与个人输出；未提交／推送／合并。8 项修复已完成技术验证，当前等待统一用户产品验收，不追认 B0／B1／B2 或整个版本验收。
+
+| 修复项 | 实际结果与验证 |
+| --- | --- |
+| Worker 引用来源 | 调用前复核生命周期、Project／reading Space／关联、实际原件字节、结果归属及 source hash／定位／受控原文；隔离 DB＋真实 model_input 覆盖 5 类拒绝，另验证 current 推进不误拒绝合法旧冻结结果；未实发供应商 |
+| Reader 资源门禁 | Job 设置失败不启动子进程，绑定失败显式终止已启动进程，清理有界；PDF／Office 二次核验限制；真实子进程验证非零退出 |
+| Office 引用发送 | 三种 locator 与标签正确投影；连续插入清除派生字段后发送成功；不再静默截断第九条引用 |
+| 节点资料重关联 | 前端消费 collection_revision；解除最后一条后能重关联 |
+| 已挂载 Tutor 引用同步 | 通过显式回调更新匹配 Session 的引用及版本，不覆盖正文；插入后再编辑正文并首轮发送通过；不默认选择第一条讨论 |
+| 解析后阅读刷新 | 同一资料解析完成立即读取最新文档与 Office 内容；PDF／Office 页面点解析后直接阅读与引用通过 |
+| PDF 截断 | 页数／单页文字／总文字受限标记 partial，保留诊断 |
+| XLSX 零值 | 0 与 False 保留并可引用，None 才为空值 |
+
+**范围。** 后端涉及 lifecycle/access、runtime/domain_handlers、materials/references、readers/{sandbox,pdf,office,office_worker}；前端涉及引用投影／类型、NodeResourcePanel、MaterialLibraryPanel、LearningNode 与 api，DomainWorkspace 仅恢复既有 send 排版；复用／增强 B2／B3／B4 测试。backend/uv.lock 同步已有四项锁定 reader 及其传递依赖，未安装依赖或修改当前 venv。同步 DEVELOPMENT_PLAN、总计划、授权台账、Phase 03 及 API／领域／架构责任文档。无新表、列、索引或迁移。
+
+**本轮实际验证。**
+
+- 后端先 RED：11 failed in 14.99s，均为预期缺陷。修复后 `tests/test_b3_readers.py tests/test_b3_references.py tests/test_b4_office.py tests/test_b2_materials.py tests/test_contextual_learning.py`：**60 passed in 58.59s**。收紧错误码断言后 5 项来源用例定向复核 **5 passed in 6.47s**（属于上述行为，不额外计数）。相关 Ruff `--no-cache` 通过。
+- 前端核心 **4 passed**，相关回归 **8 passed**，共 12 个不同浏览器用例；覆盖节点重关联、三类 Office 输入、Office 页面解析／连续插入／发送、已挂载节点 Tutor 及其正文保护；另覆盖 A1 四条、PDF 页面解析后引用发送、节点草稿三条。测试全部串行，使用临时合成环境；解析 Worker 在聊天发送前停止，不调用真实模型。
+- TypeScript `--noEmit --incremental false` 通过；隔离 Vite build 通过，390 modules，主包 939.91 kB／PDF 439.25 kB／worker 1.26 MB，保留既有大包警告。输出 `.task-temp/frontend-review-fixes/build`，不改 web/dist。
+- `uv lock --check --offline --cache-dir .task-temp/v033-repair-uv-cache`（实际 cache 为根目录下绝对路径）通过，44 packages；更新后的锁文件未改原有依赖版本。交付前文档文件路径检查 131 处无缺失；Git 差异空白检查通过。
+
+**失败与证据。** 浏览器首轮部分失败为旧选择器同时命中两个按钮／两条通知，收窄后重新确认真实产品缺陷再修复；GREEN 首轮 3/4，其中旧 status 选择器歧义，修正后核心 4/4，未删产品断言。全部失败 trace 保留在 `.task-temp/frontend-review-fixes/{red-results,red-corrected-results,green-results,green-confirmed-results,regression-results}`。后端 RED 日志：`.task-temp/v033-backend-review-red-52f5a764e9ca494ba4688ec090dfa9f9/red.log`；GREEN：`.task-temp/v033-backend-review-green-50c2f1c0b3124b8ca0508675fccf5c5a/green.log`；来源最终复核：`.task-temp/v033-backend-source-final-286439ad0306477e819f5ebe36af0c61/final.log`。
+
+**未验证／待验收。** 未重启或替换持久实例、未同步 web/dist，因此现有在线 18770 页面尚未加载本轮全部修复；本轮是源码与隔离候选验证，不能宣称在线修复或用户验收通过。产品体验前须按原协议核对实例、Schema、活动 Run、保护当前静态资源并受控同步，不能迁移旧 0015 库以求启动。真实用户文件、CJK 字体、大文件性能、真实供应商效果及历史引用回跳仍未验证／未交付；历史两项无关数据库路径失败未扩修。R0／B5+ 未开始。
+
+**回退与停止。** 只精确撤销本修复批次差异，保留进入本轮前已有未提交实现和新增业务／费用；不得 reset／clean／整仓覆盖或以旧数据库覆盖增量。当前 `WAITING_FOR_USER_ACCEPTANCE`，停止本阶段，不自动部署、迁移、开始后续阶段或建立验收提交。
+
+## v0.3.3 Phase 03 03-B／03-A2／03-C 与统一集成（2026-10-30；`WAITING_FOR_USER_ACCEPTANCE`）
+
+**范围与授权。** 用户在上述 03-A1 交付后明确“继续，全部做完后我统一验收”，据此连续完成 Phase 03 余下工作包：03-B（PDF／图片阅读、公共引用、草稿与消息合同、Tutor 插入）、03-A2（节点集合版本）、03-C（Office 包校验与 DOCX／PPTX／XLSX 阅读）、03-D（统一集成与回归）。仍遵守：不提交／不推送／不合并、不迁移正式或持久数据库、不调用真实模型、不 OCR／不图片外发／不 RAG、PDF／Office 阅读不使用系统转换器；工作目录 `E:\learning work`、分支 `codex/v033-learning-experience`，未新建根目录／worktree、未 reset／clean／`git add .`，交接的四份文档修改、未跟踪 `learning work/` 与 `output/` 保留。
+
+**修改范围。** 后端新增 `materials/readers/{__init__,identity,limits,sandbox,pdf_worker,pdf,office_worker,office}.py` 与 `materials/references.py`；修改 `materials/{b2_router,library,access}.py`、`runtime/{material_handler,queue,worker}.py`、`agents/context.py`、`lifecycle/access.py`、`sessions/router.py`、`pyproject.toml`；新增测试 `tests/test_b3_readers.py`、`tests/test_b3_references.py`、`tests/test_b4_office.py`、`tests/conftest.py`（共享隔离 app fixture 从 `test_b2_materials` 提出）。前端新增 `materials/{PdfReader,ImageReader,OfficeReader,ReferenceChips}.tsx`、`materials/{readers.css,references.ts}`、`vite-env.d.ts`；修改 `MaterialLibraryPanel.tsx`、`LearningNode.tsx`、`DomainWorkspace.tsx`、`domainApi.ts`、`domainTypes.ts`、`types.ts`、`api.ts`；新增浏览器用例 `v033-b3-pdf-reader.spec.ts`、`v033-b4-office-reader.spec.ts`、`tests/document-helpers.ts`；`package.json`／lock 增加 `pdfjs-dist@6.4.299`。**无新表、列、索引或迁移**（head 仍为 `20261025_0018_material_library`）。
+
+**有界读取（03-B 核心）。** reader 在独立子进程内执行，Windows Job Object 施加内存上限（`PROCESS_TERMINATE|PROCESS_SET_QUOTA|PROCESS_QUERY_INFORMATION`）、关闭即杀；父进程计时并在墙钟或输出超限时 `TerminateJobObject`，按字节上限读取 stdout，超限先杀进程再排空管道，用轮询退场码代替 `Process.wait()`（实测该调用在已终止子进程上会卡住 30s）。固定预算：输入 ≤25 MiB、输出 ≤4 MiB、wall ≤30s、内存 ≤512 MB、PDF ≤500 页、每页 ≤20 万字符、总量 ≤150 万字符、内容流 ≤64 MiB；Office 另加 ≤2000 块／≤300 幻灯片／≤5000 形状／≤50 工作表／≤2000 行／≤20000 单元格。子进程用 `-X utf8`，否则中文经 cp936 输出会让 JSON 解码失败（本轮实测并修复）。
+
+**03-B 后端验证（本轮实际执行）。** `backend/.venv/Scripts/python.exe -B -m pytest -q tests/test_b3_readers.py`：**6 passed**（多页 ready、无文字 partial、加密 unsupported、损坏 unsupported、wall／output／内存三项资源上限、parser 身份）。`tests/test_b3_references.py`：**5 passed**（引用核验与降级、越界／错误 hash／跨项目／未知资料拒绝、图片区域按原图核验、引用草稿 CAS 与保留 target、只写引用不覆盖正文、发送冻结＋幂等＋来源关闭投影）。`tests/test_b4_office.py`：**6 passed**（DOCX 块顺序与块引用、PPTX／XLSX 抽取与引用、宏／悬空关系／超高压缩比拒绝、损坏包拒绝）。`tests/test_b2_materials.py`：**17 passed**（含新增 A2 集合版本用例与改用真实 reader 的 PDF 用例）。`ruff check src tests`：**All checks passed**。
+
+**03-B 前端与端到端（本轮实际执行）。** `npm run test:e2e -- tests/v033-b3-pdf-reader.spec.ts`：**1 passed**——真实 PDF.js 渲染“第 1 / 2 页”、选中文本层文字、资料库“引用到讨论”写入草稿、讨论 composer 显示已核验 chip、发送后消息快照含 `text_verified=true` 的 `pdf_page` 引用且 chip 清空；该用例在测试内启动一次性 Worker（Playwright API 不启动 Worker），并在 `finally` 终止。`tests/v033-b4-office-reader.spec.ts`：**1 passed**——docx 经有界解析后按块显示，引用第 2 块写入草稿并核对 `docx_block`／`text_verified`。`tests/v033-a1-material-library-states.spec.ts`、`tests/v033-b2-material-library.spec.ts` 与上述两项合计 **8 passed**。回归 `tests/v032-learning-workspace.spec.ts` **10 passed**、`tests/workspace.spec.ts tests/contextual-learning.spec.ts` **31 passed**（composer 增加引用 chip 后既有会话／草稿／重试用例全绿）。`node node_modules/typescript/bin/tsc --noEmit --incremental false` 通过；`npx vite build` 在 `TEMP/TMP` 指向任务目录时成功，主包 936 kB、PDF.js 独立 chunk 439 kB、`pdf.worker.min-*.mjs` 1.26 MB 均为本地资源。
+
+**03-A2 验证。** `tests/test_b2_materials.py::test_node_material_collection_revision_reports_the_real_set`：空集合 0 → 关联 1 → 再关联 2 → 解除 3 → 重关联 4，并分别断言链接行 revision；既有 `test_node_material_multi_link_unlink_and_replay_aba` 按新语义更新期望版本后通过（旧 create 不复活、旧 unlink 不删新 link）。
+
+**03-C 验证。** 见上 `test_b4_office.py` 与浏览器用例；包校验在**登记前**执行（宏伪装、悬空关系目标、2 MiB 零字节填充造成的高压缩比、损坏 ZIP 均 422／413 且资料库无残留）。xlsx 公式 `=SUM(B2:B2)` 与普通值同表读取，`cached` 缺失时不伪造缓存。
+
+**03-D 统一集成检查。** 跨格式串扰：PDF／图片／Office 引用各自带 `material_id`＋`source_sha256`＋`parse_result_id`，切换资料时面板清空当前选区与引用卡（用例覆盖 PDF→讨论与 docx→讨论两条路径）；草稿正文与引用两个版本独立推进，资料库只写引用、composer 只清自己的部分；来源关闭后历史投影把引文置空（后端用例）且不影响原有消息正文；`unsupported` 结果不推进 `current`、失败保留旧 current（B2 用例覆盖）；Learning／Work／旧 Session 入口由 `workspace.spec.ts` 与 `contextual-learning.spec.ts` 回归覆盖。
+
+**相关回归与既有失败。** 定向集合 `tests/test_b3_readers.py tests/test_b3_references.py tests/test_b4_office.py tests/test_b2_materials.py tests/test_contextual_learning.py`：**49 passed**。更早一轮 `tests/test_b2_materials.py tests/test_contextual_learning.py tests/test_app.py tests/test_business_api.py` 等 6 个文件：**56 passed / 2 failed**，失败仍是既有 `sqlite3.OperationalError: unable to open database file`（`test_project_delete_scrubs_model_payload_and_removes_only_owned_files`、`test_space_manual_task_creates_independent_identity_and_only_selected_association`），与本轮无关，未扩大范围修复。浏览器首轮出现的 `net::ERR_CONNECTION_REFUSED` 经排查是两个 Playwright 运行并发争用同一 5174 端口导致（`reuseExistingServer: false` + `--strictPort`），取消并发后复跑全绿；不是产品缺陷。
+
+**未验证边界。** 未使用用户选入的真实论文／扫描件／照片／DOCX／PPTX／XLSX；合成样本只证明对应分支。PDF.js 文本层偏移未映射到 pypdf 偏移，引用固定在页级并可选核对原文；未打包 CMaps／标准字体，个别 CJK PDF 的文字选择依赖系统字体。Office 图表、SmartArt、动画、批注、页眉页脚、合并单元格语义未读取（明确为缺失，不称原样还原）；Office 引用粒度为整块／整形状／单格范围，无块内偏移。大文件首屏与滚动性能未在真实样本上实测；未做多工作表百万行压力测试（预算已硬编码）。节点工作台入口经同一资料库面板写入同 Space 讨论，未在节点工作台内自动定位节点 Session（无会话时不自动创建／恢复）。真实网络中断后的重放只在受控路由下验证。
+
+**遗留与已知问题。** 上述 2 项既有后端失败未修复；历史 `unsupported` 行仍持有旧 current 指针（只读可见）；Playwright API 不启动 Worker 属既有设施边界，需要真实解析的用例各自启动一次性 Worker；`test_b2_materials.py` 中一行中文在更早的 03-A1 轮次前已是 GBK 乱码（本轮修复过程中确认来自 HEAD 内容本身，未改动其语义，也未扩大范围重写文件）。
+
+**用户可操作的验收入口。** 双击桌面“Learning OS v0.3.3 启动.cmd”（或 `scripts/start-v033.ps1`）进入 18770（当前实例已按原协议重启并加载本轮构建）。建议核对：① 资料库选一份 PDF，应看到页内文字、翻页与缩放；选中文字后出现“已选资料引用”，选择目标讨论并写入，进入该讨论应看到引用 chip，发送后消息带来源；② 选一张图片，拖拽框选后可“引用此区域”，只发送位置；③ 上传一份 docx，解析后应显示“Word 正文块”，可“引用此段”；④ 同一份 PDF 删除后再看旧消息，引用原文应显示为已隐藏而不是继续返回正文；⑤ 既有 Learning／Work／历史 Session 入口与草稿行为不变。若出现空白、401、解析失败或引用未写入，请反馈入口、步骤与错误文案，不要粘贴私有正文、控制凭据或密钥。技术通过不等于用户验收：当前状态 `WAITING_FOR_USER_ACCEPTANCE`。
+
+**回退。** 只精确撤销本轮新增 reader／引用模块、前端阅读器与 composer 引用改动、测试与依赖条目及文档回写；`web/dist` 有本轮构建前备份（`data/control/task-temp/03b/dist-before` 等任务目录）可恢复旧前端产物。不 reset／clean、不整仓覆盖、不删除验收数据或新增业务数据；未迁移任何数据库，Git 回退不影响既有资料与对话。
+
+## v0.3.3 Phase 03 03-A1 六项共享基础修复（2026-10-30；`WAITING_FOR_USER_ACCEPTANCE`）
+
+**范围与授权。** 用户要求按已审阅的 [Phase 03 计划](superpowers/plans/2026-10-30-v0.3.3-phase-03-document-readers.md)执行首批 03-A1 六项修复，并明确：本轮不需要逐个技术子任务申请批准、不提交／不推送／不合并、不迁移正式或持久数据库、不调用真实模型、不安装 PDF／Office reader 依赖、不提前实施 03-A2／B3／B4。工作目录 `E:\learning work`，分支 `codex/v033-learning-experience`，接手 HEAD `108a3d3`；交接时的四份文档修改、未跟踪 `learning work/`（main／5bb712c）与 `output/` 全部保留，未新建根目录／worktree、未切换分支、未 reset／clean／`git add .`。
+
+**修改范围（8 个代码／测试文件 + 2 个新增 + 文档）。** 新增 `backend/src/materials/parse_state.py`（解析阶段 CAS 与归属唯一所有者）和 `web/tests/v033-a1-material-library-states.spec.ts`；修改 `backend/src/materials/{access,b2_router,library}.py`、`backend/src/runtime/{material_handler,queue,worker}.py`、`backend/tests/test_b2_materials.py`、`web/src/MaterialLibraryPanel.tsx`、`web/src/materialLibrary.css`。无 Schema／迁移／依赖／配置变化，无新表、列或对外端点。文档同步 [API_CONTRACT](API_CONTRACT.md)、[DOMAIN_MODEL](DOMAIN_MODEL.md)、[ARCHITECTURE](ARCHITECTURE.md)、[DEVELOPMENT_PLAN](DEVELOPMENT_PLAN.md) 与 Phase 03 计划 §4.7／§11。
+
+**先重现（RED，修改前源码实测）。** ① 无 `Content-Length` 的上传被 `411 LENGTH_REQUIRED` 拒绝，未按实际字节受理；② `dir/a.py` 与 `dir./a.py` 同一批上传返回 201，而 Windows 实际把两者落为同一文件；③ Project 暂停时显式 `space_id` 读取 409、省略 `space_id` 读取仍 200；④ 解析 Run 的 `input_data` 没有 `space_id`／`document_revision`（`KeyError`）；⑤ 归档 Space 或发布前文档被接管时旧代码仍然发布并覆盖 current；⑥ 无 parse 回执的旧 queued Run 照样成功发布；⑦ 4 项浏览器用例在修改前的 `MaterialLibraryPanel.tsx`（HEAD 快照，备份后临时替换并在 `finally` 恢复，逐文件 SHA-256 复核一致）上全部失败：多选文件一次请求即 422 整体失败、迟到资料库响应清空新上传项、迟到目录正文写进新选中资料、迟到解析完成回调把结果写到另一资料并把选择抢回旧资料。
+
+**修复后（GREEN，本轮实际执行）。** `backend/.venv/Scripts/python.exe -B -m pytest -q tests/test_b2_materials.py`：**16 passed**（原 9 项 + 新增 7 项）；`ruff check src tests`：**All checks passed**。新增用例覆盖：无长度上传受理、声明超限在读体前 413、实际字节超限中途 413 且未读完、恰好 30 MiB 上限受理／多一字节拒绝、拒绝后无 Material 与暂存残留；7 类 Windows 别名各 422 `INVALID_PATH` 且无登记、正常目录仍 201 且原件字节正确；Project 暂停与 Space 归档下显式／省略 Space 同码 409；Run 冻结 12 个字段、queued→running→ready 各推进一次；迟到 `finish_run_related`／`cancel_run`／`Worker.recover` 不改写后来 Run 的文档；归档 Space 与发布前接管均失败并保留旧 current；`unsupported` 结果不再成为 current；旧 queued Run 仅凭唯一回执恢复、无回执者失败且 diagnostics 记录原因。
+
+**浏览器验证。** `npm run test:e2e -- tests/v033-a1-material-library-states.spec.ts tests/v033-b2-material-library.spec.ts`：**5 passed**（4 项新用例 + 既有 B2 资料库用例）；同一批新用例在修改前快照上 **4 failed**，形成 03-A1 的 RED→GREEN 对照。用例使用 Playwright 自带隔离数据目录与合成文件；解析完成分支用受控延迟响应模拟，因为该浏览器环境只启动 API、不启动 Worker（此边界已写入用例注释）。`node node_modules/typescript/bin/tsc --noEmit --incremental false` 通过；`npm run build` 在把 `TEMP`／`TMP` 指向工作区任务目录后成功（默认系统临时目录出现 esbuild 删除临时文件 `Access is denied`，与历史记录一致，未改全局设置）。
+
+**相关回归与既有失败。** 定向运行 `tests/test_b2_materials.py tests/test_runtime.py tests/test_runtime_handlers.py tests/test_business_api.py tests/test_lifecycle.py tests/test_app.py`：**128 passed / 3 failed**。3 项失败为 `test_named_permissions_allow_ordinary_reads_and_only_workspace_writes`、`test_project_delete_scrubs_model_payload_and_removes_only_owned_files`、`test_space_manual_task_creates_independent_identity_and_only_selected_association`，均为 `sqlite3.OperationalError: unable to open database file`；把本轮修改的 7 个后端文件临时换回 HEAD 快照后同样 **3 failed**，确认与本轮改动无关（未扩大范围修复，失败保留）。恢复快照后复核 6 个文件 SHA-256 与 16 passed，工作树回到修复态；期间一次 `Copy-Item` 因 Windows 文件占用失败，已按哈希逐文件重试并全部复原。
+
+**真实 Windows 落盘探测。** 在任务临时目录实测：写入 `dir\a.py`（`first-bytes`）后再写 `dir.\a.py`（`second-bytes`），`dir\a.py` 内容变为 `second-bytes` 且目录中只有一个 `a.py`；写入 `space\b.py` 后再写 `space\b.py `（尾空格），最终只有一个 `b.py` 且内容为尾空格写入值。即别名确实会覆盖原件，本轮的逐段拒绝是有效保护。
+
+**环境核对与实际启动。** 本轮开始时 18770／5183 未监听、无常驻实例；只读查询 `data/control/b2-acceptance-8c8be864c0c44ccbbb50e1cf7dcad8e8/learning.db`：head `20261025_0018_material_library`，4 条 Run 全为终态（succeeded×3、failed×1），无 queued／running，3 份 Material（2 ready、1 unsupported）。`scripts/start-v033.ps1 -Check` 输出 `source_root=E:\learning work`、0018 库、18770、`pending_runs: 0`。随后用同一正常入口 `-NoBrowser -Detached` 启动：`/api/v1/health` 200、`/` 返回新构建的 `index-DFVM-4va.js`（构建产物中已含“原件已保存”等新文案）、`/runtime/lifecycle` 为 `managed=true, closing=false, pending_runs=0`，带控制凭据的只读 GET 仍看到原 3 份资料与既有 Project/Space，未写入任何业务数据。最后一处后端收尾加固完成后按原退出／启动协议从容重启一次（`POST /runtime/shutdown` → 等待端口关闭 → `start-v033.ps1 -NoBrowser -Detached`）：重启前 `pending_runs=0`、未取消或迁移任何任务；新实例 `eba890b745cf446d882b88aa2cb507f7`，health 200、pending 0、Worker alive 且解释器来自本工作区，静态入口仍为同一 bundle。未启动 Vite 开发前端，未运行模型、迁移、沙箱或图片外发。可复现证据保留在 `data/control/task-temp/03a1`（`dist-before` 回退用旧前端产物、`head-swap` 修改前源码快照、`alias-probe` Windows 别名探测目录）与 `data/control/playwright-results`（浏览器失败快照／trace）；其余 pytest 临时库已按任务范围清理。
+
+**未验证边界。** 真实 PDF／Office／图片 reader、真实样本、首屏与解析性能属 03-B／03-C，本轮未安装依赖也未实现；带真实用户文件的多选上传、真实网络中断后的同身份重放、`chunked` 反向代理链路只在合成请求与受控路由下验证，未在真实代理或真实磁盘构造恶意上传；Windows 别名的拒绝以路径字符串与临时目录探测验证，未使用真实用户资料；旧持久库中先前由旧规则写入的 `unsupported` 且带 current 指针的历史行保持原样（不改写历史，新解析才会按新规则处理）；浏览器用例的解析完成分支为受控响应模拟，不等于真实 Worker 端到端。
+
+**遗留与已知问题。** 上述 3 项既有后端失败仍未修复（与本轮无关）；Playwright 环境不启动 Worker 属既有测试设施边界；历史 `unsupported` 行仍持有旧 current 指针（只读可见，无写入风险）。本轮不提交、不推送、不合并，未建立已验收检查点。
+
+**用户可操作的验收入口。** 双击桌面“Learning OS v0.3.3 启动.cmd”（或本工作区 `scripts/start-v033.ps1`）进入 18770；当前实例已启动，重复启动应复用同一实例。建议核对：① Learning → 资料库，原有 3 份资料仍在、`ready` 两份可预览原件、`unsupported` 一份仍只显示不支持；② 上传多选两个文本文件，应出现两件独立资料、逐件状态依次显示“上传中”→“原件已保存 · 未解析”，不自动解析；③ 同一批混入一个 `.html`，应保留成功项并提示“N 个文件上传失败”；④ 选中 A 后立刻点“解析资料”再切到 B，B 的正文与选择不应被 A 的解析结果替换；⑤ 把 Project 暂停后刷新资料页，应提示当前 Project 不可用而不是仍能读正文。若出现旧界面、401、空白或上传后条目消失，请反馈入口、步骤与错误文案，不要粘贴私有 HTML、控制凭据或密钥。技术通过不等于用户验收：当前状态 `WAITING_FOR_USER_ACCEPTANCE`，不自动开始 03-B／03-A2／03-C。
+
+**回退。** 只精确撤销本轮 8 个代码／测试文件改动、2 个新增文件与文档回写；`web/dist` 有本轮构建前备份（`data/control/task-temp/03a1/dist-before`）可恢复为启动时所用的旧前端产物。不 reset／clean、不整仓覆盖、不删除验收数据或新增业务数据；Git 不能恢复数据库，本轮也未迁移任何数据库。
+
+## v0.3.3 Phase 03 总计划审查与交接（2026-10-30；仅文档）
+
+用户要求再次结合现状审查附件 Draft 0.1，没问题后交 DeepSeek；本轮保留原附件，形成 Phase 03 0.2 详细计划并同步版本总索引、决策记录和开发入口。用户明确确认节点／独立资料库两处都支持引用插入，显式选择已有可写讨论，无会话时走原入口手动开始。
+
+审查基线为 `E:\learning work`／`codex/v033-learning-experience`／`108a3d3`，修改前主仓跟踪文件无差异、暂存区为空；原有未跟踪嵌套仓库（main／5bb712c）和个人输出保留。复核了 Run／Document 阶段版本、节点集合与 link 行版本、消息／草稿现有合同及 Office 实际阈值；只读核对相关官方资料，未安装依赖或执行专项格式解析。
+
+8 项问题仍未修复，本轮不复跑上一轮临时复现或 3 个既有测试，也不把它们当作本轮新运行结果。未改业务代码／Schema／原长计划、未查询业务库、未启动服务／浏览器／模型。配置中的 18770／0018 是已有入口目标，不是本轮健康验证。
+
+计划核验后状态为 `REVIEWED_READY_FOR_03_A1_HANDOFF`：用户条件性交接范围只激活 DeepSeek 的 03-A1 六项共享修复，完成后保持 `WAITING_FOR_USER_ACCEPTANCE` 并停止；其余包、正式迁移、真实模型和发布未获当前执行授权。没有直连 DeepSeek 的投递工具，交接成果为落盘计划和可复制提示词，不声称实施模型已收到或开工。B0／B1／B2 和整个版本的产品验收状态不变。
+
+本轮文档核验：5 份新增／修改文档范围正确，31 处新增或修改行中的本地链接／锚点通过，工作包／来源／引用／交接条款一致性通过，原附件 SHA-256 与历史长计划原始正文 SHA-256 均保持；既有 VERIFICATION 正文、业务代码和嵌套仓库不变。Git 差异检查通过，暂存区为空；按本阶段附件特别限制保留文档未提交、未推送、未合并。本条只记录文档审查证据。
+
 ## v0.3.3 B3 执行方案修订（2026-10-30；仅文档）
 
 用户要求修正 B3 计划。已在总计划第 7 节按实际 `library.py`／`material_handler.py`／`MaterialLibraryPanel.tsx` 明确复用基础、待建 reader 接入、引用定位、进程资源限制和结果发布保护；原 §10 的“扩展已有 B2 readers 包”假设由该节覆盖。同步历史长计划前言、开发入口和决策记录；原长计划原始正文、业务代码、依赖、数据库与产品验收状态不变，B3 未实施、未记录业务实施授权。

@@ -1,10 +1,30 @@
 # Learning OS v0.3 领域模型真源
 
-﻿## v0.3.3 B2 资料库领域增量（2026-10-25；技术完成，待统一验收）
+2026-10-31 修复事实：冻结引用调用前重新验证同一原件与同一不可变结果，current 推进不使仍合法的旧冻结结果失效，也不允许偷偷换成 current。PDF 截断状态是 partial，不代表完整读取；资源限制不可证明为 unsupported。XLSX 数字 0 与布尔 False 是有效内容，只有 None 表示空值；公式缓存缺失仍与空值分别表达。
+
+## v0.3.3 03-B 资料引用与集合版本（2026-10-30；技术完成，待统一验收）
+
+`SourceReference` 是 Session 冻结上下文中的一条**已核验来源事实**，不是新的领域实体：它只存在于 `ContextSnapshot.resolved_context.source_references`（审计副本）和 composer 草稿的保留行里，没有独立表或迁移。字段为 `kind`、`material_id`、`material_title`、`source_sha256`、`parse_result_id`、`locator`、`quote`、`text_verified`、`source_text`。`locator` 区分 `pdf_page`（原始 page_index 从 1 开始，另存 `page_count`／`label` 供显示）、`image_region`（区域、展示尺寸、原图尺寸与 EXIF `orientation`）及下述三种 Office locator；PDF.js 文本偏移不进入领域事实，只有服务端按冻结结果复核过的页级事实与是否核对到原文。
+
+引用的可信度由服务端派生：`material_id`／`source_sha256`／`parse_result_id` 必须与当前原件和可读结果一致，页必须在冻结结果的页数内；`quote` 命中冻结页文字才 `text_verified=true` 且 `source_text` 非空，否则保留页级引用并清空原文（`REFERENCE_CHANGED`／`REFERENCE_UNAVAILABLE` 用于原件、结果或区域不可证明）。图片不伪造解析结果：`parse_result_id` 为空、`text_verified` 恒为 false，区域按原图尺寸与方向核验。
+
+Composer 草稿的引用部分与正文部分是两个独立 CAS 维度，共用既有 `session_draft` 表：保留 `target_id=default.source_references.v1` 保存已核验引用 JSON 与其 `revision`，正文仍是 `default`。发送消息时引用被冻结进快照，正文与引用草稿分别按各自期望版本清空；来源生命周期关闭后，历史投影把引文置空并标 `hidden=true`，受控原文不再返回。
+
+节点资料的 `collection_revision` 是**集合版本**，与链接行 `revision` 分离：集合版本取 `max(现存链接 revision, link／unlink 回执记录) `，链接与解除都推进它。因此解除后旧视图持有的集合版本不再匹配，无法用旧版本重新链接成同一集合（ABA）；链接行版本仍只约束该行自身。
+
+### 03-C Office 事实（2026-10-30）
+
+Office 原件仍是既有 `Material` + `MaterialDocument`，读取结果仍是不可变 `MaterialParseResult`（`schema_version=1`）。DOCX 的正文块（段落／标题／表格）、PPTX 的 slide／shape、XLSX 的 sheet／cell 都是**冻结结果内的定位事实**，不是新实体：`block_id`、`slide`＋`shape_id`、`sheet`＋A1 范围只在对应结果体内唯一，引用必须携带该结果的 `parse_result_id` 才能核验。块内文字没有独立偏移身份，所以引用粒度是整块／整形状／指定范围；单元格的公式文本与缓存值分别记录，`cached` 缺失表示原件没有缓存值，**不表示公式被重新计算**。
+
+包结构校验是登记前的信任边界，不是读取结果：宏、DTD／实体、悬空关系、单部件与压缩比超限在保存原件前拒绝，因此不存在“已上传但读取时才失败”的宏文档。
+
+## v0.3.3 B2 资料库领域增量（2026-10-25；技术完成，待统一验收）
 
 B2 在既有 Material 身份上增加四个独立事实：`MaterialDocument`（单文件/目录、媒体类型、大小、hash、当前结果和 parse status）、`MaterialParseResult`（不可变逐件结果与 diagnostics）、`MaterialRequest`（upload/parse/link/unlink 幂等回执与请求哈希）、`LearningNodeMaterial`（节点精确版本下的资料链接与单调 revision）。上传 Material 仍通过既有 SpaceMaterial 获得 Space 归属，使用 `source_path=upload:<id>` 和独立原件/结果目录，不伪装成旧快照。
 
 `MaterialDocument.current_parse_result_id` 只指向可读的成功结果；新解析失败不覆盖旧当前结果。节点 link 使用硬删除且回执保留，旧 unlink 不能删除后来重建的 link。Material 生命周期复用 ContentLifecycle：active/deleted 只切换正文可用性，原对象、历史结果、链接和回执保留。目录原件以 manifest 中每件相对路径为身份；目录 hash 仅用于审计，不把目录误当单文件。PDF/Office/图片解析能力不在 B2 伪造，B3/B4 另行授权。
+
+2026-10-30（03-A1）补充分阶段归属：一个 Material 的解析阶段（queued／running／终态）在任一时点只属于一个 parse Run。每个 Run 在既有 `input_data` JSON 中冻结自己观察到的 `document_revision` 与阅读上下文；queued→running→终态的每次推进都是对该版本的比较交换，只有 `ready`／`partial` 才把 `current_parse_result_id` 指向本次结果。迟到的失败、取消、Worker 重启收尾或已被后来 Run 接管的发布都不能改写文档状态；旧 queued Run 只从自己唯一的 parse 回执恢复阅读上下文，无法唯一证明时明确失败而不猜 Space。该归属不新增列或迁移。
 
 ## v0.3.1 F2/F3 领域适配（2026-10-18；实现不等于验收）
 

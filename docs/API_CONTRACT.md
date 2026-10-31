@@ -1,5 +1,50 @@
 # Learning OS v0.3 API 契约
 
+2026-10-31 格式提示修正：旧 .doc 仍在上传登记前以 422 MEDIA_UNSUPPORTED 拒绝，中文提示用户在 Word／WPS 另存为 .docx 后重传，不允许仅改扩展名。解析完成的可读取文件数量包含 ready 与 partial，partial 数量单独提示，不把部分可读误报为零可读。
+
+2026-10-31 修复合同：Worker 构建模型输入前重新核对冻结引用的当前阅读权限、生命周期、原件实际字节 hash 与解析结果归属／hash／定位；拒绝失效来源，不替换为新的 current 结果。阅读器未成功建立或绑定资源限制时立即拒绝，已启动子进程须终止，不能产出可用结果。PDF 页数／文本预算截断为 partial；输入文件超限仍为 unsupported。Office 请求回传只含各 locator 的调用方字段，不能回传服务端派生字段。
+
+## v0.3.3 03-B PDF／图片读取与资料引用（2026-10-30；技术完成，待统一验收）
+
+本轮新增 reader 结果内容、引用写入与带引用的消息合同；B2 的上传、资料库、节点关联语义不变，03-A1 的上传／解析基础修复继续有效。没有新增表、列或迁移；新增 JSON 全部落在既有 `material_parse_result.body`、`session_draft.content` 与 `context_snapshot.resolved_context` 内。
+
+| 方法与路径 | 当前合同 |
+| --- | --- |
+| `POST /materials/{id}/parse`（PDF） | 解析在独立子进程内用锁定 `pypdf==6.4.2` 逐页抽取，父进程以 Windows Job Object 施加内存上限并计时；结果 `body` 在既有 `schema_version=1` 下扩展 `reader`（name／version／limits）、`document`（kind／page_count／pages／extractor／diagnostics）与摘要。`pages[]` 固定 `{page,label?,status,chars,text?,truncated?}`，`page` 为从 1 开始的原始 page_index，`status` 为 `text`／`no_text`／`failed`／`limited`。全部页有文字才算 `ready`；任一无文字／失败／受限为 `partial`（仍推进 `current`）；加密、损坏、超限或无法证明资源限制为 `unsupported`（保留真实诊断，不推进 `current`）。`parser_name`／`parser_version` 在入队时冻结，与实际执行代码一致。 |
+| `GET /nodes/{node_id}/materials` | 响应新增 `collection_revision`：节点资料**集合版本**，等于 `max(现存链接行 revision, link／unlink 回执里的 collection_revision)`。链接与解除都推进集合版本（解除回执记录 `集合版本+1`），因此旧视图的 `expected_revision` 无法在解除后重新链接同一集合（ABA）。链接行自身 `revision` 仍是行版本，`POST .../materials` 的 `expected_revision` 是集合版本，`POST .../materials/{link_id}/unlink` 的 `expected_revision` 是该链接行版本。 |
+| `GET /sessions/{id}/drafts/message_composer/default` | 既有草稿对象新增 `references`（已核验引用数组，可为空）与 `references_revision`（引用部分独立版本，缺省为 0）。引用保存在同一 `session_draft` 表的保留 `target_id=default.source_references.v1` 行，正文与引用各自 CAS，互相不覆盖。该保留 target 不能由通用草稿端点直接读写（`422 INPUT_INVALID`）。 |
+| `PUT /sessions/{id}/drafts/message_composer/default` | 保持 `content` + `expected_revision` 的正文合同；新增可选 `source_references` 与 `expected_references_revision`。带引用保存时先服务端核验，再按引用版本 CAS；省略 `source_references` 的纯正文保存不修改引用；显式携带引用列表且已存在引用、却缺少引用版本时返回 `409 REFERENCES_CONFLICT`，不清空也不覆盖。 |
+| `PUT /sessions/{id}/drafts/message_composer/default/references` | 只写引用部分的原子端点（资料库插入路径）：`{source_references, expected_references_revision}` → 返回完整 composer 状态。正文与正文版本保持不变；引用版本不匹配时 `409 REFERENCES_CONFLICT`。空数组表示清除引用并推进引用版本。 |
+| `POST /sessions/{id}/messages` | 新增可选 `source_references`（≤8 条）与 `expected_references_revision`。服务端在冻结上下文时重新核验 Project／Space／reading／生命周期／原件 hash／结果归属与范围，把核验后的引用写入 `context_snapshot.resolved_context.source_references`；无法证明的选中文字降级为页级引用（`text_verified=false`、`source_text=null`），不静默替换成当前解析或新原件。同一 `request_id` 的重放除正文外还要求引用签名一致，否则 `409 REQUEST_ID_CONFLICT`。发送按下述期望版本分别清空正文与引用草稿，响应 `draft_state` 同时返回两部分。 |
+| 引用错误码 | `REFERENCE_UNAVAILABLE`（404／409：资料、结果或页不可用）、`REFERENCE_CHANGED`（409：原件 hash、区域或展示尺寸与原始不一致）、`REFERENCES_CONFLICT`（409：引用版本或并发冲突）、`INPUT_INVALID`（422：条数／引文长度／保留 target）。 |
+
+`source_references` 输入形状固定为 `{material_id, source_sha256, parse_result_id?, quote?, locator}`，`locator` 判别为 `pdf_page{page}`、`image_region{x,y,width,height,display_width,display_height,orientation}`、`docx_block{block_id}`、`pptx_shape{slide,shape_id}` 或 `xlsx_range{sheet,range}`；未知字段一律拒绝。PDF 页引用必须携带仍可读的 `parse_result_id`；图片引用不使用解析结果，区域按原图尺寸与 EXIF 方向核验。单条引文 ≤4096 字符，合计 ≤16384 字符。来源生命周期关闭后，历史快照投影把引文置空并标 `hidden=true`，返回正文与索引不返回受控原文。
+
+### 03-C Office 读取与引用（2026-10-30）
+
+`POST /materials/{id}/parse` 对 DOCX／PPTX／XLSX 先在登记前用 `validate_ooxml` 校验包结构：必须有 `[Content_Types].xml`、格式主部件与主关系部件；拒绝 `vbaProject`／`macroEnabled`、任意 XML 的 DTD／实体声明、单部件 >25 MiB、压缩比 >100、累计解压超限与悬空内部关系目标（外部关系不获取）。校验通过后由同一有界子进程读取：
+
+| 格式 | `body.document` | 引用 locator |
+| --- | --- | --- |
+| DOCX | `blocks[]`：`{block_id, kind: paragraph\|heading\|table, text, chars, style?, rows?, row_count?}`，按正文顺序 | `docx_block{block_id}` |
+| PPTX | `slides[]`：`{slide, shapes[]}`，形状含 `{shape_id, name, kind, group, text, chars}` 或表格 `rows` | `pptx_shape{slide, shape_id}` |
+| XLSX | `sheets[]`：`{name, dimension, rows_read, truncated, cells[]}`，单元格 `{ref, value?|formula?, cached?}`；公式与缓存值来自同一次原件双视图读取 | `xlsx_range{sheet, range}`（A1） |
+
+Office 结果沿用 `schema_version=1`，`parser_name/version` 固定为 python-docx 1.2.0／python-pptx 1.0.2／openpyxl 3.1.5；有文字且未截断为 `ready`，无文字或触及预算为 `partial`，包不合规／损坏／无法证明资源限制为 `unsupported`（不推进 `current`）。引用核验要求冻结结果中确实存在对应块／形状／单元格；不存在的定位返回 `409 REFERENCE_UNAVAILABLE`，命中原文才 `text_verified=true`。
+
+## v0.3.3 03-A1 上传与解析基础修复（2026-10-30；技术完成，WAITING_FOR_USER_ACCEPTANCE）
+
+本节覆盖 B2 上传／解析合同中本轮实际变化的行为；未列出的 B2 语义不变。没有新增表、列、迁移或对外端点。
+
+| 范围 | 当前合同 |
+| --- | --- |
+| `POST /spaces/{id}/materials/uploads` 请求体上限 | 在 ASGI 读取边界按**实际收到字节**计数，累计超过 30 MiB 立即 `413 MATERIAL_TOO_LARGE`，不等待 multipart 解析完成，也不依赖 `Content-Length` 是否真实。`Content-Length` 仅用于提前拒绝（声明值已超限时在读体前 413）。缺失、chunked 或声明值偏小的请求同样按实际字节受限；原先要求 `Content-Length` 否则 `411 LENGTH_REQUIRED` 的限制取消。拒绝后清理本次暂存目录，不产生 Material／回执／原件。 |
+| 上传相对路径 | 保留 NFC 规范化与大小写不敏感碰撞检查，并逐段拒绝 Windows 会折叠成同一文件的别名：段尾 `.`／空格、设备名（`CON`/`PRN`/`AUX`/`NUL`/`COM1-9`/`LPT1-9`，含带扩展名形式）、`< > " \| ? *` 与控制字符。拒绝返回 `422 INVALID_PATH`，不静默重命名，也不覆盖同一次上传的其他条目原件。目录导入旧规则不变。 |
+| 读取门控（document／original／parse-results／parse） | 显式 `space_id` 与省略 `space_id` 走同一门槛：Material 所属 Project 必须 active，Material 生命周期可读，`space_id` 省略时自动解析到 active、同 Project、具备 reading 能力且确有成员关系的 Space。省略上下文不得获得更宽权限；Project 暂停或 Space 归档时两种调用都以同一 `409 CONTEXT_UNAVAILABLE` 拒绝。 |
+| `POST /materials/{id}/parse` 冻结上下文 | 在项目写锁内完成权限、幂等与未决 Run 复核，并把 `space_id,project_id,material_id,parse_result_id,source_sha256,document_revision,document_stage,parser_name,parser_version,schema_version,material_lifecycle_revision,space_lifecycle_revision` 冻结进既有 `ExecutionRun.input_data`。`document_revision` 是入队写入 queued 后的文档阶段版本。省略 `space_id` 时仍可按键 `request_id` + 本 Material 找到既有回执重放，不因自动解析到不同 Space 而重复入队。 |
+| 解析阶段 CAS 与收尾 | `MaterialDocument` 的阶段推进（queued→running→终态）都以冻结版本做比较交换：Runner 开始时重核冻结上下文，发布前后重核 Space／Project 可读性、原件 hash、Run 身份与取消状态；只有 `ready`／`partial` 才更新 `current_parse_result_id`，`failed`／`unsupported`／`cancelled`／`interrupted` 保留真实结果与旧可读 current。取消、失败、中断收尾同样受 CAS 保护，已被后来 Run 接管的文档不再改写。 |
+| 旧排队 Run 的上下文恢复 | 缺少冻结 `space_id` 的既有 queued Run，只从该 `run_id` 对应且唯一的 parse 回执恢复阅读上下文；无法唯一证明时明确失败并保留诊断，不猜 Space、不自动重试或重新排队。仅当该 Run 的结果仍是该 Material 最新结果且阶段仍为 queued 时，才允许关闭自己的 queued 阶段。 |
+
 ## v0.3.3 B2 上传资料库、解析结果与节点关联（2026-10-25；技术完成，待统一验收）
 
 B2 新增 `material_document`、`material_parse_result`、`material_request`、`learning_node_material` 四表，迁移 head 为 `20261025_0018_material_library`，只新增表和索引；downgrade 因用户上传原件、解析结果、链接和回执不可逆而明确拒绝。单文件/目录原件位于 `data/materials/<id>/original/...`，不可变结果位于 `data/materials/<id>/results/<result_id>.json`，上传 Material 标识为 `source_path=upload:<material_id>`。

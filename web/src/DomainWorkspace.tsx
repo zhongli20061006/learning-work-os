@@ -28,7 +28,7 @@ import type {
   Space,
   SpaceOverview,
 } from "./domainTypes";
-import type { Material, Project, Run, RuntimeStatus } from "./types";
+import type { Material, Project, Run, RuntimeStatus, SourceReference, SourceReferenceInput } from "./types";
 import { Badge, Empty, Field, PageIntro, Panel, humanError, time } from "./ui";
 import type { Action } from "./ui";
 import { Markdown } from "./Markdown";
@@ -39,6 +39,8 @@ import { LearningPlanner } from "./LearningPlanner";
 import { LearningOverview } from "./LearningOverview";
 import { LearningRecords } from "./LearningRecords";
 import { MaterialLibraryPanel } from "./MaterialLibraryPanel";
+import { ReferenceChips } from "./materials/ReferenceChips";
+import { referenceInput } from "./materials/references";
 import "./learningOverview.css";
 import {
   LearningNode,
@@ -55,6 +57,8 @@ interface ChatSubmissionAttempt {
   content: string;
   requestId: string;
   expectedDraftRevision?: number;
+  sourceReferences?: SourceReferenceInput[];
+  expectedReferencesRevision?: number;
   clearsDraft: boolean;
 }
 
@@ -258,6 +262,8 @@ export function DomainWorkspace({
   const [composer, setComposer] = useState("");
   const [draftRevision, setDraftRevision] = useState(0);
   const [draftDirty, setDraftDirty] = useState(false);
+  const [references, setReferences] = useState<SourceReference[]>([]);
+  const [referencesRevision, setReferencesRevision] = useState(0);
   const editedExitForm = useRef(false);
   const [localError, setLocalError] = useState("");
   const goal = project.goal;
@@ -534,6 +540,8 @@ export function DomainWorkspace({
           setComposer(draft.content);
           setDraftRevision(draft.revision);
         }
+        setReferences(draft.references || []);
+        setReferencesRevision(draft.references_revision ?? 0);
       } catch (failure) {
         if (alive) setLocalError(humanError(failure));
       }
@@ -743,6 +751,8 @@ export function DomainWorkspace({
       setMessages(rows);
       setComposer(draft.content);
       setDraftRevision(draft.revision);
+      setReferences(draft.references || []);
+      setReferencesRevision(draft.references_revision ?? 0);
       setDraftDirty(false);
       setNodeKey(focusedNode ? `${focusedNode.version.id}:${focusedNode.node.node_id}` : "");
       setTab(focusedNode ? "map" : "session");
@@ -1059,12 +1069,15 @@ export function DomainWorkspace({
           content: content.trim(),
           requestId: crypto.randomUUID(),
           expectedDraftRevision,
+          sourceReferences: references.length ? references.map(referenceInput) : undefined,
+          expectedReferencesRevision: references.length || referencesRevision > 0 ? referencesRevision : undefined,
           clearsDraft: fromComposer,
         };
         chatSubmissionAttempt.current = attempt;
       }
       const reply = await domainApi.send(
         attempt.session, attempt.content, attempt.requestId, attempt.expectedDraftRevision,
+        attempt.sourceReferences, attempt.expectedReferencesRevision,
       );
       watchRun(reply.run);
       chatSubmissionAttempt.current = undefined;
@@ -1079,6 +1092,8 @@ export function DomainWorkspace({
       if (attempt.clearsDraft) {
         setComposer(reply.draft_state.content);
         setDraftRevision(reply.draft_state.revision);
+        setReferences(reply.draft_state.references || []);
+        setReferencesRevision(reply.draft_state.references_revision ?? 0);
         setDraftDirty(false);
       }
       void refresh().catch((failure) => setLocalError(`消息已提交；刷新工作区失败：${humanError(failure)}`));
@@ -1096,6 +1111,20 @@ export function DomainWorkspace({
     }
   };
 
+  const removeReference = async (index: number) => {
+    const session = activeSession?.session;
+    if (!session) return;
+    try {
+      const next = references.filter((_item, position) => position !== index);
+      const saved = await domainApi.saveReferences(session.id, next.map(referenceInput), referencesRevision);
+      setReferences(saved.references || []);
+      setReferencesRevision(saved.references_revision ?? referencesRevision);
+      setLocalError("");
+    } catch (failure) {
+      setLocalError(humanError(failure));
+    }
+  };
+
   const sendMessage = (event: React.FormEvent) => {
     event.preventDefault();
     void sendChatQuestion(composer, { fromComposer: true });
@@ -1109,6 +1138,8 @@ export function DomainWorkspace({
     content: string,
     requestId: string,
     expectedDraftRevision?: number,
+    sourceReferences?: SourceReferenceInput[],
+    expectedReferencesRevision?: number,
   ) => {
     if (!nodeLearning || !activeSession || nodeRestoring) return undefined;
     const { version, node } = nodeLearning;
@@ -1123,6 +1154,8 @@ export function DomainWorkspace({
         content,
         requestId,
         expectedDraftRevision,
+        sourceReferences,
+        expectedReferencesRevision,
       );
       setMessages((previous) => [
         ...previous.filter((message) => message.id !== reply.message.id),
@@ -2329,6 +2362,7 @@ export function DomainWorkspace({
                   className="composer-form"
                   onSubmit={(event) => void sendMessage(event)}
                 >
+                  <ReferenceChips references={references} onRemove={removeReference} disabled={mainSending} />
                   <Field label={mode === "work" ? "和 Work Agent 讨论" : "给当前导师留言"}>
                     <textarea
                       rows={3}

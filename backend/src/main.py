@@ -22,7 +22,14 @@ class SPAFiles(StaticFiles):
         from starlette.exceptions import HTTPException
 
         try:
-            return await super().get_response(path, scope)
+            response = await super().get_response(path, scope)
+            # Windows MIME registry entries may map .mjs to text/plain. Module
+            # workers require JavaScript MIME, regardless of host associations.
+            if path.lower().endswith(".mjs"):
+                if response.status_code == 200:
+                    response.headers["content-type"] = "text/javascript; charset=utf-8"
+                response.headers["cache-control"] = "no-cache"
+            return response
         except HTTPException as exc:
             if exc.status_code != 404 or path.startswith("api/") or "." in path.rsplit("/", 1)[-1]:
                 raise

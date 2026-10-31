@@ -47,6 +47,8 @@ async def validate_evidence_refs(session, project_id: str, assessment_ids: list[
 async def freeze_context(session, project_id: str, space_id: str | None = None,
                          session_id: str | None = None, focus: dict | None = None,
                          assessment_ids: list[str] | None = None,
+                         source_references: list | None = None,
+                         data_dir=None,
                          source: str = "user_action", *, include_memory: bool = True) -> ContextSnapshot:
     project = await session.get(Project, project_id)
     if project is None:
@@ -187,6 +189,13 @@ async def freeze_context(session, project_id: str, space_id: str | None = None,
                                       "origin": memory.origin} for memory in memories]
 
     refs = await validate_evidence_refs(session, project_id, assessment_ids)
+    if source_references:
+        from src.materials.references import verify_source_references
+
+        resolved["source_references"] = await verify_source_references(
+            session, project_id=project_id, space_id=space_id,
+            references=source_references, data_dir=data_dir,
+        )
     snapshot = ContextSnapshot(
         project_id=project_id, space_id=space_id, session_id=session_id,
         scope="session" if session_id else "space" if space_id else "project",

@@ -221,6 +221,13 @@ async def model_input(worker, run: ExecutionRun) -> dict:
         if not project:
             raise AppError("NOT_FOUND", "Run project is unavailable.", 404)
         snapshot = await _snapshot_context(session, run)
+        if snapshot.get("source_references"):
+            from src.materials.references import revalidate_frozen_source_references
+
+            await revalidate_frozen_source_references(
+                session, project_id=run.project_id, space_id=(snapshot.get("space") or {}).get("id"),
+                references=snapshot["source_references"], data_dir=getattr(worker, "data_dir", None),
+            )
         focus = snapshot.get("focus") or {}
         memories = await confirmed_for_project(session, project.id, session_id=run.session_id,
                                                node_id=focus.get("node_id"))

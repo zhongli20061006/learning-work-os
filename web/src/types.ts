@@ -90,6 +90,27 @@ export interface MaterialSkippedFile {
   path: string;
   reason: string;
 }
+/** Verified source reference frozen into a Session context snapshot (03-B). */
+export interface SourceReference {
+  kind: "pdf_page" | "image_region" | "docx_block" | "pptx_shape" | "xlsx_range";
+  material_id: string;
+  material_title: string;
+  source_sha256: string;
+  parse_result_id: string | null;
+  locator: Record<string, unknown>;
+  quote: string;
+  text_verified: boolean;
+  source_text: string | null;
+  hidden?: boolean;
+}
+/** Caller-supplied reference; the server re-derives every field before freezing. */
+export interface SourceReferenceInput {
+  material_id: string;
+  source_sha256: string;
+  parse_result_id: string | null;
+  quote: string;
+  locator: Record<string, unknown>;
+}
 /** Legacy directory imports retain the old path fields; uploads use the explicit DTO. */
 export interface Material extends Entity {
   title: string;
