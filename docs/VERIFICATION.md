@@ -1,5 +1,21 @@
 # Learning OS 验证与验收记录
 
+## v0.3.3 B5 及后续详细审查（2026-10-31；审查报告交付）
+
+**请求与范围。** 用户要求审查B5及后续涉及板块、关系链、业务流程、数据库并出具详细报告。当前工作区 `E:\learning work`、分支 `codex/v033-learning-experience`、接手 HEAD `3ced179`；暂存区为空，既有未跟踪 `learning work/` 和 `output/` 保留。本轮审查不授权修复、活动实现、持久迁移、模型外发或服务变更。新报告保存本轮详细证据，版本状态仍由[总计划](superpowers/plans/2026-10-25-v0.3.3-master-plan.md)持有；同步开发入口及活动总计划，不重写原历史计划或既有验收事实。
+
+**成果与结论。** [B5及后续详细审查报告](superpowers/plans/2026-10-31-v0.3.3-b5-onward-audit.md)包含模块责任、当前与拟议调用链／业务流程／实体关系图、B5—B9及独立R0依赖、两套数据库结构与数量、拟议Schema／约束／迁移恢复、快捷发问扩展、问题分级与推荐实施边界。已复现P1：消息入队后删除MemoryEntry，当前查询为空但最终模型payload仍带冻结旧正文，未执行真实外发。已复现P2：completed的三类草稿写入仍200；拒绝候选B后基于active A生成相同A2，能力版本1→2→3、当前mastery从applied变unknown，旧状态仍在；材料删除预览漏queued引用chat、删除200但随后Worker正确拒绝；准确Session来源Run在Project历史可见、Space过滤后丢失。历史引用未重建进入后续原始上下文、消息侧引用未展示列功能缺口；材料派生assistant正文的关闭/继续消费列需定版风险，未冒充已发生泄漏或明确违约。
+
+**本轮新验证。** 在backend执行 `python -B -m pytest -q -p no:cacheprovider --basetemp <本任务新目录> tests/test_contextual_learning.py tests/test_practice_interaction.py tests/test_f3_session_lifecycle.py tests/test_history_api.py`，结果 **67 passed in 42.89s**。使用任务专用进程TEMP/TMP，未改全局设置；未跑整仓。6个独立临时探针全部退出0并断言观察事实：completed-drafts、graph-ABA、deleted-memory、source-history、source-close、history-scope。使用真实ASGI/服务/model_input和全新合成SQLite；source-history的assistant正文为人工合成标记，不代表真实模型输出。探针验证问题仍存在，不能记为修复后通过。
+
+**持久数据库只读证据。** 使用SQLite `mode=ro`＋`query_only=ON`及读事务，正式 `data/learning.db` 为 `20261016_0015_node_resources`、56表、Session17/Message26/Run40/Usage59；验收 `data/control/b2-acceptance-8c8be864c0c44ccbbb50e1cf7dcad8e8/learning.db` 为 `20261025_0018_material_library`、67表、Session8/Message1/Run11/Usage0、Material8/ParseResult9。两者quick_check=ok、foreign_key_check违规0，queued/running/awaiting_approval均0。只输出结构及聚合数量，没有读取展示真实业务正文；未迁移、合并、覆盖或写入业务数据。验收注册文件记录18770及原实例ID，但本轮未核API/进程/浏览器，不据ready字段声称运行健康。
+
+**证据与保护。** `.task-temp/v033-b5-audit-20261031/` 保存6个探针脚本／结果／合成库、targeted-pytest.txt、两库Schema与聚合摘要、source-baseline.json。对283个相关源码/测试/脚本/迁移做前后SHA256核对；最终文件和文档检查结果补记于本节末。全部临时和失败/问题证据保留在Git外，不清理旧目录、嵌套仓库或用户输出。官方SQLite外键/部分索引和Alembic batch文档只用于约束/迁移语义核对，未验证供应商当前图像能力或价格。
+
+**未验证与停止。** 没有业务修复、B5/B6实现、未来迁移/恢复演练、浏览器、构建、服务重启/同步、真实模型/图像/RAG/沙箱或用户产品验收。B0/B1/B2整体验收、B7/B8费用、持久迁移、正式切换、main合并及发布状态不变。推荐下一项为B5合同定版及相关修复范围确认；本轮到详细审查交付停止，不把问题单直接执行成开发。回退只撤本轮报告与三份责任文档的精确差异，不覆盖数据库/旧实现/用户后续改动。
+
+**交付检查。** 283个相关源码／测试／迁移／脚本前后SHA256零变化；报告502行，含4个Mermaid关系／流程图，4份本轮文档新增的7处本地链接全部有效，11项证据产物存在，Git差异空白检查通过。`source-final-check.json` 与 `document-check.json` 已保存。按当前AGENTS.md验证后自动本地提交规则，仅把本报告和三份进度／验证文档纳入开发分支检查点；不纳入合成库／脚本、真实数据、个人输出或嵌套仓库，不push／merge／发布。具体提交哈希以包含本记录的文档提交为准；本地提交不是产品验收或实施授权。
+
 ## 本批本地开发提交检查点（2026-10-31）
 
 用户明确“先提交这批改动”，授权将 Phase 03 阅读器／引用／保护修复、PDF 选区询问导师及相关计划／结构审查文档做一次当前开发分支本地提交，覆盖此前本阶段“不提交”限制；不授权 push、main 合并、发布或下一阶段实施。本记录随本批提交，具体 Git 哈希以包含本记录的提交结果为准，不把开发检查点当作整个版本产品验收。
