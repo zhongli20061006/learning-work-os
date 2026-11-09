@@ -6,7 +6,7 @@
 
 本轮重新核对147个源码/测试/文档文本文件，相关 Python 文件 Ruff 无缓存检查、前端 TypeScript noEmit 检查通过。密钥形状命中仅为测试夹具，数据库、凭据、个人输出、嵌套仓库、临时证据和 `web/dist` 不纳入提交。根 `.gitignore` 增加 `/output/`、`/learning work/` 精确规则，文件留在原处；README 的接入记录由0022同步为已记录的0024。本轮不重跑既有业务/浏览器/迁移套件，不操作服务或数据库，不调用真实供应商。差异、暂存内容及提交后状态检查保存在 `.task-temp/git-tidy-20261109/`。
 
-两张原已删除且仍被设计文档引用的 `learning-node-workspace.png`、`learning-overview.png` 归属不明，暂不提交、恢复或删除，保留工作树待确认。旧失效 Worktree 元数据也未清除。B6 仍为 `WAITING_FOR_USER_ACCEPTANCE`；Git 归档不等于用户产品验收或下一阶段授权，Git 不能恢复数据库。
+本地提交 `5630f6c` 保存忽略规则，`0a95d64` 保存147个源码/测试/文档文件，提交内容与审核后的暂存对象一致。两张原已删除且仍被设计文档引用的 `learning-node-workspace.png`、`learning-overview.png` 起初保留待确认，用户随后明确“恢复吧”，据此仅恢复这两个缺失文件。恢复内容与 Git HEAD 原版、先前提取副本的字节数、SHA256及Git对象一致，恢复后工作树与暂存区均无差异；回执保留于 `.task-temp/git-tidy-20261109/restore-receipt.json`。本次文档补记仅检查差异，无需重跑业务测试。旧失效 Worktree 元数据未清除。B6 仍为 `WAITING_FOR_USER_ACCEPTANCE`；Git 归档和图片恢复不等于用户产品验收或下一阶段授权，Git 不能恢复数据库。
 
 ## B6-A/B/C 原长期验收入口接入（2026-11-05，WAITING_FOR_USER_ACCEPTANCE）
 
