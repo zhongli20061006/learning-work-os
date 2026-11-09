@@ -76,10 +76,10 @@ REVIEW = {'summary': '编译过程解释基本正确', 'strengths': ['正确区�
 async def test_node_generation_freezes_goal_without_memory_or_python_config(context_client, tmp_path):
     context = await node_context(context_client)
     project, space, _version, node = context
-    candidate = (await context_client.post(f"/projects/{project['id']}/memory-candidates", json={
+    candidate = (await context_client.post(f"/projects/{project['id']}/memory-candidates", json={"request_id": "candidate-78",
         'layer': 'project', 'content': 'PRIVATE_MEMORY_NEVER_SEND',
     })).json()
-    await context_client.post(f"/memory-candidates/{candidate['id']}/decision", json={'decision': 'confirm'})
+    await context_client.post(f"/memory-candidates/{candidate['id']}/decision", json={'decision': 'confirm', 'expected_revision': 1, 'request_id': 'confirm'})
     response = await generate(context_client, context)
     assert response.status_code == 201, response.text
     async with context_client.context_db.session() as session:
@@ -228,10 +228,10 @@ async def test_review_uses_original_target_after_map_and_project_change(context_
         'decision': 'confirm', 'expected_active_version_id': version['id'],
     })
     assert changed.status_code == 200, changed.text
-    candidate = (await context_client.post(f"/projects/{project['id']}/memory-candidates", json={
+    candidate = (await context_client.post(f"/projects/{project['id']}/memory-candidates", json={"request_id": "candidate-230",
         'layer': 'project', 'content': 'PRIVATE_REVIEW_MEMORY',
     })).json()
-    await context_client.post(f"/memory-candidates/{candidate['id']}/decision", json={'decision': 'confirm'})
+    await context_client.post(f"/memory-candidates/{candidate['id']}/decision", json={'decision': 'confirm', 'expected_revision': 1, 'request_id': 'confirm'})
     async with context_client.context_db.session() as session:
         (await session.get(Project, project['id'])).goal = 'LATEST_PROJECT_MUST_NOT_BE_USED'
         # Defend against old snapshots that already stored unrelated memory.

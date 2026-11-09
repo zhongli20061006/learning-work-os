@@ -1,3 +1,4 @@
+import {MemoryAudit, MemoryConfirmation, MemoryWriteNotice, useMemoryWrites} from "./memory/MemoryConfirmation";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { WorkDiscussion } from "./WorkDiscussion";
@@ -37,9 +38,13 @@ import { PracticeWorkspace } from "./PracticeWorkspace";
 import { LearningMap } from "./LearningMap";
 import { LearningPlanner } from "./LearningPlanner";
 import { LearningOverview } from "./LearningOverview";
+import {useLearningResumeWriter, type ResumeLocator} from "./learning/resumeApi";
 import { LearningRecords } from "./LearningRecords";
 import { MaterialLibraryPanel } from "./MaterialLibraryPanel";
 import { ReferenceChips } from "./materials/ReferenceChips";
+import {LearningActivityPanel} from "./learning/ActivityDiscussion";
+import {activityApi} from "./learning/activityApi";
+import {ReferenceContext, prepareReferenceSelection, type ReferenceSelection} from "./materials/referenceContext";
 import { referenceInput } from "./materials/references";
 import "./learningOverview.css";
 import {
@@ -60,6 +65,7 @@ interface ChatSubmissionAttempt {
   sourceReferences?: SourceReferenceInput[];
   expectedReferencesRevision?: number;
   clearsDraft: boolean;
+  referenceSelection?: ReferenceSelection;
 }
 
 /** A saved old Focus may omit node_revision_id. The exact immutable map
@@ -153,6 +159,8 @@ export function DomainWorkspace({
   initialSessionReadOnly = false,
   initialNode,
   initialPracticeId,
+  initialPracticeSessionId,
+  initialResumeLocator,
   initialMaterialId,
   initialMaterialPath,
   routeTab,
@@ -178,8 +186,10 @@ export function DomainWorkspace({
   initialSessionId?: string;
   initialPlanningVersionId?: string;
   initialSessionReadOnly?: boolean;
-  initialNode?: {nodeId: string; versionId: string};
+  initialNode?: {nodeId: string; versionId: string; revisionId?: string};
   initialPracticeId?: string;
+  initialPracticeSessionId?: string;
+  initialResumeLocator?: ResumeLocator;
   initialMaterialId?: string;
   initialMaterialPath?: string;
   routeTab?: string;
@@ -198,6 +208,7 @@ export function DomainWorkspace({
   onHistoryNavigate?: () => void;
 }) {
   const learningEnabled = space.capabilities.includes("learning");
+  const resumeWriter = useLearningResumeWriter(space.id);
   const readingEnabled = space.capabilities.includes("reading");
   const workEnabled = space.capabilities.includes("work");
   const requestedTab = routeTab === "planning" ? "map" : routeTab === "reading" ? "resources" : routeTab;
@@ -264,6 +275,8 @@ export function DomainWorkspace({
   const [draftDirty, setDraftDirty] = useState(false);
   const [references, setReferences] = useState<SourceReference[]>([]);
   const [referencesRevision, setReferencesRevision] = useState(0);
+  const [referenceSelection, setReferenceSelection] = useState<ReferenceSelection>();
+  const [referencePlanCounter, setReferencePlanCounter] = useState(0);
   const editedExitForm = useRef(false);
   const [localError, setLocalError] = useState("");
   const goal = project.goal;
@@ -301,10 +314,12 @@ export function DomainWorkspace({
     useState("");
   const [deliverySpaceId, setDeliverySpaceId] = useState(space.id);
   const [memoryContent, setMemoryContent] = useState("");
+  const [memoryScope, setMemoryScope] = useState<"project" | "topic">("project");
+  const memoryWrites = useMemoryWrites(`space-memory:${project.id}:${space.id}`);
   const [memoryCandidates, setMemoryCandidates] = useState(
     overview.memory_candidates,
   );
-  const [memoryEdit, setMemoryEdit] = useState<Record<string, string>>({});
+  const [memoryEdit, setMemoryEdit] = useState<Record<string, {content: string; revision: number}>>({});
   const [projectArtifacts, setProjectArtifacts] = useState<DomainArtifact[]>([]);
   const [projectPicker, setProjectPicker] = useState({ proposals: false, artifacts: false, memory: false, navigator: false });
   const [artifactVersions, setArtifactVersions] = useState<
@@ -402,8 +417,9 @@ export function DomainWorkspace({
     ...(spaceData?.session_items || []).map(item => item.content.id),
   ]);
   const localNodeIds = new Set(graph?.versions.flatMap(version => version.nodes.map(node => node.node_id)) || []);
-  const belongsToSpace = (item: { session_id?: string | null; node_id?: string | null }) =>
-    Boolean((item.session_id && localSessionIds.has(item.session_id)) || (item.node_id && localNodeIds.has(item.node_id)));
+  const belongsToSpace = (item: { context_space_id?: string | null; session_id?: string | null; node_id?: string | null }) =>
+    item.context_space_id ? item.context_space_id === space.id :
+      Boolean((item.session_id && localSessionIds.has(item.session_id)) || (item.node_id && localNodeIds.has(item.node_id)));
   const visibleCandidates = projectPicker.memory ? memoryCandidates : memoryCandidates.filter(belongsToSpace);
   const localArtifacts = [...new Map([
     ...(spaceData?.artifacts || []),
@@ -699,9 +715,10 @@ export function DomainWorkspace({
   const maySwitchMain = () => mode !== "work" || (
     !busy && !mainSendingRef.current && !composerSavingRef.current &&
     (!draftDirty || window.confirm("主会话草稿尚未保存，切换会放弃修改。确定继续吗？")));
-  const loadSession = async (sessionId: string, resume = true, restoring = false) => {
+  const loadSession = async (sessionId: string, resume = true, restoring = false, retainedActivity = false) => {
     // URL transitions already passed the navigation guard; do not ask twice.
-    if (!restoring && (!confirmWorkspaceDrafts() || !maySwitchMain() || !nodeLeaveGuard.current())) return;
+    // A panel's own history selection keeps its local drafts mounted under the same Activity key.
+    if (!restoring && (!confirmWorkspaceDrafts() || !maySwitchMain() || (!retainedActivity && !nodeLeaveGuard.current()))) return;
     invalidateNodeBinding();
     if (restoring) setSessionRestoreError("");
     if (mode === "work" && auxiliaryId.current === sessionId) {
@@ -736,7 +753,7 @@ export function DomainWorkspace({
         detail = normalized;
       }
       // Opening node history is read-only. Its Tutor owns explicit continuation.
-      if (!focusedNode && resume && detail.session.status === "paused" && detail.session.lifecycle_state !== "archived")
+      if (!focusedNode && !detail.session.learning_activity_id && resume && detail.session.status === "paused" && detail.session.lifecycle_state !== "archived")
         detail = await domainApi.resumeSession(detail.session);
       const [rows, draft] = await Promise.all([
         domainApi.messages(sessionId, controller.signal),
@@ -755,7 +772,7 @@ export function DomainWorkspace({
       setReferencesRevision(draft.references_revision ?? 0);
       setDraftDirty(false);
       setNodeKey(focusedNode ? `${focusedNode.version.id}:${focusedNode.node.node_id}` : "");
-      setTab(focusedNode ? "map" : "session");
+      setTab(focusedNode ? "map" : restoring && initialMaterialId ? "resources" : "session");
       if (mode === "work") {
         localStorage.setItem(workSessionKey, sessionId);
         if (window.matchMedia("(max-width: 1050px)").matches) setDiscussionOpen(false);
@@ -810,7 +827,7 @@ export function DomainWorkspace({
     const {nodeId, versionId} = initialNode;
     const version = graph.versions.find((entry) => entry.id === versionId && entry.status === "confirmed");
     const node = version?.nodes.find((entry) => entry.node_id === nodeId);
-    if (!version || !node) {setRestoreError("节点或已确认地图版本不属于当前 Space，无法恢复。"); return;}
+    if (!version || !node || initialNode.revisionId && node.node_revision_id !== initialNode.revisionId) {setRestoreError("节点或已确认地图版本不属于当前 Space，无法恢复。"); return;}
     setNodeKey(`${versionId}:${nodeId}`);
     setTab("map");
     if (focusMatchesNode(activeSession?.focus, version, node) && activeSession?.session.id === routeSessionId) {
@@ -837,6 +854,17 @@ export function DomainWorkspace({
       try {
         const sessions = await domainApi.spaceSessions(space.id);
         if (!isCurrent()) return;
+        const routed = sessions.find(entry => entry.id === routeSessionId);
+        if (routed?.current_focus.kind === "practice" && initialPracticeId &&
+            routed.current_focus.practice_id === initialPracticeId) {
+          const practice = await domainApi.practice(initialPracticeId);
+          if (!isCurrent()) return;
+          if (practice.space_id !== space.id || practice.node_id !== node.node_id ||
+              practice.node_revision_id !== node.node_revision_id)
+            throw new Error("旧练习讨论与此节点版本不匹配。");
+          locationCallback.current?.({session: undefined, practiceSession: routed.id}, true);
+          return;
+        }
         const candidates = sessions.filter((entry) => matchesSavedNodeFocus(entry.current_focus, version, node));
         const existing = candidates.find((entry) => entry.id === routeSessionId);
         if (!existing) throw new Error("会话不属于此节点的指定版本，无法恢复。");
@@ -851,10 +879,27 @@ export function DomainWorkspace({
       finally {if (isCurrent()) setNodeRestoring(false);}
     })();
     return () => {alive = false;};
-  }, [initialNode?.nodeId, initialNode?.versionId, graph?.graph.id, graph?.versions.map((entry) => entry.id).join(","), space.id, routeSessionId]);
+  }, [initialNode?.nodeId, initialNode?.versionId, initialNode?.revisionId, graph?.graph.id, graph?.versions.map((entry) => entry.id).join(","), space.id, routeSessionId]);
 
   const createSession = async (title: string, focus?: Focus) => {
-    if (!maySwitchMain() || sessionLoading) return;
+    if (!maySwitchMain() || sessionLoading || !nodeLeaveGuard.current()) return;
+    if (mode === "learning" && (!focus || focus.kind === "space")) {
+      const result = await mutate(() => activityApi.act(space.id, {kind: "exploration", title}, "reuse_or_start", 0, crypto.randomUUID()), "学习讨论已开始");
+      if (result?.session) await loadSession(result.session.id, false);
+      return;
+    }
+    if (mode === "learning" && focus && (focus.kind === "material" || focus.kind === "node")) {
+      const target = focus.kind === "material" ? {kind: "material" as const, material_id: focus.material_id!}
+        : {kind: "node" as const, graph_version_id: focus.graph_version_id!, node_id: focus.node_id!, node_revision_id: focus.node_revision_id!};
+      const current = await activityApi.current(space.id, target);
+      const chosen = await mutate(() => activityApi.act(space.id, target, "reuse_or_start", current.revision, crypto.randomUUID()), "已打开准确活动讨论");
+      if (chosen?.session) {
+        if (focus.kind === "material" && focus.path && chosen.session.status !== "completed")
+          await mutate(() => domainApi.patchSession(chosen.session!, {focus}), "已选择该资料中的准确文件位置");
+        await loadSession(chosen.session.id, false);
+      }
+      return;
+    }
     invalidateNodeBinding();
     const result = await mutate(
       () => domainApi.createSession(space.id, title, focus),
@@ -881,6 +926,7 @@ export function DomainWorkspace({
     version: GraphVersion,
     node: GraphVersion["nodes"][number],
   ) => {
+    if (activeSession?.session.learning_activity_id) {await openNodeLearning(version, node, true); return;}
     const focus: Focus = {
       kind: "node",
       graph_version_id: version.id,
@@ -911,6 +957,10 @@ export function DomainWorkspace({
     const key = `${version.id}:${node.node_id}`;
     if (bindingNode.current === key) return;
     if (!confirmWorkspaceDrafts() || !nodeLeaveGuard.current()) return;
+    if (!startDiscussion) void resumeWriter.write({kind: "node", graph_version_id: version.id,
+      node_id: node.node_id, node_revision_id: node.node_revision_id}, undefined,
+      matchesSavedNodeFocus(activeSession?.focus, version, node) && activeSession ?
+        {node: {id: activeSession.session.id, revision: activeSession.session.revision}} : undefined);
     const sequence = ++nodeOperationEpoch.current;
     const isCurrent = () => sequence === nodeOperationEpoch.current;
     bindingNode.current = key;
@@ -920,7 +970,19 @@ export function DomainWorkspace({
     const exact = matchesSavedNodeFocus(activeSession?.focus, version, node) ? activeSession : undefined;
     let openedSessionId = exact?.session.id;
     try {
-      if (!exact) {
+      if (startDiscussion && (!exact || exact.session.learning_activity_id || exact.session.status === "completed")) {
+        const target = {kind: "node" as const, graph_version_id: version.id, node_id: node.node_id, node_revision_id: node.node_revision_id};
+        const current = await activityApi.current(space.id, target);
+        if (!isCurrent()) return;
+        const selected = exact?.session.learning_activity_id ? current.history.find(item => item.id === exact.session.id) : undefined;
+        const reply = await activityApi.act(space.id, target, selected?.status === "completed" ? "new_round"
+          : selected ? "continue_existing" : "reuse_or_start", current.revision, crypto.randomUUID(),
+          selected && selected.status !== "completed" ? selected : undefined);
+        if (!isCurrent() || !reply.session) return;
+        const [created, rows] = await Promise.all([domainApi.session(reply.session.id), domainApi.messages(reply.session.id)]);
+        if (!isCurrent()) return;
+        openedSessionId = created.session.id; mainSessionRef.current = created.session.id; setActiveSession(created); setMessages(rows);
+      } else if (!exact) {
         // Opening a node is a workspace choice, not permission to select a
         // recent historical Session. Only the explicit discussion button creates.
         setActiveSession(undefined);
@@ -970,6 +1032,8 @@ export function DomainWorkspace({
         setTab("map");
         locationCallback.current?.({
           node: node.node_id, version: version.id, session: openedSessionId, tab: "map",
+          nodeRevision: node.node_revision_id, practice: undefined, practiceSession: undefined,
+          material: undefined, position: undefined, path: undefined,
         });
       }
     } catch (failure) {
@@ -990,7 +1054,8 @@ export function DomainWorkspace({
     userNavigated.current = true;
     setNodeKey("");
     setTab("map");
-    locationCallback.current?.({node: undefined, version: undefined, practice: undefined, session: undefined, tab: "map"});
+    locationCallback.current?.({node: undefined, nodeRevision: undefined, version: undefined, practice: undefined,
+      practiceSession: undefined, session: undefined, material: undefined, position: undefined, path: undefined, tab: "map"});
   };
 
   const openNodeExercise = async (exerciseId: string) => {
@@ -1004,7 +1069,13 @@ export function DomainWorkspace({
         if (practice.interaction_config && practice.space_id === space.id && practice.node_id === nodeLearning.node.node_id && practice.node_revision_id === nodeLearning.node.node_revision_id && (!practice.node_focus || practice.node_focus.graph_version_id === nodeLearning.version.id)) {
           setSpaceData(current => current ? {...current, practices: [...current.practices.filter(item => item.id !== practice.id), practice]} : current);
           setSelectedPracticeId(practice.id);
-          locationCallback.current?.({tab: "map", node: nodeLearning.node.node_id, version: nodeLearning.version.id, practice: practice.id});
+          void resumeWriter.write({kind: "practice", practice_id: practice.id}, undefined,
+            nodeSession ? {node: {id: nodeSession.session.id, revision: nodeSession.session.revision}} : undefined,
+            {kind: "node", graph_version_id: nodeLearning.version.id, node_id: nodeLearning.node.node_id,
+              node_revision_id: nodeLearning.node.node_revision_id});
+          locationCallback.current?.({tab: "map", node: nodeLearning.node.node_id, version: nodeLearning.version.id,
+            nodeRevision: nodeLearning.node.node_revision_id, practice: practice.id, practiceSession: undefined,
+            material: undefined, position: undefined, path: undefined});
           return;
         }
       } catch (failure) {setLocalError(humanError(failure)); return;}
@@ -1018,9 +1089,11 @@ export function DomainWorkspace({
     sessionLoadController.current?.abort();
     // Keep an already bound Session for its existing practice draft contract.
     // Opening a Practice itself never creates or resumes a Session.
-    locationCallback.current?.({node: undefined, version: undefined, session: undefined, practice: exerciseId || undefined, tab: "practice"});
+    locationCallback.current?.({node: undefined, nodeRevision: undefined, version: undefined, session: undefined,
+      practice: exerciseId || undefined, practiceSession: undefined, material: undefined, position: undefined, path: undefined, tab: "practice"});
     setRevealedSolution("");
     setSelectedPracticeId(exerciseId);
+    void resumeWriter.write({kind: "practice", practice_id: exerciseId});
   };
 
   const sendChatQuestion = async (
@@ -1072,12 +1145,14 @@ export function DomainWorkspace({
           sourceReferences: references.length ? references.map(referenceInput) : undefined,
           expectedReferencesRevision: references.length || referencesRevision > 0 ? referencesRevision : undefined,
           clearsDraft: fromComposer,
+          referenceSelection: await prepareReferenceSelection(target.id, referenceSelection),
         };
         chatSubmissionAttempt.current = attempt;
       }
       const reply = await domainApi.send(
         attempt.session, attempt.content, attempt.requestId, attempt.expectedDraftRevision,
         attempt.sourceReferences, attempt.expectedReferencesRevision,
+        attempt.referenceSelection,
       );
       watchRun(reply.run);
       chatSubmissionAttempt.current = undefined;
@@ -1099,6 +1174,7 @@ export function DomainWorkspace({
       void refresh().catch((failure) => setLocalError(`消息已提交；刷新工作区失败：${humanError(failure)}`));
     } catch (failure) {
       if (failure instanceof ApiError && failure.status >= 400 && failure.status < 500) {
+        setReferencePlanCounter(value => value + 1);
         chatSubmissionAttempt.current = undefined;
         setChatSubmissionState(undefined);
       } else {
@@ -1140,6 +1216,7 @@ export function DomainWorkspace({
     expectedDraftRevision?: number,
     sourceReferences?: SourceReferenceInput[],
     expectedReferencesRevision?: number,
+    referenceSelection?: ReferenceSelection,
   ) => {
     if (!nodeLearning || !activeSession || nodeRestoring) return undefined;
     const { version, node } = nodeLearning;
@@ -1156,6 +1233,7 @@ export function DomainWorkspace({
         expectedDraftRevision,
         sourceReferences,
         expectedReferencesRevision,
+        referenceSelection,
       );
       setMessages((previous) => [
         ...previous.filter((message) => message.id !== reply.message.id),
@@ -1315,17 +1393,14 @@ export function DomainWorkspace({
     event.preventDefault();
     if (!memoryContent.trim()) return;
     const candidate = await mutate(
-      () =>
-        domainApi.createMemoryCandidate(project.id, {
-          layer: "project",
-          content: memoryContent.trim(),
-        }),
+      () => memoryWrites.submit("create", {layer: "project" as const, content: memoryContent.trim(),
+        context_space_id: memoryScope === "topic" ? space.id : null},
+      (data, request_id) => domainApi.createMemoryCandidate(project.id, {...data, request_id})),
       "已保存为待确认记忆",
     );
     if (candidate) {
       setMemoryContent("");
-      // This form deliberately creates project memory, which has no Space scope.
-      setProjectPicker(current => ({ ...current, memory: true }));
+      if (!candidate.context_space_id) setProjectPicker(current => ({ ...current, memory: true }));
     }
   };
 
@@ -1343,9 +1418,14 @@ export function DomainWorkspace({
       setLineEnd(Math.min(count, 1));
       setAnnotations(await api.annotations(material.id));
       if (syncRoute) {
+        const entry = material.manifest?.[path] as {sha256?: unknown} | undefined;
+        if (mode === "learning" && typeof entry?.sha256 === "string")
+          void resumeWriter.write({kind: "material", material_id: material.id},
+            {kind: "text", source_sha256: entry.sha256, path, start_line: 1});
         locationCallback.current?.({
           tab: "resources", material: material.id, path,
           node: undefined, version: undefined, session: undefined, practice: undefined,
+          nodeRevision: undefined, practiceSession: undefined, position: undefined,
         });
       }
     } catch (failure) {
@@ -1355,7 +1435,7 @@ export function DomainWorkspace({
 
   const restoredMaterial = useRef("");
   useEffect(() => {
-    if (!initialMaterialId || !spaceData) return;
+    if (!initialMaterialId || !spaceData || initialNode) return;
     const key = `${initialMaterialId}:${initialMaterialPath || ""}`;
     if (restoredMaterial.current === key) return;
     restoredMaterial.current = key;
@@ -1392,7 +1472,7 @@ export function DomainWorkspace({
 
   const allSessions = spaceData?.sessions || [];
   const visibleMemory = overview.memory_entries.filter(item =>
-    item.layer === "personal" || item.layer === "project" || belongsToSpace(item));
+    item.context_space_id ? belongsToSpace(item) : item.layer === "personal" || item.layer === "project" || belongsToSpace(item));
   const activeChatTurn = latestChatTurn(messages, activeSession?.runs || []);
   const toggleDiscussion = () => {
     const next = !discussionOpen;
@@ -1422,6 +1502,7 @@ export function DomainWorkspace({
       version: planning ? planningVersionId : undefined,
       material: undefined,
       path: undefined,
+      nodeRevision: undefined, practiceSession: undefined, position: undefined,
     });
   };
 
@@ -1475,6 +1556,8 @@ export function DomainWorkspace({
         </nav>, historyHost)}
       <section className={`domain-primary ${mode === "work" ? "work-primary" : ""}`}
         aria-label={mode === "work" ? "主工作区" : undefined}>
+        {resumeWriter.error && <p role="status">{resumeWriter.error}</p>}
+        {resumeWriter.pendingConfirmation && <button type="button" onClick={() => void resumeWriter.retry()}>确认原续学位置</button>}
       {navigationRestoreError ? <><PageIntro eyebrow="导航" title="无法打开此页面" /><p role="alert" className="error-text">{navigationRestoreError}</p><button onClick={() => locationCallback.current?.({node: undefined, version: undefined, session: undefined, tab: mode === "work" ? "session" : "map"})}>{mode === "work" ? "返回工作区" : "返回能力地图"}</button></> : sessionRoutePending ? <p role="status">正在校验并恢复会话…</p> : <>
       {mode === "work" && <header className="work-primary-toolbar">
         <div><span className="eyebrow">WORK · {space.name}</span><h1>{activeSession ? sessionTitle(activeSession.session) : "开始工作"}</h1></div>
@@ -1516,6 +1599,13 @@ export function DomainWorkspace({
 
       {tab === "overview" && learningEnabled && (
         <LearningOverview
+          onResume={target => {
+            if (confirmWorkspaceDrafts() && nodeLeaveGuard.current()) locationCallback.current?.({
+              ...target, node: target.node, version: target.version, nodeRevision: target.nodeRevision,
+              session: target.session, practice: target.practice, practiceSession: target.practiceSession,
+              material: target.material, position: target.position, path: undefined,
+            });
+          }}
           project={project}
           space={space}
           graph={graph}
@@ -1527,7 +1617,7 @@ export function DomainWorkspace({
           onContinueSession={(sessionId) => void loadSession(sessionId, false)}
           onOpenMaterial={(material, path) => void openMaterial(material, path)}
           onOpenPractice={(practice) => {
-            if (practice) setSelectedPracticeId(practice.id);
+            if (practice) {setSelectedPracticeId(practice.id); void resumeWriter.write({kind: "practice", practice_id: practice.id});}
             selectTab("practice");
           }}
         />
@@ -1560,13 +1650,17 @@ export function DomainWorkspace({
           openExercise={openNodeExercise}
           practiceRuns={overview.runs}
           activePracticeId={initialPracticeId}
+          initialMaterialId={initialMaterialId}
+          initialReadingLocator={initialResumeLocator?.kind !== "practice" ? initialResumeLocator : undefined}
           practiceContent={nodePracticeError ? <p role="alert" className="error-text">{nodePracticeError}</p> : nodeInteractivePractice ? <>
             <button className="quiet" onClick={() => {
               if (!confirmWorkspaceDrafts()) return;
               setSelectedPracticeId("");
-              locationCallback.current?.({practice: undefined});
+              locationCallback.current?.({practice: undefined, practiceSession: undefined, position: undefined});
             }}>返回节点练习列表</button>
-            <PracticeWorkspace practice={nodeInteractivePractice} watchRun={watchRun} openRun={openRun} onDirtyChange={setInteractionDirty} />
+            <PracticeWorkspace practice={nodeInteractivePractice} watchRun={watchRun} openRun={openRun} onDirtyChange={setInteractionDirty}
+              initialSessionId={initialPracticeSessionId} initialPosition={initialResumeLocator?.kind === "practice" ? initialResumeLocator : undefined}
+              onSessionChange={id => locationCallback.current?.({practiceSession: id})} />
           </> : undefined}
           onSend={sendNodeMessage}
           onLeave={closeNodeLearning}
@@ -1879,7 +1973,10 @@ export function DomainWorkspace({
                         if (!confirmWorkspaceDrafts()) return;
                         if (practiceDraftDirty && !window.confirm("回答尚未保存，切换练习会放弃修改。确定继续吗？")) return;
                         setSelectedPracticeId(item.id);
-                        locationCallback.current?.({node: undefined, version: undefined, session: undefined, tab: "practice", practice: item.id});
+                        locationCallback.current?.({node: undefined, nodeRevision: undefined, version: undefined,
+                          session: undefined, practiceSession: undefined, material: undefined, position: undefined,
+                          path: undefined, tab: "practice", practice: item.id});
+                        void resumeWriter.write({kind: "practice", practice_id: item.id});
                         setRevealedSolution("");
                       }}
                     >
@@ -1893,7 +1990,9 @@ export function DomainWorkspace({
                 </p>
               )}
               {initialPracticeId && spaceData && !selectedPractice && <p role="alert" className="error-text">练习不存在或不属于当前 Space，无法恢复。请选择当前 Space 的练习。</p>}
-              {selectedPractice?.interaction_config ? <PracticeWorkspace practice={selectedPractice} watchRun={watchRun} openRun={openRun} onDirtyChange={setInteractionDirty} /> : selectedPractice && (
+              {selectedPractice?.interaction_config ? <PracticeWorkspace practice={selectedPractice} watchRun={watchRun} openRun={openRun} onDirtyChange={setInteractionDirty}
+                initialSessionId={initialPracticeSessionId} initialPosition={initialResumeLocator?.kind === "practice" ? initialResumeLocator : undefined}
+                onSessionChange={id => locationCallback.current?.({practiceSession: id})} /> : selectedPractice && (
                 <div className="practice-editor">
                   <h3>{selectedPractice.title}</h3>
                   {selectedPractice.node_focus && <button className="quiet" onClick={() => {
@@ -2033,7 +2132,9 @@ export function DomainWorkspace({
         <div className="domain-columns">
           <div className="domain-main-column">
             <Panel title="上传资料库">
-              <MaterialLibraryPanel spaceId={space.id} />
+              <MaterialLibraryPanel spaceId={space.id} initialMaterialId={initialMaterialId}
+                initialDiscussionSessionId={initialMaterialId ? initialSessionId : undefined}
+                initialLocator={initialResumeLocator?.kind !== "practice" ? initialResumeLocator : undefined} />
             </Panel>
             <Panel title="导入本地项目快照">
               <form
@@ -2270,7 +2371,13 @@ export function DomainWorkspace({
             </Panel>
           </aside>}
           <section className="domain-main-column">
-            {activeSession ? (
+            {mode === "learning" && activeSession?.session.activity_target ? <LearningActivityPanel
+              key={activeSession.session.learning_activity_id || activeSession.session.id} spaceId={space.id}
+              target={activeSession.session.activity_target} selectedSessionId={activeSession.session.id}
+              title={sessionTitle(activeSession.session)} watchRun={watchRun}
+              practice={activeSession.session.activity_target.kind === "practice"}
+              leaveGuard={nodeLeaveGuard}
+              onSessionChange={id => void loadSession(id, false, false, true)} /> : activeSession ? (
               <Panel
                 className="assistant-panel"
                 title={sessionTitle(activeSession.session)}
@@ -2323,6 +2430,9 @@ export function DomainWorkspace({
                           <p>{message.content}</p>
                         )}
                       </div>
+                      <ReferenceChips references={message.source_references || []} spaceId={space.id} />
+                      {message.future_context?.available === false && <p className="fine-print">此回答保留供历史查看；来源已失效或无法核实，将不用于后续请求。</p>}
+                      {mode === "learning" && <MemoryConfirmation session={activeSession.session} message={message} />}
                       {activeChatTurn.message?.id === message.id && activeChatTurn.run && (
                         <ChatRunStatus
                           run={activeChatTurn.run}
@@ -2363,6 +2473,8 @@ export function DomainWorkspace({
                   onSubmit={(event) => void sendMessage(event)}
                 >
                   <ReferenceChips references={references} onRemove={removeReference} disabled={mainSending} />
+                   <ReferenceContext sessionId={activeSession.session.id} spaceId={space.id} refreshKey={`${referencesRevision}:${messages.length}:${referencePlanCounter}`}
+                    disabled={mainSending || activeSession.session.status !== "active"} onSelection={setReferenceSelection} />
                   <Field label={mode === "work" ? "和 Work Agent 讨论" : "给当前导师留言"}>
                     <textarea
                       rows={3}
@@ -2797,6 +2909,14 @@ export function DomainWorkspace({
           <div className="domain-columns">
           <div className="domain-main-column">
             <Panel title="待确认记忆">
+              <MemoryWriteNotice pending={memoryWrites.pending} onRetry={async () => {
+                const key = memoryWrites.pending?.key;
+                const saved = await mutate(memoryWrites.retry, "原提交已确认");
+                if (saved && key === "create") setMemoryContent("");
+                if (saved && key?.startsWith("edit:")) setMemoryEdit(current => {
+                  const next = {...current}; delete next[key.slice(5)]; return next;
+                });
+              }} />
               <button type="button" disabled={busy} onClick={() => void toggleProjectPicker("memory")}>
                 {projectPicker.memory ? "仅看当前 Space" : "从本项目选择"}
               </button>
@@ -2805,16 +2925,22 @@ export function DomainWorkspace({
                 className="domain-inline-form"
                 onSubmit={(event) => void createMemory(event)}
               >
-                <Field label="项目记忆候选">
+                <Field label="记忆范围">
+                  <select value={memoryScope} disabled={memoryWrites.locked} onChange={event => setMemoryScope(event.target.value as typeof memoryScope)}>
+                    <option value="project">项目</option><option value="topic">本主题</option>
+                  </select>
+                </Field>
+                <Field label="记忆候选">
                   <input
                     value={memoryContent}
+                    disabled={memoryWrites.locked}
                     onChange={(event) => setMemoryContent(event.target.value)}
                     placeholder="例如：当前优先掌握 FastAPI 依赖注入"
                   />
                 </Field>
                 <button
                   className="primary"
-                  disabled={busy || !memoryContent.trim()}
+                  disabled={busy || memoryWrites.blocked("create") || !memoryContent.trim()}
                 >
                   提交候选
                 </button>
@@ -2828,9 +2954,11 @@ export function DomainWorkspace({
                     <div className="row-actions">
                       <button
                         className="primary"
+                        disabled={busy || memoryWrites.blocked(`confirm:${item.id}`)}
                         onClick={() =>
                           void mutate(
-                            () => domainApi.decideMemory(item.id, "confirm"),
+                            () => memoryWrites.submit(`confirm:${item.id}`, {expected_revision: item.revision},
+                              (data, request_id) => domainApi.decideMemory(item.id, {...data, request_id, decision: "confirm"})),
                             "记忆已确认",
                           )
                         }
@@ -2838,9 +2966,11 @@ export function DomainWorkspace({
                         确认进入长期记忆
                       </button>
                       <button
+                        disabled={busy || memoryWrites.blocked(`reject:${item.id}`)}
                         onClick={() =>
                           void mutate(
-                            () => domainApi.decideMemory(item.id, "reject"),
+                            () => memoryWrites.submit(`reject:${item.id}`, {expected_revision: item.revision},
+                              (data, request_id) => domainApi.decideMemory(item.id, {...data, request_id, decision: "reject"})),
                             "候选已拒绝",
                           )
                         }
@@ -2858,41 +2988,42 @@ export function DomainWorkspace({
               {visibleMemory.map((item) => (
                 <article className="memory-row" key={item.id}>
                   <div className="row-between">
-                    <Badge status={item.layer} />
+                    <Badge status={item.context_space_id ? "本主题" : item.layer} />
                     <span className="fine-print">{item.source}</span>
                   </div>
                   <textarea
-                    value={memoryEdit[item.id] ?? item.content}
+                    value={memoryEdit[item.id]?.content ?? item.content}
+                    disabled={memoryWrites.locked || item.source_available === false}
                     onChange={(event) =>
                       setMemoryEdit((current) => ({
                         ...current,
-                        [item.id]: event.target.value,
+                        [item.id]: {content: event.target.value, revision: current[item.id]?.revision ?? item.revision},
                       }))
                     }
                   />
                   <div className="row-actions">
                     <button
-                      onClick={() =>
-                        void mutate(
-                          () =>
-                            domainApi.updateMemory(
-                              item.id,
-                              memoryEdit[item.id] ?? item.content,
-                            ),
-                          "记忆已更新",
-                        )
-                      }
+                      disabled={busy || memoryWrites.blocked(`edit:${item.id}`) || item.source_available === false}
+                      onClick={async () => {
+                        const draft = memoryEdit[item.id] ?? item;
+                        const saved = await mutate(() => memoryWrites.submit(`edit:${item.id}`,
+                          {content: draft.content, expected_revision: draft.revision},
+                          (data, request_id) => domainApi.updateMemory(item.id, {...data, request_id})), "记忆已更新");
+                        if (saved) setMemoryEdit(current => {const next = {...current}; delete next[item.id]; return next;});
+                      }}
                     >
                       保存修改
                     </button>
                     <button
                       className="danger"
+                      disabled={busy || memoryWrites.blocked(`delete:${item.id}`)}
                       onClick={() => {
                         if (
-                          window.confirm("删除此记忆？其内容及历史会被清除。")
+                          memoryWrites.pending?.key === `delete:${item.id}` || window.confirm("删除此记忆？其内容及历史会被清除。")
                         )
                           void mutate(
-                            () => domainApi.deleteMemory(item.id),
+                            () => memoryWrites.submit(`delete:${item.id}`, {expected_revision: item.revision},
+                              (data, request_id) => domainApi.deleteMemory(item.id, {...data, request_id})),
                             "记忆已删除",
                           );
                       }}
@@ -2900,6 +3031,8 @@ export function DomainWorkspace({
                       删除
                     </button>
                   </div>
+                  {item.source_available === false && <p className="fine-print">来源已不可用。</p>}
+                  <MemoryAudit memoryId={item.id} />
                 </article>
               ))}
               {!visibleMemory.length && (

@@ -167,10 +167,11 @@ async def test_foreign_workspace_domain_reads_and_writes_are_rejected(business_c
     assert (await business_client.get(f"/projects/{foreign_ids['project']}/memory-candidates")).status_code == 404
     assert (await business_client.get(f"/projects/{foreign_ids['project']}/memory")).status_code == 404
     assert (await business_client.post(f"/memory-candidates/{foreign_ids['candidate']}/decision",
-                                       json={"decision": "confirm"})).status_code == 404
+                                       json={"decision": "confirm", "expected_revision": 1, "request_id": "foreign"})).status_code == 404
     assert (await business_client.patch(f"/memory/{foreign_ids['memory']}",
-                                        json={"content": "forged"})).status_code == 404
-    assert (await business_client.delete(f"/memory/{foreign_ids['memory']}")).status_code == 404
+                                        json={"content": "forged", "expected_revision": 1, "request_id": "foreign"})).status_code == 404
+    assert (await business_client.delete(f"/memory/{foreign_ids['memory']}",
+                                         params={"expected_revision": 1, "request_id": "foreign"})).status_code == 404
     assert (await business_client.post(f"/projects/{foreign_ids['project']}/navigator",
                                        json={"request_id": "foreign"})).status_code == 404
     assert (await business_client.get(f"/projects/{foreign_ids['project']}/navigator")).status_code == 404
@@ -179,24 +180,27 @@ async def test_foreign_workspace_domain_reads_and_writes_are_rejected(business_c
 async def test_memory_requires_confirmation_and_delete_scrubs_retained_content(business_client):
     first, second = await project(business_client), await project(business_client, "Second")
     pending = await business_client.post(f"/projects/{first['id']}/memory-candidates", json={
-        "layer": "project", "content": "Project memory",
+        "layer": "project", "content": "Project memory", "request_id": "project-memory",
     })
     personal = await business_client.post(f"/projects/{first['id']}/memory-candidates", json={
-        "layer": "personal", "content": "User prefers examples",
+        "layer": "personal", "content": "User prefers examples", "request_id": "personal-memory",
     })
     assert pending.status_code == personal.status_code == 201
     assert (await business_client.get(f"/projects/{first['id']}/memory")).json() == []
     for candidate in (pending.json(), personal.json()):
-        decision = await business_client.post(f"/memory-candidates/{candidate['id']}/decision", json={"decision": "confirm"})
+        body = {"decision": "confirm", "expected_revision": candidate["revision"], "request_id": candidate["id"]}
+        decision = await business_client.post(f"/memory-candidates/{candidate['id']}/decision", json=body)
         assert decision.status_code == 200 and decision.json()["status"] == "confirmed"
-        retry = await business_client.post(f"/memory-candidates/{candidate['id']}/decision", json={"decision": "confirm"})
+        retry = await business_client.post(f"/memory-candidates/{candidate['id']}/decision", json=body)
         assert retry.status_code == 200
     visible = (await business_client.get(f"/projects/{second['id']}/memory")).json()
     assert [row["content"] for row in visible] == ["User prefers examples"]
     memory_id = visible[0]["id"]
-    edited = await business_client.patch(f"/memory/{memory_id}", json={"content": "Give concrete examples"})
+    edited = await business_client.patch(f"/memory/{memory_id}", json={
+        "content": "Give concrete examples", "expected_revision": visible[0]["revision"], "request_id": "edit-personal"})
     assert edited.status_code == 200 and len(edited.json()["history"]) == 1
-    assert (await business_client.delete(f"/memory/{memory_id}")).status_code == 204
+    assert (await business_client.delete(f"/memory/{memory_id}", params={
+        "expected_revision": edited.json()["revision"], "request_id": "revoke-personal"})).status_code == 204
     async with business_client.business_db.session() as session:
         row = await session.get(MemoryEntry, memory_id)
         assert row.deleted and row.content == "" and row.history == [] and row.origin == {}

@@ -9,7 +9,7 @@ from sqlalchemy import func, select
 from src.errors import AppError
 from src.identity.service import ensure_identity
 from src.lifecycle.access import require_run_access, visible_content
-from src.memory.service import confirmed_for_project
+from src.memory.service import strip_memory_arrays, validate_frozen_memory
 from src.model_gateway.service import Gateway, response_text
 from src.models import (
     Artifact,
@@ -220,6 +220,14 @@ async def model_input(worker, run: ExecutionRun) -> dict:
         project = await session.get(Project, run.project_id)
         if not project:
             raise AppError("NOT_FOUND", "Run project is unavailable.", 404)
+        if run.kind == "chat":
+            from src.agents.chat_context import chat_payload
+
+            frozen = await session.get(ContextSnapshot, run.context_snapshot_id)
+            if frozen is None:
+                raise AppError("CONTEXT_UNAVAILABLE", "The chat snapshot is unavailable.", 409)
+            return await chat_payload(session, frozen, trigger_message_id=(run.input_data or {}).get("message_id"),
+                                      data_dir=getattr(worker, "data_dir", None))
         snapshot = await _snapshot_context(session, run)
         if snapshot.get("source_references"):
             from src.materials.references import revalidate_frozen_source_references
@@ -229,32 +237,33 @@ async def model_input(worker, run: ExecutionRun) -> dict:
                 references=snapshot["source_references"], data_dir=getattr(worker, "data_dir", None),
             )
         focus = snapshot.get("focus") or {}
-        memories = await confirmed_for_project(session, project.id, session_id=run.session_id,
-                                               node_id=focus.get("node_id"))
+        memories = await validate_frozen_memory(session, snapshot, project_id=project.id,
+                                               session_id=run.session_id, node_id=focus.get("node_id"),
+                                               space_id=(snapshot.get("space") or {}).get("id"),
+                                               data_dir=getattr(worker, "data_dir", None))
+        snapshot = strip_memory_arrays(snapshot)
+        snapshot["confirmed_memory"] = memories
         context = {
             "project": {"id": project.id, "title": project.title, "goal": project.goal,
                         "stage": project.stage},
             "frozen_context": snapshot,
-            "confirmed_memory": [{"layer": item.layer, "content": item.content,
-                                  "origin": item.origin} for item in memories],
+            "confirmed_memory": memories,
         }
         inputs = []
-        data = run.input_data or {}
+        data = strip_memory_arrays(run.input_data or {})
         if run.kind == "chat":
             theme = await session.get(Session, run.session_id)
             if not theme or theme.project_id != run.project_id:
                 raise AppError("CONTEXT_UNAVAILABLE", "Chat Session is unavailable.", 404)
-            rows = list(await session.scalars(select(Message).where(
-                Message.session_id == theme.id).order_by(Message.seq)))
-            trigger_id = data.get("message_id")
-            if trigger_id:
-                trigger_index = next((i for i, message in enumerate(rows)
-                                      if message.id == trigger_id and message.role == "user"), None)
-                if trigger_index is None:
-                    raise AppError("CONTEXT_UNAVAILABLE", "The triggering message is unavailable.", 404)
-                rows = rows[:trigger_index + 1]
-            inputs.extend({"role": row.role, "content": row.content}
-                          for row in rows if row.role in {"user", "assistant"})
+            from src.agents.dependencies import conversation_input
+
+            frozen = await session.get(ContextSnapshot, run.context_snapshot_id)
+            history, coverage = await conversation_input(
+                session, frozen, trigger_message_id=data.get("message_id"),
+                data_dir=getattr(worker, "data_dir", None),
+            )
+            context["history_coverage"] = coverage
+            inputs.extend(history)
         elif run.kind == "hint":
             practice = await session.get(Practice, data.get("practice_id"))
             if not practice or practice.project_id != run.project_id:

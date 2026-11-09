@@ -124,5 +124,32 @@ async def rename_session(session, item: Session, title, expected_revision):
 
 async def session_value(session, item):
     """One read-only Session projection for create, detail, list and metadata edits."""
+    from src.learning.activities import activity_session_metadata
+
     lifecycle = await state_value(session, item)
-    return {**serialize(item), "lifecycle_state": lifecycle["state"], "lifecycle_revision": lifecycle["revision"]}
+    return {**serialize(item), "lifecycle_state": lifecycle["state"], "lifecycle_revision": lifecycle["revision"],
+            **await activity_session_metadata(session, item)}
+
+
+async def resume_session_transition(session, item, expected_revision):
+    """Validate and resume inside the caller's transaction; never selects a pointer."""
+    from src.content_sharing import require_owned_space
+    from src.lifecycle.access import require_content_access
+
+    await require_owned_space(session, item.space_id, active=True)
+    await require_content_access(session, "session", item, action="write")
+    if item.learning_activity_id:
+        from src.learning.activities import validate_target
+        from src.models.learning_activity import LearningActivity
+
+        activity = await session.get(LearningActivity, item.learning_activity_id)
+        space = await require_owned_space(session, item.space_id, active=True)
+        if not activity or activity.project_id != item.project_id or activity.space_id != item.space_id:
+            raise AppError("ACTIVITY_SESSION_MISMATCH", "Activity binding is unavailable.", 409)
+        await validate_target(session, space, activity.canonical_target, reference=True)
+    if item.status == "completed":
+        raise AppError("SESSION_COMPLETED", "Completed sessions remain read-only.", 409)
+    if item.revision != expected_revision:
+        raise AppError("VERSION_CONFLICT", "Session changed in another view.", 409)
+    item.status = "active"
+    item.revision += 1

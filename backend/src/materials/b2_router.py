@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import Field
 from sqlalchemy import func, select
 from starlette.concurrency import run_in_threadpool
@@ -363,6 +363,22 @@ async def get_parse_result(material_id: str, result_id: str, session: SessionDep
     data_dir = Path(material.snapshot_path).parents[2]
     body = await run_in_threadpool(library.read_parse_result_file, data_dir, result)
     return {"result": access.parse_result_value(result), "body": body}
+
+
+@router.get("/materials/{material_id}/parse-results/{result_id}/assets/{asset_id}")
+async def get_parse_asset(material_id: str, result_id: str, asset_id: str, session: SessionDep,
+                          space_id: str | None = None) -> Response:
+    material = await require_entity(session, Material, material_id)
+    document, _space = await access.require_uploaded_read(session, material, space_id=space_id)
+    result = await require_entity(session, MaterialParseResult, result_id)
+    if result.material_id != material.id:
+        raise AppError("NOT_FOUND", "Parse result was not found.", 404)
+    data_dir = Path(material.snapshot_path).parents[2]
+    data, mime = await run_in_threadpool(library.read_parse_asset, data_dir, document, material, result, asset_id)
+    return Response(data, media_type=mime, headers={
+        "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+    })
 
 
 @router.post("/materials/{material_id}/parse", status_code=201)

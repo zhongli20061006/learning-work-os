@@ -2,15 +2,16 @@
 import hashlib
 from copy import deepcopy
 
-from fastapi import APIRouter
-from sqlalchemy import select, update
+from fastapi import APIRouter, Request
+from sqlalchemy import func, select, update
 
 from src.agents.registry import resolve_agent
 from src.dependencies import SessionDep
 from src.errors import AppError
-from src.lifecycle.access import require_content_access, require_run_access
+from src.lifecycle.access import public_message, require_content_access, require_run_access
 from src.models import (
     ExecutionRun,
+    Message,
     PracticeAttempt,
     PracticeEditProposal,
     PracticeInteractionConfig,
@@ -128,6 +129,9 @@ async def put_workspace(practice_id: str, payload: SaveWorkspace, session: Sessi
     expect_revision(current, payload.expected_revision)
     state = validate_state(definition, payload.state)
     result = await save_state(session, practice.id, current, state)
+    from src.learning.resume import checkpoint_practice_save
+
+    await checkpoint_practice_save(session, practice, result["revision"], state, payload.resume_file_id)
     await session.commit()
     return result
 
@@ -169,15 +173,47 @@ async def check_step(practice_id: str, payload: CheckStep, session: SessionDep):
 
 
 @router.post("/practices/{practice_id}/assist", status_code=201)
-async def assist(practice_id: str, payload: AssistInput, session: SessionDep):
-    practice = await require_practice(session, practice_id, active=True)
+async def assist(practice_id: str, payload: AssistInput, request: Request, session: SessionDep):
+    practice = await require_practice(session, practice_id)
     await lock_project(session, practice.project_id)
-    practice, config, definition = await interaction(session, practice_id, active=True)
-    request = {"practice_id": practice.id, **payload.model_dump(exclude={"request_id"})}
-    previous = await existing_request(session, practice.project_id, "practice_assist", payload.request_id, request)
+    request_data = {"practice_id": practice.id, **payload.model_dump(exclude={"request_id"}, exclude_none=True)}
+    previous = await existing_request(session, practice.project_id, "practice_assist", payload.request_id, request_data)
     if previous:
         await require_run_access(session, previous)
-        return serialize(previous)
+        if not previous.session_id:
+            return serialize(previous)
+        from src.learning.activities import activity_session_metadata
+        from src.sessions.router import _composer_state
+
+        theme = await session.get(Session, previous.session_id)
+        message_id = previous.input_data.get("message_id")
+        message = await session.get(Message, message_id) if message_id else None
+        if (not theme or theme.project_id != practice.project_id or theme.space_id != practice.space_id
+                or not message or message.session_id != theme.id or message.run_id != previous.id
+                or message.context_snapshot_id != previous.context_snapshot_id or message.role != "user"):
+            raise AppError("CONTEXT_UNAVAILABLE", "Practice conversation identity is unavailable.", 409)
+        metadata = await activity_session_metadata(session, theme)
+        # A retry acknowledges the original submission but projects the current
+        # composer, including edits made since submission; it never clears again.
+        return {**serialize(previous), "message": await public_message(session, message), "session_revision": theme.revision,
+                "activity_revision": metadata["activity_revision"], "draft_cleared": False,
+                "draft_state": await _composer_state(session, theme.id)}
+    practice, config, definition = await interaction(session, practice_id, active=True)
+    if not payload.session_id or payload.expected_session_revision is None or payload.expected_activity_revision is None:
+        raise AppError("SESSION_ACTIVITY_REQUIRED", "请先显式开始此练习讨论，再提交协作请求。", 409)
+    from src.learning.activities import require_current_session
+    from src.models.learning_activity import LearningActivity
+
+    theme = await session.get(Session, payload.session_id)
+    if not theme or theme.project_id != practice.project_id or theme.space_id != practice.space_id:
+        raise AppError("CONTEXT_UNAVAILABLE", "Practice Session is unavailable.", 404)
+    activity = await session.get(LearningActivity, theme.learning_activity_id) if theme.learning_activity_id else None
+    if (not activity or activity.kind != "practice"
+            or activity.canonical_target.get("practice_id") != practice.id):
+        raise AppError("SESSION_ACTIVITY_REQUIRED", "请显式选择此练习的准确讨论。", 409)
+    await require_current_session(session, theme, payload.expected_activity_revision)
+    if theme.revision != payload.expected_session_revision:
+        raise AppError("VERSION_CONFLICT", "讨论已变化，请保留问题并重新读取。", 409)
     current = await workspace(session, practice.id, definition)
     expect_revision(current, payload.expected_revision)
     step = next((s for s in definition.steps if s.id == payload.step_id), None)
@@ -185,14 +221,85 @@ async def assist(practice_id: str, payload: AssistInput, session: SessionDep):
         raise AppError("INPUT_INVALID", "AI context must be a current step and its file.", 422)
     if payload.selected_text and (not payload.file_id or payload.selected_text not in current["state"]["files"][payload.file_id]):
         raise AppError("INPUT_INVALID", "Selected text does not belong to this saved file.", 422)
-    snapshot = await freeze_review_context(session, practice)
+    from pathlib import Path
+
+    from src.materials.reference_context import resolve_reference_context
+    from src.memory.audit import record_retrieval
+    from src.memory.retrieval import memory_fields, retrieve
+    from src.sessions.router import (
+        _composer_row,
+        _composer_state,
+        _reference_allowance,
+        _references_revision,
+        _references_row,
+    )
+
+    data_dir = Path(request.app.state.settings.data_dir)
+    allowance, _ = await _reference_allowance(session, theme, data_dir)
+    resolution = await resolve_reference_context(session, theme, data_dir=data_dir,
+        explicit_references=payload.source_references, plan_token=payload.reference_plan_token,
+        selected_keys=payload.selected_reference_keys, expected_policy_revision=payload.reference_policy_revision,
+        reference_budget_bytes=allowance)
+    snapshot = await freeze_review_context(session, practice, theme.id)
     snapshot.source = "practice_assist"
-    snapshot.resolved_context = {**snapshot.resolved_context, "interaction": {"definition": config.definition, "workspace": current, "request": request}}
+    snapshot.resolved_context = {**snapshot.resolved_context, "interaction": {"definition": config.definition, "workspace": current, "request": request_data},
+                                 "source_references": resolution.source_references, "reference_plan": resolution.reference_plan}
+    from src.agents.dependencies import freeze_conversation, snapshot_material_ids
+
+    question = payload.question.strip() or {"hint": "请给我提示", "explain": "请解释当前步骤",
+                                           "suggest_change": "请提出修改建议"}[payload.action]
+    node_id = (snapshot.resolved_context.get("node") or {}).get("node_id")
+    if node_id:
+        snapshot.focus = {**snapshot.focus, "node_id": node_id}
+    memories, coverage = await retrieve(session, data_dir, payload.question, project_id=practice.project_id,
+                                       space_id=practice.space_id, session_id=theme.id, node_id=node_id,
+                                       allow_personal=False)
+    fields = memory_fields(memories)
+    conversation = await freeze_conversation(session, session_id=theme.id, project_id=practice.project_id, data_dir=data_dir)
+    snapshot.resolved_context = {**snapshot.resolved_context, **fields, "memory_coverage": coverage,
+        "conversation_context": conversation, "source_dependencies": {"version": 1,
+            "material_ids": sorted(snapshot_material_ids(snapshot.resolved_context) | set(conversation["material_ids"])),
+            "memory_refs": [*fields["memory_refs"], *conversation["memory_refs"]], "snapshot_ids": conversation["snapshot_ids"]}}
+    seq = int(await session.scalar(select(func.coalesce(func.max(Message.seq), 0)).where(
+        Message.session_id == theme.id)) or 0) + 1
+    message = Message(session_id=theme.id, seq=seq, context_snapshot_id=snapshot.id,
+                      request_id=payload.request_id, role="user", content=question)
+    session.add(message)
+    await session.flush()
     agent = await resolve_agent(session, "tutor")
     run = await create_run(session, practice.project_id, "practice_assist", {"practice_id": practice.id,
-        "request_id": payload.request_id, "request": request}, context_snapshot_id=snapshot.id, agent_definition_id=agent.id)
+        "request_id": payload.request_id, "request": request_data, "message_id": message.id},
+        session_id=theme.id, context_snapshot_id=snapshot.id, agent_definition_id=agent.id)
+    message.run_id = run.id
+    await record_retrieval(session, run, snapshot)
+    from src.model_gateway.service import preflight_budget
+    from src.runtime.practice_interaction_handler import assist_payload
+
+    budget = await preflight_budget(session, "practice_assist", await assist_payload(
+        session, snapshot, run, data_dir=data_dir))
+    if not budget["allowed"]:
+        raise AppError("REFERENCE_CONFIRMATION_REQUIRED", "完整练习上下文超过预算，请减少引用或问题后重新确认。", 409)
+    draft_cleared = False
+    if payload.expected_draft_revision is not None:
+        draft = await _composer_row(session, theme.id)
+        if (draft.revision if draft else 0) == payload.expected_draft_revision:
+            if draft:
+                draft.content = ""
+                draft.revision += 1
+            draft_cleared = True
+    if payload.expected_references_revision is not None:
+        refs = await _references_row(session, theme.id)
+        if refs and _references_revision(refs) == payload.expected_references_revision:
+            refs.content = "[]"
+            refs.revision += 1
+    theme.revision += 1
+    from src.learning.resume import checkpoint_discussion
+
+    await checkpoint_discussion(session, theme)
     await session.commit()
-    return serialize(run)
+    return {**serialize(run), "message": await public_message(session, message), "session_revision": theme.revision,
+            "activity_revision": payload.expected_activity_revision, "draft_cleared": draft_cleared,
+            "draft_state": await _composer_state(session, theme.id)}
 
 
 async def create_interactive_review(session, practice, payload):

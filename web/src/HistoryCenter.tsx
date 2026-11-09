@@ -34,6 +34,8 @@ function toRoute(target: HistoryTarget | undefined): PageRoute | undefined {
       project: target.project_id || undefined,
       space: target.space_id || undefined,
       session: target.session_id || undefined,
+      practiceSession: target.practice_session_id || undefined,
+      nodeRevision: target.node_revision_id || undefined,
       node: target.node_id || undefined,
       version: target.graph_version_id || undefined,
       practice: target.practice_id || undefined,
@@ -246,6 +248,7 @@ export function HistoryCenter({
               <>
                 <div className="eyebrow">{kindNames[selected.type]}</div>
                 <h3>{selected.type.endsWith("session") || selected.type === "session" ? readableSessionTitle(selected.title, selected.created_at) : selected.title}</h3>
+                {selected.source_unavailable_reason && <p role="status">原学习来源已失效或归属有冲突，可查看保留的项目级记录。</p>}
                 <dl className="history-detail-list">
                   <div><dt>状态</dt><dd><Badge status={selected.status} /></dd></div>
                   <div><dt>来源</dt><dd>{selected.origin.label}</dd></div>

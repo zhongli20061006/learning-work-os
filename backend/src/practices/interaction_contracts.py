@@ -3,6 +3,7 @@ from typing import Any, Literal
 
 from pydantic import Field, StrictInt, model_validator
 
+from src.materials.references import SourceReferenceInput
 from src.projects.service import InputModel
 
 
@@ -103,6 +104,7 @@ class WorkspaceState(InputModel):
 
 
 class SaveWorkspace(InputModel):
+    resume_file_id: str | None = Field(default=None, min_length=1, max_length=100)
     expected_revision: StrictInt = Field(ge=0)
     state: WorkspaceState
 
@@ -128,6 +130,15 @@ class AssistInput(InputModel):
     selected_text: str = Field(default="", max_length=10000)
     question: str = Field(default="", max_length=5000)
     request_id: str = Field(min_length=1, max_length=100)
+    session_id: str | None = None
+    expected_session_revision: StrictInt | None = Field(default=None, ge=1)
+    expected_activity_revision: StrictInt | None = Field(default=None, ge=0)
+    expected_draft_revision: StrictInt | None = Field(default=None, ge=0)
+    expected_references_revision: StrictInt | None = Field(default=None, ge=0)
+    source_references: list[SourceReferenceInput] | None = Field(default=None, max_length=8)
+    reference_plan_token: str | None = Field(default=None, max_length=64)
+    selected_reference_keys: list[str] | None = Field(default=None, max_length=10_000)
+    reference_policy_revision: StrictInt | None = Field(default=None, ge=0)
 
 
 class Change(InputModel):

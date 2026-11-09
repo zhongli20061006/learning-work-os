@@ -1,3 +1,5 @@
+import {MemoryConfirmation} from "./memory/MemoryConfirmation";
+import type {ReadingLocator} from "./learning/resumeApi";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { ApiError } from "./api";
 import { domainApi } from "./domainApi";
@@ -20,6 +22,8 @@ import type {
 } from "./domainTypes";
 import type { Run, RuntimeStatus, SourceReference, SourceReferenceInput } from "./types";
 import { ReferenceChips } from "./materials/ReferenceChips";
+import {LearningActivityPanel} from "./learning/ActivityDiscussion";
+import {ReferenceContext, prepareReferenceSelection, type ReferenceSelection} from "./materials/referenceContext";
 import { referenceInput } from "./materials/references";
 import { Badge, Field, Panel, humanError, time } from "./ui";
 import type { Action } from "./ui";
@@ -91,12 +95,15 @@ export function LearningNode(
     practiceRuns: Run[];
     practiceContent?: ReactNode;
     activePracticeId?: string;
+    initialMaterialId?: string;
+    initialReadingLocator?: ReadingLocator;
     onSend: (
       content: string,
       requestId: string,
       expectedDraftRevision?: number,
       sourceReferences?: SourceReferenceInput[],
       expectedReferencesRevision?: number,
+      referenceSelection?: ReferenceSelection,
     ) => Promise<{
       message: SessionMessage;
       run: Run | null;
@@ -134,6 +141,7 @@ export function LearningNode(
   const [notes, setNotes] = useState("");
   const [saving, setSaving] = useState(false);
   const [referenceDraftUpdate, setReferenceDraftUpdate] = useState<{sessionId: string; draft: Draft; focusTutor?: boolean}>();
+  const [activityTutorSessionId, setActivityTutorSessionId] = useState<string>();
   const tutorLeaveGuard = useRef<() => boolean>(() => true);
   const savedNotes = useRef({notes: "", level: node.mastery.level});
   const notesDirty = Boolean(mastery) && (notes !== savedNotes.current.notes || level !== savedNotes.current.level);
@@ -208,19 +216,24 @@ export function LearningNode(
   };
 
   const latest = mastery?.assessments[0];
-  const tutorSessionId = session && !binding && !busy && focusMatchesNode(session.focus, version, node) &&
+  const legacyTutorSessionId = session && !binding && !busy && focusMatchesNode(session.focus, version, node) &&
     session.session.status === "active" && session.session.lifecycle_state !== "archived" &&
     session.session.lifecycle_state !== "redacted" ? session.session.id : undefined;
+  const legacyTutor = Boolean(session && !session.session.learning_activity_id);
+  const tutorSessionId = legacyTutor ? legacyTutorSessionId : activityTutorSessionId;
 
   return (
     <LearningWorkspace nodeId={node.node_id} title={node.title} onLeave={onLeave} activePracticeId={props.activePracticeId}
       activateTutorRequest={referenceDraftUpdate?.focusTutor && referenceDraftUpdate.sessionId === tutorSessionId
         ? referenceDraftUpdate : undefined}
-      resources={(selectedId, onSelect) => <NodeResourcePanel nodeId={node.node_id} spaceId={props.spaceId}
-        selectedId={selectedId} onSelect={onSelect}
+      resources={(selectedId, onSelect, controls) => <NodeResourcePanel nodeId={node.node_id} spaceId={props.spaceId}
+        initialMaterialId={props.initialMaterialId} initialLocator={props.initialReadingLocator}
+        nodeTarget={{kind: "node", graph_version_id: version.id, node_id: node.node_id, node_revision_id: node.node_revision_id}}
+        selectedId={selectedId} onSelect={onSelect} managementOpen={controls.managementOpen}
+        onManagementOpenChange={controls.onManagementOpenChange} focusReading={controls.focusReading}
         tutorSessionId={tutorSessionId} tutorBusy={binding || busy}
         onReferencesSaved={(sessionId, draft, focusTutor) => setReferenceDraftUpdate({sessionId, draft, focusTutor})} />}
-      tutor={<NodeTutorPane
+      tutor={legacyTutor ? <NodeTutorPane
         key={session?.session.id || "unbound"}
         nodeTitle={node.title}
         session={session}
@@ -233,7 +246,10 @@ export function LearningNode(
         leaveGuard={tutorLeaveGuard}
         onStartDiscussion={onStartDiscussion}
         referenceDraftUpdate={referenceDraftUpdate}
-      />}
+      /> : <LearningActivityPanel spaceId={spaceId} target={{kind: "node", graph_version_id: version.id,
+        node_id: node.node_id, node_revision_id: node.node_revision_id}} title={`${node.title} · 节点导师`}
+        selectedSessionId={session?.session.id}
+        watchRun={watchRun} onWritableSession={setActivityTutorSessionId} referenceDraftUpdate={referenceDraftUpdate} leaveGuard={tutorLeaveGuard} />}
       notes={<>
       <Panel
         title="当前节点目标"
@@ -327,7 +343,8 @@ export function LearningNode(
       </Panel>
 
       </>}
-      practice={props.practiceContent || <Panel title="在练习中应用" className="node-practice">
+      practice={props.practiceContent}
+      practiceEntry={<Panel title="在练习中应用" className="node-practice">
         <div className="node-content">
           {practices.length ? (
             <div className="record-list">
@@ -388,6 +405,7 @@ function NodeTutorPane({
     expectedDraftRevision?: number,
     sourceReferences?: SourceReferenceInput[],
     expectedReferencesRevision?: number,
+    referenceSelection?: ReferenceSelection,
   ) => Promise<{
     message: SessionMessage;
     run: Run | null;
@@ -404,6 +422,8 @@ function NodeTutorPane({
   const [draftDirty, setDraftDirty] = useState(false);
   const [references, setReferences] = useState<SourceReference[]>([]);
   const [referencesRevision, setReferencesRevision] = useState(0);
+  const [referenceSelection, setReferenceSelection] = useState<ReferenceSelection>();
+  const [referencePlanCounter, setReferencePlanCounter] = useState(0);
   const currentReferencesRevision = useRef(0);
   currentReferencesRevision.current = referencesRevision;
   const localDraftEdited = useRef(false);
@@ -417,7 +437,7 @@ function NodeTutorPane({
   const currentDraft = useRef({sessionId, composer});
   currentDraft.current = {sessionId, composer};
   const attempted = useRef<{sessionId: string; content: string; requestId: string; expectedDraftRevision?: number;
-    sourceReferences?: SourceReferenceInput[]; expectedReferencesRevision?: number} | undefined>(undefined);
+    sourceReferences?: SourceReferenceInput[]; expectedReferencesRevision?: number; referenceSelection?: ReferenceSelection} | undefined>(undefined);
   useEffect(() => {
     if (!leaveGuard) return;
     leaveGuard.current = () => !sending && !pendingSaves.current && (composer === savedComposer.current || window.confirm("节点讨论草稿尚未保存，离开会放弃修改。确定继续吗？"));
@@ -545,11 +565,12 @@ function NodeTutorPane({
           sessionId, content: question, requestId: crypto.randomUUID(), expectedDraftRevision,
           sourceReferences: references.length ? references.map(referenceInput) : undefined,
           expectedReferencesRevision: references.length || referencesRevision > 0 ? referencesRevision : undefined,
+          referenceSelection: await prepareReferenceSelection(sessionId, referenceSelection),
         };
         attempted.current = request;
       }
       const reply = await onSend(request.content, request.requestId, request.expectedDraftRevision,
-        request.sourceReferences, request.expectedReferencesRevision);
+        request.sourceReferences, request.expectedReferencesRevision, request.referenceSelection);
       if (reply) {
         attempted.current = undefined;
         setSubmissionState(undefined);
@@ -565,6 +586,7 @@ function NodeTutorPane({
         if (reply.run) watchRun?.(reply.run);
       } else setSubmissionState("uncertain");
     } catch (failure) {
+      setReferencePlanCounter(value => value + 1);
       const rejected = failure instanceof ApiError && failure.status >= 400 && failure.status < 500;
       if (rejected) attempted.current = undefined;
       setSubmissionState(rejected ? undefined : "uncertain");
@@ -602,6 +624,8 @@ function NodeTutorPane({
                   <strong>{message.role === "user" ? "你" : "AI 导师"}</strong>
                   <span>{time(message.created_at)}</span>
                 </div>
+                <ReferenceChips references={message.source_references || []} spaceId={session.session.space_id} />
+                {message.future_context?.available === false && <p className="fine-print">此回答保留供历史查看；来源已失效或无法核实，将不用于后续请求。</p>}
                 <div className="domain-message-body">
                   {message.role === "assistant" ? (
                     <Markdown>{message.content}</Markdown>
@@ -609,6 +633,7 @@ function NodeTutorPane({
                     <p className="pre-wrap">{message.content}</p>
                   )}
                 </div>
+                <MemoryConfirmation session={session.session} message={message} />
                 {activeChatTurn.message?.id === message.id && activeChatTurn.run && (
                   <ChatRunStatus
                     run={activeChatTurn.run}
@@ -644,6 +669,8 @@ function NodeTutorPane({
           </div>
           <form className="composer-form" onSubmit={(event) => void send(event)}>
             <ReferenceChips references={references} onRemove={removeReference} disabled={binding || sending} />
+            <ReferenceContext sessionId={sessionId} spaceId={session.session.space_id} refreshKey={`${referencesRevision}:${messages.length}:${referencePlanCounter}`}
+              disabled={binding || sending || session.session.status !== "active"} onSelection={setReferenceSelection} />
             <Field label="给当前导师留言">
               <textarea
                 ref={composerRef}

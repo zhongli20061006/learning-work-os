@@ -11,7 +11,7 @@ from src.agents.registry import resolve_agent
 from src.content_sharing import require_owned_space, retain_content
 from src.dependencies import SessionDep
 from src.errors import AppError
-from src.identity.service import ensure_identity
+from src.identity.service import ensure_identity, get_default_workspace
 from src.learning.planning_contracts import (
     PlanningCandidate,
     PlanningDecision,
@@ -39,8 +39,8 @@ router = APIRouter(tags=["learning"])
 
 async def _graph(session, graph_id, *, write=False):
     graph = await session.get(LearningGraph, graph_id)
-    _, workspace = await ensure_identity(session)
-    if not graph or graph.workspace_id != workspace.id or not graph.space_id:
+    workspace = (await ensure_identity(session))[1] if write else await get_default_workspace(session)
+    if not graph or not workspace or graph.workspace_id != workspace.id or not graph.space_id:
         raise AppError("NOT_FOUND", "Learning planning graph was not found.", 404)
     space = await require_owned_space(session, graph.space_id, active=write)
     await require_content_access(session, "graph", graph, action="write" if write else "read")
@@ -249,7 +249,7 @@ async def save_candidate(graph_id: str, payload: PlanningCandidate, session: Ses
     return await _pack(session, graph, refs)
 
 
-async def resolve_planning_context(session, theme):
+async def resolve_planning_context(session, theme, *, write=True):
     """Return trusted selected content; caller focus and JSON never supply graph data."""
     binding = await session.get(LearningPlanSession, theme.id)
     if not binding:
@@ -258,7 +258,7 @@ async def resolve_planning_context(session, theme):
     workspace = await session.get(LearningPlanWorkspace, graph.id)
     if not workspace or workspace.session_id != theme.id:
         raise AppError("PLANNING_CONFLICT", "此讨论已是历史；请在当前规划讨论中继续。", 409)
-    await _theme(session, workspace, graph, write=True)
+    await _theme(session, workspace, graph, write=write)
     _check(workspace, graph, workspace.revision)
     from src.learning.router import _version_detail
     candidate = await _version(session, graph, workspace.candidate_version_id, reference=True)

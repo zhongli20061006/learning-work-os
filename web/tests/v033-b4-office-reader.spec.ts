@@ -1,7 +1,17 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator } from "@playwright/test";
 import { buildOfficeDocument, startReaderWorker } from "./document-helpers";
 import { describeReference, referenceInput } from "../src/materials/references";
 import type { SourceReference } from "../src/types";
+
+async function selectWordBlock(reader: Locator, block: number) {
+  await reader.locator(`[data-block-id="${block}"] [data-source-text]`).first().evaluate(element => {
+    const range=document.createRange(); range.selectNodeContents(element);
+    const selection=window.getSelection(); selection?.removeAllRanges(); selection?.addRange(range);
+    element.dispatchEvent(new MouseEvent("mouseup",{bubbles:true}));
+    document.dispatchEvent(new Event("selectionchange"));
+  });
+  await reader.getByRole("button",{name:"引用选文",exact:true}).click();
+}
 
 test("Office 引用重发保留判别定位并显示格式标签", () => {
   for (const [kind, locator, label] of [
@@ -60,11 +70,12 @@ test("03-C 页面解析立即显示正文，连续插入引用并从讨论发送
     const library = page.getByRole("region", { name: "上传资料库", exact: true });
     await library.locator(".material-library-list").getByRole("button", { name: /notes\.docx/ }).click();
     await library.getByRole("button", {name: "解析资料", exact: true}).click();
-    const reader = library.getByLabel("Word 正文块");
+    const reader = library.getByLabel("Word 连续正文", {exact:true});
     await expect(reader).toBeVisible({timeout: 20_000});
     await expect(reader.getByText("正文第一段，包含可引用的文字。")).toBeVisible();
+    await expect.poll(() => reader.getByRole("img").first().evaluate(image => (image as HTMLImageElement).naturalWidth)).toBe(8);
 
-    await reader.getByRole("button", { name: "引用此段" }).nth(1).click();
+    await selectWordBlock(reader, 2);
     const picker = library.getByRole("region", { name: "引用到讨论", exact: true });
     await expect(picker).toBeVisible();
     await picker.getByLabel("选择目标讨论").selectOption(session.session.id);
@@ -85,7 +96,7 @@ test("03-C 页面解析立即显示正文，连续插入引用并从讨论发送
     expect(draft.references[0].source_text).toContain("正文第一段");
 
     // Existing verified locators contain server-only fields and must be projected before inserting again.
-    await reader.getByRole("button", {name: "引用此段"}).first().click();
+    await selectWordBlock(reader, 1);
     await picker.getByRole("button", {name: "写入该讨论草稿"}).click();
     await expect.poll(async () => (await (await request.get(
       `/api/v1/sessions/${session.session.id}/drafts/message_composer/default`)).json()).references.length).toBe(2);
@@ -93,7 +104,7 @@ test("03-C 页面解析立即显示正文，连续插入引用并从讨论发送
     const discussion = new URLSearchParams({view: "learning", project: project.id, space: space.id,
       tab: "session", session: session.session.id});
     await page.goto(`/?${discussion}#access=${encodeURIComponent(token)}`);
-    await expect(page.getByLabel("已引用资料", {exact: true})).toContainText("文段 2");
+    await expect(page.locator(".composer-form > .source-chips")).toContainText("文段 2");
     await page.getByLabel("给当前导师留言").fill("请解释这两段");
     const sentResponse = page.waitForResponse(response => response.request().method() === "POST" &&
       response.url().endsWith(`/sessions/${session.session.id}/messages`));
@@ -146,15 +157,19 @@ test("节点资料插入同步到已挂载 Tutor 并保留正文后随首轮发�
     await expect(composer).toBeEditable();
     await composer.fill("保留我正在编辑的问题");
     const library = page.getByRole("region", {name: "上传资料库", exact: true});
-    await library.locator(".material-library-list").getByRole("button", {name: /node\.docx/}).click();
-    await library.getByLabel("Word 正文块").getByRole("button", {name: "引用此段"}).nth(1).click();
+
+    await selectWordBlock(library.getByLabel("Word 连续正文", {exact:true}), 2);
     const picker = library.getByRole("region", {name: "引用到讨论", exact: true});
     await expect.soft(picker.getByLabel("选择目标讨论")).toHaveValue("");
     await picker.getByLabel("选择目标讨论").selectOption(session.id);
     await picker.getByRole("button", {name: "写入该讨论草稿"}).click();
-    await expect(page.getByLabel("已引用资料", {exact: true})).toContainText("文段 2");
+    await expect(page.locator(".composer-form > .source-chips")).toContainText("文段 2");
     await expect(composer).toHaveValue("保留我正在编辑的问题");
+    const savedQuestion = page.waitForResponse(item => item.request().method() === "PUT" &&
+      item.url().endsWith(`/sessions/${session.id}/drafts/message_composer/default`));
     await composer.fill("插入引用后继续编辑的问题");
+    expect((await savedQuestion).ok()).toBeTruthy();
+    await page.evaluate(() => new Promise(requestAnimationFrame));
     const response = page.waitForResponse(item => item.request().method() === "POST" &&
       item.url().endsWith(`/sessions/${session.id}/messages`));
     await page.getByRole("button", {name: "发送", exact: true}).click();

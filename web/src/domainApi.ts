@@ -40,6 +40,10 @@ import type {
   Material,
   MemoryCandidate,
   MemoryEntry,
+  MemoryCandidateInput,
+  MemoryWriteMeta,
+  MemoryConfirmationInput,
+  MemoryAuditPage,
 } from "./types";
 const id = encodeURIComponent;
 const sharingPaths: Record<SharedContentKind, string> = {
@@ -240,6 +244,7 @@ export const domainApi = {
     expected_draft_revision?: number,
     source_references?: SourceReferenceInput[],
     expected_references_revision?: number,
+    activity?: {expected_activity_revision?: number; reference_plan_token?: string; selected_reference_keys?: string[]; reference_policy_revision?: number},
   ) =>
     request<{
       message: SessionMessage;
@@ -254,6 +259,7 @@ export const domainApi = {
         request_id,
         expected_session_revision: session.revision,
         expected_draft_revision,
+        ...activity,
         ...(source_references && source_references.length ? {source_references} : {}),
         ...(expected_references_revision === undefined ? {} : {expected_references_revision}),
       },
@@ -465,28 +471,27 @@ export const domainApi = {
     request<MemoryCandidate[]>(`/projects/${id(projectId)}/memory-candidates`),
   createMemoryCandidate: (
     projectId: string,
-    data: {
-      layer: "personal" | "project" | "session" | "learning";
-      content: string;
-      session_id?: string;
-      node_id?: string;
-    },
+    data: MemoryCandidateInput,
   ) =>
     request<MemoryCandidate>(
       `/projects/${id(projectId)}/memory-candidates`,
       "POST",
       data,
     ),
-  decideMemory: (candidateId: string, decision: "confirm" | "reject") =>
+  decideMemory: (candidateId: string, data: MemoryWriteMeta & {decision: "confirm" | "reject"}) =>
     request<MemoryCandidate>(
       `/memory-candidates/${id(candidateId)}/decision`,
       "POST",
-      { decision },
+      data,
     ),
-  updateMemory: (memoryId: string, content: string) =>
-    request<MemoryEntry>(`/memory/${id(memoryId)}`, "PATCH", { content }),
-  deleteMemory: (memoryId: string) =>
-    request<void>(`/memory/${id(memoryId)}`, "DELETE"),
+  updateMemory: (memoryId: string, data: MemoryWriteMeta & {content: string}) =>
+    request<MemoryEntry>(`/memory/${id(memoryId)}`, "PATCH", data),
+  deleteMemory: (memoryId: string, data: MemoryWriteMeta) =>
+    request<void>(`/memory/${id(memoryId)}?expected_revision=${data.expected_revision}&request_id=${id(data.request_id)}`, "DELETE"),
+  confirmMemory: (sessionId: string, data: MemoryConfirmationInput) =>
+    request<MemoryEntry>(`/sessions/${id(sessionId)}/memory-confirmations`, "POST", data),
+  memoryAudit: (memoryId: string, cursor?: string) =>
+    request<MemoryAuditPage>(`/memory/${id(memoryId)}/audit?limit=20${cursor ? `&cursor=${id(cursor)}` : ""}`),
   navigator: (projectId: string) =>
     request<NavigatorResult>(`/projects/${id(projectId)}/navigator`),
   requestNavigator: (

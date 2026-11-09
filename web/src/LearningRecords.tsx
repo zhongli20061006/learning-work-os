@@ -21,6 +21,6 @@ export function LearningRecords({
       </div>
     </header>
     <HistoryCenter projectId={projectId} spaceId={spaceId} onNavigate={onNavigate} onOpenRun={onOpenRun} />
-    <p className="fine-print">此处显示已实现的会话、Task、Run 与成果投影。完整练习证据聚合、服务端续学和后台摘要仍由后续批次负责，不在此伪造。</p>
+    <p className="fine-print">记录保留原活动、讨论和运行来源。打开历史只读查看；续学位置由主动阅读、讨论或保存练习推进。</p>
   </section>;
 }

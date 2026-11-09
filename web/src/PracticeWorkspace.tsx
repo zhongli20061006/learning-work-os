@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError } from "./api";
+import {domainApi} from "./domainApi";
+import {ActivityDiscussion} from "./learning/ActivityDiscussion";
+import {useLearningActivity} from "./learning/useLearningActivity";
+import type {PracticeLocator} from "./learning/resumeApi";
+import {ReferenceContext, prepareReferenceSelection, type ReferenceSelection} from "./materials/referenceContext";
 import type { Practice, PracticeAttempt } from "./domainTypes";
 import type { Run } from "./types";
 import { humanError, time } from "./ui";
@@ -16,6 +21,9 @@ export interface PracticeWorkspaceProps {
   openRun: (run: Run | string) => void;
   onDirtyChange?: (dirty: boolean) => void;
   readOnly?: boolean;
+  initialSessionId?: string;
+  initialPosition?: PracticeLocator;
+  onSessionChange?: (id: string) => void;
 }
 const serialize = (state: PracticeWorkspaceState) => JSON.stringify(state);
 const stepLabel = { choice_prediction: "预测选择", step_lab: "分步操作", code_task: "代码修改" };
@@ -36,7 +44,14 @@ function InteractionRun({ id, openRun, onFinished }: { id: string; openRun: Prac
 
 export function PracticeWorkspace(props: PracticeWorkspaceProps) { return <Workspace key={props.practice.id} {...props} />; }
 
-function Workspace({ practice, watchRun, openRun, onDirtyChange, readOnly = false }: PracticeWorkspaceProps) {
+function Workspace({ practice, watchRun, openRun, onDirtyChange, readOnly = false, initialSessionId, initialPosition, onSessionChange }: PracticeWorkspaceProps) {
+  const activity = useLearningActivity(practice.space_id, {kind: "practice", practice_id: practice.id}, initialSessionId);
+  useEffect(() => {
+    if (!activity.loading && activity.selected && activity.selected.id !== initialSessionId)
+      onSessionChange?.(activity.selected.id);
+  }, [activity.loading, activity.selected?.id, initialSessionId]);
+  const [referenceSelection, setReferenceSelection] = useState<ReferenceSelection>();
+  const [referenceCounter, setReferenceCounter] = useState(0);
   const [interaction, setInteraction] = useState<PracticeInteraction | null>(null);
   const [state, setState] = useState<PracticeWorkspaceState | null>(null);
   const [revision, setRevision] = useState(0);
@@ -46,7 +61,15 @@ function Workspace({ practice, watchRun, openRun, onDirtyChange, readOnly = fals
   const [loadCounter, setLoadCounter] = useState(0);
   const [busy, setBusy] = useState(false);
   const [question, setQuestion] = useState("");
+  const [questionLoading, setQuestionLoading] = useState(false);
+  const questionRef = useRef(""); questionRef.current = question;
+  const questionDraft = useRef<{id: string; revision: number; saved: string; referencesRevision: number} | undefined>(undefined);
+  const selectedQuestionSession = useRef(activity.selected?.id); selectedQuestionSession.current = activity.selected?.id;
+  const questionFlight = useRef<Promise<void> | null>(null);
+  const questionEpoch = useRef(0);
+  const localQuestions = useRef(new Map<string, string>());
   const [activeFileId, setActiveFileId] = useState("");
+  const activeFile = useRef(""); activeFile.current = activeFileId;
   const [editorVisited, setEditorVisited] = useState(false);
   const [selection, setSelection] = useState({ fileId: "", text: "" });
   const [runId, setRunId] = useState("");
@@ -58,8 +81,46 @@ function Workspace({ practice, watchRun, openRun, onDirtyChange, readOnly = fals
   const savedText = useRef("");
   const blocked = useRef(false);
   const inFlight = useRef<Promise<boolean> | null>(null);
+
+  async function saveQuestion() {
+    if (questionFlight.current) await questionFlight.current;
+    const draft = questionDraft.current;
+    if (!draft || draft.id !== activity.selected?.id) throw new Error("请等待练习问题草稿载入。");
+    const submitted = questionRef.current;
+    localQuestions.current.set(draft.id, submitted);
+    if (submitted !== draft.saved) {
+      const operation = (async () => {
+        const reply = await domainApi.saveDraft(draft.id, "message_composer", "default", submitted, draft.revision);
+        draft.revision = reply.revision; draft.saved = reply.content;
+      })();
+      questionFlight.current = operation;
+      try {await operation;} finally {if (questionFlight.current === operation) questionFlight.current = null;}
+    }
+    return draft;
+  }
+  useEffect(() => {
+    const id = activity.selected?.id; const ticket = ++questionEpoch.current;
+    questionDraft.current = undefined; setQuestionLoading(Boolean(id));
+    setQuestion(id ? localQuestions.current.get(id) || "" : "");
+    if (!id) return;
+    void domainApi.draft(id, "message_composer", "default").then(draft => {
+      if (ticket !== questionEpoch.current) return;
+      questionDraft.current = {id, revision: draft.revision, saved: draft.content, referencesRevision: draft.references_revision || 0};
+      setQuestion(localQuestions.current.get(id) ?? draft.content); setQuestionLoading(false);
+    }).catch(failure => {if (ticket === questionEpoch.current) {setError(humanError(failure)); setQuestionLoading(false);}});
+    return () => {questionEpoch.current++;};
+  }, [activity.selected?.id]);
+  useEffect(() => {
+    const id = activity.selected?.id;
+    if (questionDraft.current?.id !== id) return;
+    if (id && !questionLoading) localQuestions.current.set(id, question);
+    if (!id || questionLoading || !activity.canSend || readOnly || questionDraft.current?.saved === question) return;
+    const timer = window.setTimeout(() => {void saveQuestion().then(() => setReferenceCounter(value => value + 1))
+      .catch(failure => setError(`问题草稿未保存，本地输入保留。${humanError(failure)}`));}, 650);
+    return () => window.clearTimeout(timer);
+  }, [question, questionLoading, activity.selected?.id, activity.canSend, readOnly]);
   const actionInFlight = useRef(false);
-  const unresolvedAction = useRef<{ key: string; requestId: string } | null>(null);
+  const unresolvedAction = useRef<{ key: string; requestId: string; binding?: Parameters<typeof practiceInteractionApi.assist>[8] } | null>(null);
   const decisionRequests = useRef(new Map<string, { revision: number; verdict: "accept" | "reject"; requestId: string }>());
   const [uncertain, setUncertain] = useState(false);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
@@ -68,9 +129,13 @@ function Workspace({ practice, watchRun, openRun, onDirtyChange, readOnly = fals
     setError("");
     void Promise.all([practiceInteractionApi.interaction(practice.id, controller.signal), practiceInteractionApi.workspace(practice.id, controller.signal), practiceInteractionApi.attempts(practice.id, controller.signal)]).then(([definition, snapshot, previous]) => {
       if (controller.signal.aborted) return;
-      setInteraction(definition); setState(snapshot.state); stateRef.current = snapshot.state;
-      revisionRef.current = snapshot.revision; setRevision(snapshot.revision); savedText.current = serialize(snapshot.state); setDirty(false);
-      setActiveFileId(definition.definition.steps.find(step => step.id === snapshot.state.active_step_id)?.file_ids[0] || definition.definition.files[0]?.id || "");
+      if (initialPosition && ((initialPosition.step_id && !definition.definition.steps.some(step => step.id === initialPosition.step_id)) ||
+          (initialPosition.file_id && !definition.definition.files.some(file => file.id === initialPosition.file_id)) ||
+          initialPosition.workspace_revision > snapshot.revision)) throw new Error("原练习位置已不可恢复。");
+      const restored = initialPosition?.step_id ? {...snapshot.state, active_step_id: initialPosition.step_id} : snapshot.state;
+      setInteraction(definition); setState(restored); stateRef.current = restored;
+      revisionRef.current = snapshot.revision; setRevision(snapshot.revision); savedText.current = serialize(restored); setDirty(false);
+      setActiveFileId(initialPosition?.file_id || definition.definition.steps.find(step => step.id === restored.active_step_id)?.file_ids[0] || definition.definition.files[0]?.id || "");
       setEditorVisited(Boolean(definition.definition.steps.find(step => step.id === snapshot.state.active_step_id)?.file_ids.length));
       setAttempts(previous);
       const pending = previous.find(attempt => ["queued", "running"].includes(attempt.status));
@@ -105,7 +170,7 @@ function Workspace({ practice, watchRun, openRun, onDirtyChange, readOnly = fals
     setSaving(true); setError("");
     const operation = (async () => {
       try {
-        const reply = await practiceInteractionApi.save(practice.id, revisionRef.current, submitted);
+        const reply = await practiceInteractionApi.save(practice.id, revisionRef.current, submitted, activeFile.current || undefined);
         if (!alive.current) return false;
         revisionRef.current = reply.revision; setRevision(reply.revision);
         savedText.current = serialize(reply.state);
@@ -141,10 +206,11 @@ function Workspace({ practice, watchRun, openRun, onDirtyChange, readOnly = fals
       const step = interaction.definition.steps.find(item => item.id === snapshot.active_step_id);
       if (!step) return;
       const submittedQuestion = question;
-      const key = JSON.stringify({ kind, revision: revisionRef.current, step: step.id, question: submittedQuestion, selection });
+      const fileId = step.file_ids.includes(activeFileId) ? activeFileId : null;
+      const key = JSON.stringify({ kind, revision: revisionRef.current, session: activity.selected?.id, step: step.id, fileId, question: submittedQuestion, selection });
       if (unresolvedAction.current && unresolvedAction.current.key !== key) { setError("上次请求的结果尚未确认。请先从运行记录核对，或使用原输入确认请求。"); return; }
       const requestId = unresolvedAction.current?.requestId || crypto.randomUUID();
-      unresolvedAction.current = { key, requestId };
+      unresolvedAction.current ??= { key, requestId };
       if (kind === "check") {
         const response = step.kind === "code_task" ? step.file_ids.map(id => snapshot.files[id] || "").join("\n") : snapshot.responses[step.id] ?? (step.kind === "step_lab" ? [] : "");
         await practiceInteractionApi.check(practice.id, revisionRef.current, step.id, response, requestId);
@@ -153,13 +219,33 @@ function Workspace({ practice, watchRun, openRun, onDirtyChange, readOnly = fals
         const reply = await practiceInteractionApi.review(practice.id, revisionRef.current, requestId);
         if (alive.current) { setRunId(reply.run.id); watchRun(reply.run); refreshRecords(); }
       } else {
-        const fileId = step.file_ids.includes(activeFileId) ? activeFileId : null;
-        const reply = await practiceInteractionApi.assist(practice.id, revisionRef.current, step.id, kind, fileId, selection.fileId === fileId ? selection.text : "", submittedQuestion, requestId);
-        if (alive.current) { setRunId(reply.id); watchRun(reply); setQuestion(current => current === submittedQuestion ? "" : current); }
+        if (!activity.canSend || !activity.selected || !referenceSelection) {setError("请先显式开始或继续当前练习讨论，并确认引用预算。"); unresolvedAction.current = null; return;}
+        const savedQuestion = unresolvedAction.current?.binding ? undefined : await saveQuestion();
+        const freshSelection = unresolvedAction.current?.binding ? referenceSelection :
+          await prepareReferenceSelection(activity.selected.id, referenceSelection);
+        const binding = unresolvedAction.current?.binding || {
+          session_id: activity.selected.id, expected_session_revision: activity.selected.revision,
+          expected_activity_revision: activity.state!.revision, ...freshSelection,
+          expected_draft_revision: savedQuestion?.revision,
+          expected_references_revision: savedQuestion?.referencesRevision,
+        };
+        unresolvedAction.current = {key, requestId, binding};
+        const reply = await practiceInteractionApi.assist(practice.id, revisionRef.current, step.id, kind, fileId, selection.fileId === fileId ? selection.text : "", submittedQuestion, requestId, binding);
+        if (alive.current && selectedQuestionSession.current === binding.session_id) {
+          setRunId(reply.id); watchRun(reply);
+          if (reply.draft_state && questionDraft.current?.id === binding.session_id) {
+            questionDraft.current.revision = reply.draft_state.revision;
+            questionDraft.current.saved = reply.draft_state.content;
+            questionDraft.current.referencesRevision = reply.draft_state.references_revision || 0;
+          }
+          setQuestion(current => current === submittedQuestion ? reply.draft_state?.content || "" : current);
+          setReferenceCounter(value => value + 1); await activity.refresh();
+        }
       }
       unresolvedAction.current = null; setUncertain(decisionRequests.current.size > 0);
     } catch (failure) {
       if (failure instanceof ApiError && failure.status < 500) unresolvedAction.current = null;
+      if (failure instanceof ApiError && ["REFERENCE_CONFIRMATION_REQUIRED", "REFERENCE_SET_CHANGED"].includes(failure.code)) setReferenceCounter(value => value + 1);
       if (alive.current) { setUncertain(Boolean(unresolvedAction.current) || decisionRequests.current.size > 0); setError(humanError(failure)); }
     } finally { actionInFlight.current = false; if (alive.current) setBusy(false); }
   }
@@ -221,9 +307,12 @@ function Workspace({ practice, watchRun, openRun, onDirtyChange, readOnly = fals
       <p className="fine-print">检查仅对照题目规则；AI 点评是独立运行记录。均不执行程序，不自动改变掌握度。</p>
       <section className="practice-check-history" aria-label="步骤检查记录"><h3>步骤检查记录</h3>{interaction.checks.length ? interaction.checks.map(check => <article key={check.id}><strong>{check.passed ? "已满足步骤规则" : "尚未满足步骤规则"}</strong><span> · {check.step_id} · 修订 {check.workspace_revision}</span><p>{check.message}</p></article>) : <p className="fine-print">尚无检查记录。</p>}</section>
     </main><aside className="practice-ai-panel" aria-label="AI 练习协作"><h3>围绕当前步骤提问</h3>
+      <ActivityDiscussion activity={activity} spaceId={practice.space_id} title="练习持续讨论" watchRun={watchRun} practice />
+      {activity.selected && <ReferenceContext key={activity.selected.id} sessionId={activity.selected.id} spaceId={practice.space_id} refreshKey={referenceCounter}
+        disabled={readOnly || busy || !activity.canSend} onSelection={setReferenceSelection} />}
       {selection.text && <details open><summary>选中片段 · {selection.text.length} 字符</summary><pre>{selection.text}</pre></details>}
-      <label>练习问题<textarea value={question} readOnly={readOnly} onChange={event => setQuestion(event.target.value)} placeholder="写下哪里不理解；也可先选中一段代码" maxLength={4000} /></label>
-      <div className="practice-action-row"><button type="button" disabled={readOnly || busy} onClick={() => void action("explain")}>解释这一步</button><button type="button" disabled={readOnly || busy} onClick={() => void action("hint")}>给我提示</button><button type="button" disabled={readOnly || busy || !stepFiles.length} onClick={() => void action("suggest_change")}>建议修改</button></div>
+      <label>练习问题<textarea value={question} readOnly={readOnly || !activity.canSend || questionLoading} onChange={event => setQuestion(event.target.value)} placeholder="写下哪里不理解；也可先选中一段代码" maxLength={4000} /></label>
+      <div className="practice-action-row"><button type="button" disabled={readOnly || busy || !activity.canSend || !referenceSelection} onClick={() => void action("explain")}>解释这一步</button><button type="button" disabled={readOnly || busy || !activity.canSend || !referenceSelection} onClick={() => void action("hint")}>给我提示</button><button type="button" disabled={readOnly || busy || !activity.canSend || !referenceSelection || !stepFiles.length} onClick={() => void action("suggest_change")}>建议修改</button></div>
       {uncertain && <div className="fine-print"><p>请求结果尚未确认；保持原输入重试会复用请求 ID。请先核对运行记录，避免重复费用。</p>{unresolvedAction.current && <button type="button" onClick={() => { unresolvedAction.current = null; setUncertain(decisionRequests.current.size > 0); setError(""); }}>已核对上次运行，允许新请求</button>}</div>}
       {runId && <InteractionRun key={runId} id={runId} openRun={openRun} onFinished={refreshRecords} />}
       <section aria-label="代码修改建议"><h3>修改建议 · 审阅后接受</h3>{interaction.proposals.length ? interaction.proposals.map(proposal => {

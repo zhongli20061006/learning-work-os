@@ -9,6 +9,7 @@ from typing import Any
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.agents.dependencies import run_material_ids
 from src.content_sharing import require_owned_project, require_owned_space
 from src.errors import AppError
 from src.lifecycle.access import content_source_sessions, is_automatic_chat_answer
@@ -173,6 +174,9 @@ async def build_impact(
                         blockers.append({"code": "FILE_MISMATCH", "kind": kind, "id": entity.id,
                                          "reason": f"Material snapshot differs from its manifest: {item['safe_path']}"})
             if kind == "run":
+                for material_id in sorted(await run_material_ids(session, entity)):
+                    _edge(edges, "run", entity.id, "references", "material", material_id,
+                          "run.frozen_source_dependencies")
                 run_value = {"run_id": entity.id, "kind": entity.kind, "status": entity.status,
                              "worker_id": entity.worker_id, "approval_status": None}
                 pending = await session.scalar(select(Approval.status).where(Approval.run_id == entity.id, Approval.status == "pending").limit(1))
@@ -328,13 +332,7 @@ async def require_content_idle(session: AsyncSession, kind: str, item, impact: d
         if source_evidence and snapshot:
             linked = linked or any(reference.get("assessment_id") in source_evidence for reference in snapshot.evidence_refs)
         if kind == "material":
-            focus = snapshot.focus if snapshot else {}
-            linked = focus.get("kind") == "material" and focus.get("material_id") == item.id
-            if run.kind in {"explain", "exercise_generate", "proposal"}:
-                linked = linked or run.input_data.get("material_id") == item.id
-            task = await session.get(Task, run.task_id) if run.task_id else None
-            proposal = await session.get(Proposal, task.proposal_id) if task and task.proposal_id else None
-            linked = linked or (proposal and proposal.material_id == item.id)
+            linked = item.id in await run_material_ids(session, run, snapshot)
         if linked:
             related_runs.add(run.id)
         if run.id in related_runs and run.status in ACTIVE_RUN_STATES:

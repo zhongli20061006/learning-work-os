@@ -18,7 +18,7 @@ TASK_ASSOCIATION_REVISION = "20261010_0010_task_associations"
 MASTERY_SCOPE_REVISION = "20261011_0011_mastery_scope"
 PRE_RESOURCE_REVISION = "20261012_0014_content_lifecycle"
 HEAD_REVISION = "20261016_0015_node_resources"
-CURRENT_HEAD_REVISION = "20261025_0018_material_library"
+CURRENT_HEAD_REVISION = "20261105_0024_learning_resume"
 STAMP = "2026-10-09T00:00:00+00:00"
 RETIRED = {"conversation", "roadmap_version", "learning_state", "exercise", "exercise_attempt"}
 

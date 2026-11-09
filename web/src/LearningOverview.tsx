@@ -1,6 +1,8 @@
 ﻿import type { GraphDetail, Practice, Session, Space, SpaceOverview } from "./domainTypes";
 import type { Material, Project } from "./types";
 import { Badge, Empty, Panel, time } from "./ui";
+import {LearningResume} from "./learning/LearningResume";
+import type {PageRoute} from "./navigation";
 
 function sessionLabel(session: Session) {
   if (session.status === "completed") return "已完成，可只读查看";
@@ -20,6 +22,7 @@ export function LearningOverview({
   onContinueSession,
   onOpenMaterial,
   onOpenPractice,
+  onResume,
 }: {
   project: Project;
   space: Space;
@@ -32,6 +35,7 @@ export function LearningOverview({
   onContinueSession: (sessionId: string) => void;
   onOpenMaterial: (material: Material, path: string) => void;
   onOpenPractice: (practice?: Practice) => void;
+  onResume?: (route: PageRoute) => void;
 }) {
   const active = graph?.active_version;
   const recent = [...(spaceData?.sessions || [])]
@@ -54,6 +58,7 @@ export function LearningOverview({
     </header>
 
     <div className="learning-overview-grid">
+      {onResume && <LearningResume projectId={project.id} spaceId={space.id} onOpen={onResume} />}
       <Panel title="当前学习路线">
         {active ? <>
           <div className="row-between"><strong>{graph?.graph.goal || "已启用路线"}</strong><Badge status="confirmed" /></div>

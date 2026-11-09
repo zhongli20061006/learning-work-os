@@ -1,5 +1,37 @@
 # Learning OS v0.3 领域模型真源
 
+## B6-C 续学元数据（2026-11-05）
+
+0024 由 0023 接续。`learning_resume_state` 以 space_id 唯一持有 project_id、target、locator、node_target、分角色 sessions、revision 与 updated_at。目标和讨论角色在服务层核准确归属和版本。`learning_resume_request` 以 Space/request_id 唯一持请求签名与结果修订，近 256 条回执有界保留。正文、答案、草稿及 current 指针仍由原领域持有。新增表有事实时拒绝有损降级。
+
+## B6-B 派生索引与消费记录（2026-11-05）
+
+索引记录记忆 ID、Store 修订/代际、摘要、派生范围及词法 token，文件有独立发布代际。覆盖状态和实际纳入的身份在现有 ContextSnapshot 冻结。消费审计沿 `memory_audit_event` 记录 `validated` 与 `outbound_started`，按 Run 和记忆 ID 幂等，保存版本、范围与摘要。请求级覆盖计数在 RunEvent。应用库 schema 仍为 0023。
+
+## B6-A Store 增量（2026-11-04）
+
+`memory_candidate` 增 revision、context_space_id、source_refs。`memory_entry` 复用 revision，新增主题范围、来源元数据、正文摘要、撤销时间/原因及索引脏标记/代际。主题为 project 层的同项目 Space，旧 NULL 保持。新确认正文由 Entry 持有，确认候选安全投影读取其当前值。撤销清当前及旧正文与关联候选残留，保留稳定身份。`memory_audit_event` 为有界只读元数据，`memory_operation_request` 以 Workspace、操作、request_id 唯一保存签名与结果身份。0023 合成迁移保留旧行/费用，新增事实存在时拒绝有损降级。
+
+## DOCX呈现结构增量（2026-11-01）
+
+无新增领域表或迁移。不可变解析结果的document可带reader_structure_version=1、heading_level、段内inlines、表格cells及assets枚举；旧block_id继续表示该parse_result内的原块身份。资产具有asset_id/父block/inline/hash/MIME/尺寸；data_base64仅存在私有结果，普通读取剥字节，正文和引用不含图片字节。旧结果无元信息时保持可读，不覆盖或自动补解析。布局、阅读位置和专注快照是本地呈现状态，不是Session、Activity或B6续学状态。
+
+## v0.3.3 B5 合并领域增量（2026-11-01；原验收库已0022，待用户验收）
+
+LearningActivity 持有 Project/Space 内四类 canonical target 与稳定身份，唯一(space_id,activity_key)。Session.learning_activity_id 可空；一个活动有多个历史 Session，LearningActivityCurrent 以单调 revision 指定唯一当前轮，复合关系保证指针属于该活动。LearningActivityRequest 保留同 Space 操作/request_id 的签名及原结果身份，重放不重新选择。Node 键含图版本/节点/节点修订；Practice 键仍是保存定义不原地变更的 practice_id；Material 键不混页/块 locator；Exploration 的 UUID 由显式创建分配，标题不作身份。旧 NULL 行不自动认领，Planning 沿原规划模型。
+
+SessionReferenceState 保存 suppressed_keys/revision，SessionReferencePolicyReceipt 保存策略幂等事实，不复制正文。引用最终实际集合仍仅在原 source_references，reference_plan 仅记确认/排除/预算元数据；多个定位片段各自保留、核验和计量。Message 仍唯一由 Session 持有，Practice assist 的 Run 固定 session_id/context_snapshot_id，触发 Message ID 在服务端 input_data.message_id，Message.run_id 闭合归属；入队与完成分别单事务。相同 Session 的 chat/practice_assist 由服务检查及部分唯一索引互斥，旧无绑定 Run/费用/建议不迁移成虚构消息。
+
+准确历史名单、material/memory/evidence 及前文依赖闭包用于未来消费有效性核验，不是 B6 Store/Index/Audit 或检索语料。当前旧无身份记忆先剥离再核实际消费；历史 assistant 若无法证明依赖则保守排除未来输入，历史仍可读。新源码及原持久验收库head=0022；0015正式数据保持不动。验收库经另行明确授权、一致性备份与副本恢复/升级/旧列逐行核验后才由0018升级；旧Session仍NULL，旧记忆revision=1，不将技术接入写成用户验收。
+
+## v0.3.3 B5-A 保护增量（2026-11-01；已纳入统一 B5，原验收库已0022）
+
+MemoryEntry 新增单调 `revision`（初始 1，实际改文/首次撤销递增），ID 保留为撤销事实；Scope 沿 personal/project/session/learning 的既有准确归属，不引入 B6 Store/Index/Audit。冻结引用 `memory_refs` 保留 ID、revision、正文 SHA256 及完整 scope，只有原冻结版本仍有效才可消费，执行时新增记忆不混入。
+
+ContextSnapshot 的原 `source_references` 保存本次最终实际材料引用集合（含经选择的有效继承）；`conversation_context` 固定合法历史消息身份/hash及排除原因，`source_dependencies` 记录材料 ID、记忆版本及历史来源快照根。依赖闭包只用于有效性/撤销核验，不是第二份引用正文、记忆库或 RAG 语料。旧无法证明依赖的 assistant 保留历史展示，退出未来输入；失效来源的多来源答案及后续派生亦退出。completed 写权限由现有生命周期 owner 统一限制，paused 合法草稿不变。
+
+本节对应冻结迁移 `20261101_0019_memory_revision`，统一 B5 源码 head 已推进 0022；0015正式库未升级，原持久验收库已按针对性授权由0018升至0022；合成验证和本轮接入均不代替产品验收。Activity/current、Practice 持续事务与引用继承 UI 已随 B5-B/C/D 接入，合同见上节。
+
 2026-10-31 修复事实：冻结引用调用前重新验证同一原件与同一不可变结果，current 推进不使仍合法的旧冻结结果失效，也不允许偷偷换成 current。PDF 截断状态是 partial，不代表完整读取；资源限制不可证明为 unsupported。XLSX 数字 0 与布尔 False 是有效内容，只有 None 表示空值；公式缓存缺失仍与空值分别表达。
 
 ## v0.3.3 03-B 资料引用与集合版本（2026-10-30；技术完成，待统一验收）

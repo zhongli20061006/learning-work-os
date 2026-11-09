@@ -5,14 +5,18 @@ import type { Draft, LearningNodeResource } from "./domainTypes";
 import type { Material, NodeMaterialLink } from "./types";
 import { humanError } from "./ui";
 import { MaterialLibraryPanel } from "./MaterialLibraryPanel";
+import type {ReadingLocator} from "./learning/resumeApi";
+import type {ActivityTarget} from "./learning/activityApi";
 
 import { learningResourceTarget } from "./learningResources";
 
-export function NodeResourcePanel({nodeId, spaceId, selectedId, onSelect, onReferencesSaved, tutorSessionId, tutorBusy}: {
+export function NodeResourcePanel({nodeId, spaceId, selectedId, onSelect, onReferencesSaved, tutorSessionId, tutorBusy, managementOpen, onManagementOpenChange, focusReading, initialMaterialId, initialLocator, nodeTarget}: {
   nodeId: string; spaceId: string; selectedId: string; onSelect: (id: string) => void;
-  tutorSessionId?: string; tutorBusy?: boolean;
+  tutorSessionId?: string; tutorBusy?: boolean; managementOpen: boolean; focusReading?: boolean; onManagementOpenChange: (open: boolean) => void;
   onReferencesSaved?: (sessionId: string, draft: Draft, focusTutor?: boolean) => void;
+  initialMaterialId?: string; initialLocator?: ReadingLocator; nodeTarget?: Extract<ActivityTarget, {kind: "node"}>;
 }) {
+  const [showLink, setShowLink] = useState(false);
   const [resources, setResources] = useState<LearningNodeResource[]>([]);
   const [url, setUrl] = useState("");
   const [title, setTitle] = useState("");
@@ -102,7 +106,7 @@ export function NodeResourcePanel({nodeId, spaceId, selectedId, onSelect, onRefe
       await reload(resource.id);
       setUrl("");
       setTitle("");
-      setClosed(false);
+      setClosed(false); setShowLink(true);
     } catch (failure) {
       setError(humanError(failure));
     } finally {
@@ -123,7 +127,7 @@ export function NodeResourcePanel({nodeId, spaceId, selectedId, onSelect, onRefe
 
   const selected = resources.find(item => item.id === selectedId);
   const target = selected ? learningResourceTarget(selected.url) : undefined;
-  return <section className="node-resource-pane" aria-label="节点学习资料">
+  const management = <>
     <details className="node-resource-manage" open={!resources.length}>
       <summary>添加资料链接</summary>
       <form className="node-resource-add" onSubmit={event => void add(event)}>
@@ -138,28 +142,12 @@ export function NodeResourcePanel({nodeId, spaceId, selectedId, onSelect, onRefe
         {resources.map(resource => {
           const safe = learningResourceTarget(resource.url);
           return <li key={resource.id} className={selectedId === resource.id ? "selected" : ""}>
-            <button type="button" className="node-resource-select" onClick={() => {onSelect(resource.id); setClosed(false);}}>{resource.title}</button>
+            <button type="button" className="node-resource-select" onClick={() => {onSelect(resource.id); setClosed(false); setShowLink(true); onManagementOpenChange(false);}}>{resource.title}</button>
             {safe && <a href={safe.externalUrl} target="_blank" rel="noopener noreferrer" aria-label={`在外部浏览器打开：${resource.title}`}>↗</a>}
             <button type="button" className="quiet" aria-label={`移除资料：${resource.title}`} onClick={() => void remove(resource)}>移除</button>
           </li>;
         })}
       </ul>}
-    {selected && <div className="node-resource-viewer">
-      <div className="node-resource-viewer-heading">
-        <strong>{selected.title}</strong>
-        {target && <a href={target.externalUrl} target="_blank" rel="noopener noreferrer">外部浏览器打开 ↗</a>}
-        <button onClick={() => {setClosed(false); setReloadKey(value => value + 1); setFrameStatus("");}}>重新加载</button>
-        <button onClick={() => setClosed(true)}>关闭资料</button>
-      </div>
-      <p className="node-resource-viewer-status">{target?.reason || (!target ? "此链接不符合安全地址规则，已停止内嵌。" : closed ? "资料已关闭，重新加载可再次打开。" : frameStatus || "正在加载。若空白、受限或无法播放，请使用外部浏览器打开。")}</p>
-      {!closed && target?.embedUrl && <iframe key={`${selected.id}:${reloadKey}`} title={`学习资料：${selected.title}`}
-        src={target.embedUrl} sandbox={target.kind === "bilibili" ? "allow-scripts allow-same-origin" : "allow-scripts"}
-        allow={target.kind === "bilibili" ? "fullscreen https://player.bilibili.com" : undefined}
-        referrerPolicy="no-referrer" loading="lazy"
-        onLoad={() => setFrameStatus("页面已触发加载；实际显示与播放请自行查看。受阻时可外部打开。")}
-        onError={() => setFrameStatus("资料加载失败，请重新加载或使用外部浏览器打开。")}
-      />}
-    </div>}
     <section className="node-uploaded-materials" aria-label="节点资料库文件">
       <strong>资料库文件</strong>
       {uploadedLinks.length ? <ul className="node-material-links">
@@ -176,9 +164,35 @@ export function NodeResourcePanel({nodeId, spaceId, selectedId, onSelect, onRefe
         </select>
         <button type="button" disabled={materialBusy || !materialChoice || uploadedLinks.some(link => link.material_id === materialChoice)} onClick={() => void linkUploaded()}>关联资料</button>
       </div>}
-      <MaterialLibraryPanel spaceId={spaceId} compact onReferencesSaved={onReferencesSaved}
-        tutorSessionId={tutorSessionId} tutorBusy={tutorBusy} />
     </section>
-    <p className="fine-print">资料保存于当前节点。刷新恢复链接与布局；跨域阅读位置和实际视频进度不会自动同步。B 站视频默认不自动播放。</p>
+  </>;
+  return <section className="node-resource-pane node-resource-workspace" aria-label="节点学习资料">
+    {showLink && !focusReading && <button className="quiet node-resource-link-toggle" onClick={() => {setShowLink(false); onManagementOpenChange(true);}}>切换资料</button>}
+    {selected && !focusReading && <button className="quiet node-resource-link-toggle" onClick={() => setShowLink(value => !value)}>{showLink ? "返回资料库正文" : `查看链接：${selected.title}`}</button>}
+    <div className="node-resource-viewer" hidden={!showLink || !selected}>
+      <div className="node-resource-viewer-heading">
+        <strong>{selected?.title}</strong>
+        {target && <a href={target.externalUrl} target="_blank" rel="noopener noreferrer">外部浏览器打开 ↗</a>}
+        <button onClick={() => {setClosed(false); setReloadKey(value => value + 1); setFrameStatus("");}}>重新加载</button>
+        <button onClick={() => setClosed(true)}>关闭资料</button>
+      </div>
+      <p className="node-resource-viewer-status">{target?.reason || (!target ? "此链接不符合安全地址规则，已停止内嵌。" : closed ? "资料已关闭，重新加载可再次打开。" : frameStatus || "正在加载。若空白、受限或无法播放，请使用外部浏览器打开。")}</p>
+      {!closed && target?.embedUrl && <iframe key={`${selected?.id}:${reloadKey}`} title={`学习资料：${selected?.title}`}
+        src={target.embedUrl} sandbox={target.kind === "bilibili" ? "allow-scripts allow-same-origin" : "allow-scripts"}
+        allow={target.kind === "bilibili" ? "fullscreen https://player.bilibili.com" : undefined}
+        referrerPolicy="no-referrer" loading="lazy"
+        onLoad={() => setFrameStatus("页面已触发加载；实际显示与播放请自行查看。受阻时可外部打开。")}
+        onError={() => setFrameStatus("资料加载失败，请重新加载或使用外部浏览器打开。")}
+      />}
+    </div>
+    <div className="node-resource-library-host" hidden={showLink && Boolean(selected)}>
+      <MaterialLibraryPanel spaceId={spaceId} compact presentation="workspace"
+        initialMaterialId={initialMaterialId} initialLocator={initialLocator} nodeTarget={nodeTarget}
+        managementOpen={managementOpen} focusReading={focusReading} onManagementOpenChange={onManagementOpenChange}
+        managementContent={management} onSelectMaterial={() => setShowLink(false)}
+        onReferencesSaved={onReferencesSaved} tutorSessionId={tutorSessionId} tutorBusy={tutorBusy} />
+    </div>
+
+    <p className="fine-print node-resource-footnote">链接保存于当前节点；上传文件属于当前 Space，关联关系见资料管理。跨域阅读位置与视频进度不自动同步，视频不自动播放。</p>
   </section>;
 }

@@ -78,12 +78,17 @@ async def test_unknown_files_steps_and_stale_assist_refused_without_run(context_
 
 async def test_assist_has_no_private_grading_and_edit_accept_is_atomic_idempotent(context_client, tmp_path):
     from test_node_practice import execute
-    practice, _ = await make(context_client)
+    from test_practice_conversation import start_practice
+
+    practice, space = await make(context_client)
+    discussion = await start_practice(context_client, practice, space)
     base = f"/practices/{practice['id']}"
     state = (await context_client.get(base+'/workspace')).json()['state']
     saved = (await context_client.put(base+'/workspace', json={'expected_revision': 0, 'state': state})).json()
     run = await context_client.post(base+'/assist', json={'expected_revision': saved['revision'], 'step_id': 'edit',
-        'action': 'suggest_change', 'file_id': 'main', 'selected_text': 'return 5', 'question': '帮我修改', 'request_id': 'suggest'})
+        'action': 'suggest_change', 'file_id': 'main', 'selected_text': 'return 5', 'question': '帮我修改', 'request_id': 'suggest',
+        'session_id': discussion['session']['id'], 'expected_session_revision': discussion['session']['revision'],
+        'expected_activity_revision': discussion['revision']})
     assert run.status_code == 201, run.text
     requests = []
     completed = await execute(context_client, tmp_path, run.json()['id'], {'message': '建议供你检查，尚未执行。',
@@ -106,11 +111,16 @@ async def test_assist_has_no_private_grading_and_edit_accept_is_atomic_idempoten
 
 async def test_late_proposal_cannot_overwrite_newer_files(context_client, tmp_path):
     from test_node_practice import execute
-    practice, _ = await make(context_client)
+    from test_practice_conversation import start_practice
+
+    practice, space = await make(context_client)
+    discussion = await start_practice(context_client, practice, space)
     base = f"/practices/{practice['id']}"
     state = (await context_client.get(base+'/workspace')).json()['state']
     run = (await context_client.post(base+'/assist', json={'expected_revision': 0, 'step_id': 'edit',
-        'action': 'suggest_change', 'file_id': 'main', 'request_id': 'old'})).json()
+        'action': 'suggest_change', 'file_id': 'main', 'request_id': 'old',
+        'session_id': discussion['session']['id'], 'expected_session_revision': discussion['session']['revision'],
+        'expected_activity_revision': discussion['revision']})).json()
     state['files']['main'] = 'int main(){return 7;}'
     saved = (await context_client.put(base+'/workspace', json={'expected_revision': 0, 'state': state})).json()
     completed = await execute(context_client, tmp_path, run['id'], {'message': '原草稿建议',

@@ -1,3 +1,4 @@
+import {MemoryAudit, MemoryWriteNotice, useMemoryWrites} from "./memory/MemoryConfirmation";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api, ApiError } from "./api";
 import { domainApi } from "./domainApi";
@@ -641,6 +642,7 @@ function LearningAssociationManager({
 }
 
 export function Memory({ overview, action, busy }: WorkspaceProps) {
+  const writes = useMemoryWrites(`project-memory:${overview.project.id}`);
   const [layer, setLayer] = useState<MemoryLayer>("project");
   const [content, setContent] = useState("");
   const [source, setSource] = useState("用户记录");
@@ -652,12 +654,18 @@ export function Memory({ overview, action, busy }: WorkspaceProps) {
   const layers = {
     personal: "个人",
     project: "项目",
-    conversation: "对话",
+    session: "对话",
     learning: "学习状态",
   };
   return (
     <>
       <Panel title="提出一条候选记忆">
+        <MemoryWriteNotice pending={writes.pending} onRetry={async () => {
+          const key = writes.pending?.key;
+          const saved = await action(writes.retry, "原提交已确认");
+          if (saved && key === "create") setContent("");
+          if (saved && key?.startsWith("edit:")) setEditing(undefined);
+        }} />
         <p className="muted">
           只有经过确认的内容才进入长期记忆。记录来源，保留修改历史。
         </p>
@@ -665,13 +673,8 @@ export function Memory({ overview, action, busy }: WorkspaceProps) {
           onSubmit={async (event) => {
             event.preventDefault();
             const candidate = await action(
-              () =>
-                api.memoryCandidate(
-                  overview.project.id,
-                  layer,
-                  content.trim(),
-                  source.trim(),
-                ),
+              () => writes.submit("create", {layer, content: content.trim(), source: source.trim()},
+                (data, request_id) => api.memoryCandidate(overview.project.id, {...data, request_id})),
               "候选记忆已提交，等待确认",
             );
             if (candidate) setContent("");
@@ -681,11 +684,12 @@ export function Memory({ overview, action, busy }: WorkspaceProps) {
             <Field label="记忆层级">
               <select
                 value={layer}
+                disabled={writes.locked}
                 onChange={(event) =>
                   setLayer(event.target.value as MemoryLayer)
                 }
               >
-                {Object.entries(layers).map(([key, label]) => (
+                {Object.entries(layers).filter(([key]) => key === "project" || key === "personal").map(([key, label]) => (
                   <option key={key} value={key}>
                     {label}
                   </option>
@@ -696,6 +700,7 @@ export function Memory({ overview, action, busy }: WorkspaceProps) {
               <input
                 required
                 value={source}
+                disabled={writes.locked}
                 onChange={(event) => setSource(event.target.value)}
               />
             </Field>
@@ -705,11 +710,12 @@ export function Memory({ overview, action, busy }: WorkspaceProps) {
               required
               rows={3}
               value={content}
+              disabled={writes.locked}
               onChange={(event) => setContent(event.target.value)}
               placeholder="记录明确的偏好、决定或理解…"
             />
           </Field>
-          <button className="primary" disabled={busy || !content.trim()}>
+          <button className="primary" disabled={busy || writes.blocked("create") || !content.trim()}>
             提交候选
           </button>
         </form>
@@ -728,11 +734,12 @@ export function Memory({ overview, action, busy }: WorkspaceProps) {
                   <p className="fine-print">来源：{candidate.source}</p>
                   <div className="row-actions">
                     <button
-                      disabled={busy}
+                      disabled={busy || writes.blocked(`confirm:${candidate.id}`)}
                       className="primary"
                       onClick={() =>
                         void action(
-                          () => api.memoryDecision(candidate.id, "confirm"),
+                          () => writes.submit(`confirm:${candidate.id}`, {expected_revision: candidate.revision},
+                            (data, request_id) => api.memoryDecision(candidate.id, {...data, request_id, decision: "confirm"})),
                           "记忆已确认",
                         )
                       }
@@ -740,10 +747,11 @@ export function Memory({ overview, action, busy }: WorkspaceProps) {
                       确认记忆
                     </button>
                     <button
-                      disabled={busy}
+                      disabled={busy || writes.blocked(`reject:${candidate.id}`)}
                       onClick={() =>
                         void action(
-                          () => api.memoryDecision(candidate.id, "reject"),
+                          () => writes.submit(`reject:${candidate.id}`, {expected_revision: candidate.revision},
+                            (data, request_id) => api.memoryDecision(candidate.id, {...data, request_id, decision: "reject"})),
                           "候选已拒绝",
                         )
                       }
@@ -764,26 +772,30 @@ export function Memory({ overview, action, busy }: WorkspaceProps) {
               {entries.map((entry) => (
                 <article key={entry.id}>
                   <div className="card-meta">
-                    <span className="badge">{layers[entry.layer]}</span>
+                    <span className="badge">{entry.context_space_id ? "本主题" : layers[entry.layer]}</span>
                     <span>{time(entry.updated_at)}</span>
                   </div>
                   <p className="pre-wrap">{entry.content}</p>
                   <p className="fine-print">来源：{entry.source}</p>
                   <div className="row-actions">
-                    <button onClick={() => setEditing({ ...entry })}>
+                    <button disabled={writes.blocked(`edit:${entry.id}`) || entry.source_available === false} onClick={() => {
+                      const pending = writes.pending?.input as {content: string; expected_revision: number} | undefined;
+                      setEditing(pending ? {...entry, content: pending.content, revision: pending.expected_revision} : {...entry});
+                    }}>
                       编辑记忆
                     </button>
                     <button
                       className="quiet danger"
-                      disabled={busy}
+                      disabled={busy || writes.blocked(`delete:${entry.id}`)}
                       onClick={() => {
-                        if (
+                        if (writes.pending?.key === `delete:${entry.id}` ||
                           window.confirm(
                             "删除这条长期记忆？它将不再用于后续上下文。",
                           )
                         )
                           void action(
-                            () => api.deleteMemory(entry.id),
+                            () => writes.submit(`delete:${entry.id}`, {expected_revision: entry.revision},
+                              (data, request_id) => api.deleteMemory(entry.id, {...data, request_id})),
                             "记忆已删除",
                           );
                       }}
@@ -791,6 +803,7 @@ export function Memory({ overview, action, busy }: WorkspaceProps) {
                       删除记忆
                     </button>
                   </div>
+                  <MemoryAudit memoryId={entry.id} />
                   {entry.history && entry.history.length > 0 && (
                     <details>
                       <summary>修改历史</summary>
@@ -806,12 +819,13 @@ export function Memory({ overview, action, busy }: WorkspaceProps) {
         </Panel>
       </div>
       {editing && (
-        <Modal title="编辑长期记忆" close={() => setEditing(undefined)}>
+        <Modal title="编辑长期记忆" close={() => {if (!writes.locked) setEditing(undefined);}}>
           <form
             onSubmit={async (event) => {
               event.preventDefault();
               const updated = await action(
-                () => api.updateMemory(editing.id, editing.content),
+                () => writes.submit(`edit:${editing.id}`, {content: editing.content, expected_revision: editing.revision},
+                  (data, request_id) => api.updateMemory(editing.id, {...data, request_id})),
                 "记忆已更新",
               );
               if (updated) setEditing(undefined);
@@ -822,6 +836,7 @@ export function Memory({ overview, action, busy }: WorkspaceProps) {
                 required
                 rows={6}
                 value={editing.content}
+                disabled={writes.locked}
                 onChange={(event) =>
                   setEditing({ ...editing, content: event.target.value })
                 }
@@ -830,7 +845,7 @@ export function Memory({ overview, action, busy }: WorkspaceProps) {
             <div className="form-actions">
               <button
                 className="primary"
-                disabled={busy || !editing.content.trim()}
+                disabled={busy || writes.blocked(`edit:${editing.id}`) || !editing.content.trim()}
               >
                 保存记忆
               </button>

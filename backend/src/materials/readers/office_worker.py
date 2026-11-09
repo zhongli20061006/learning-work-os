@@ -7,7 +7,11 @@ loop is bounded by the request budgets so a hostile package cannot stream foreve
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import io
 import json
+import re
 import sys
 
 
@@ -26,6 +30,193 @@ def _text_of(value) -> str:
         return ""
 
 
+def _heading_level(paragraph) -> int | None:
+    from docx.oxml.ns import qn
+
+    # Direct outline wins, then the actual style inheritance chain. 9 explicitly
+    # means body text; do not guess heading levels from font size or style order.
+    candidates = [paragraph._p.pPr]
+    style = paragraph.style
+    visited = set()
+    while style is not None and style.style_id not in visited:
+        visited.add(style.style_id)
+        candidates.append(style.element.pPr)
+        style = style.base_style
+    for properties in candidates:
+        if properties is not None:
+            outlines = properties.findall(qn("w:outlineLvl"))
+            if outlines:
+                value = outlines[0].get(qn("w:val"), "")
+                return int(value) + 1 if value.isdigit() and 0 <= int(value) <= 8 else None
+    name = _text_of(paragraph.style.name if paragraph.style is not None else "")
+    match = re.fullmatch(r"(?:heading\s*|标题\s*)([1-9])", name, re.IGNORECASE)
+    return int(match[1]) if match else None
+
+
+class _DocxImages:
+    """Assets stay in bounded JSON until the ordinary parse-result publication."""
+
+    def __init__(self, request):
+        self.request = request
+        self.assets = []
+        self.total_bytes = 0
+        self.omissions = {}
+
+    def omit(self, reason):
+        self.omissions[reason] = self.omissions.get(reason, 0) + 1
+
+    def image(self, node, paragraph, block_id, inline_id):
+        from docx.oxml.ns import qn
+        from PIL import Image
+
+        reason = None
+        blips = node.xpath(".//a:blip")
+        asset = None
+        if node.tag == qn("wp:anchor"):
+            reason = "floating_image_unsupported"
+        elif len(blips) != 1 or not blips[0].get(qn("r:embed")):
+            reason = "image_relationship_unsupported"
+        elif len(self.assets) >= int(self.request.get("max_images", 20)):
+            reason = "image_count_limit"
+        else:
+            relation = paragraph.part.rels.get(blips[0].get(qn("r:embed")))
+            if (relation is None or relation.is_external
+                    or relation.reltype != "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"):
+                reason = "image_relationship_unsupported"
+            else:
+                part = relation.target_part
+                blob = part.blob
+                if part.content_type not in {"image/png", "image/jpeg"}:
+                    reason = "image_format_unsupported"
+                elif len(blob) > int(self.request.get("max_image_bytes", 512 * 1024)):
+                    reason = "image_byte_limit"
+                elif self.total_bytes + len(blob) > int(self.request.get("max_total_image_bytes", 1024 * 1024)):
+                    reason = "image_total_byte_limit"
+                else:
+                    try:
+                        with Image.open(io.BytesIO(blob)) as image:
+                            width, height = image.size
+                            if image.format not in {"PNG", "JPEG"} or Image.MIME.get(image.format) != part.content_type:
+                                reason = "image_format_unsupported"
+                            elif width <= 0 or height <= 0 or width * height > int(self.request.get("max_image_pixels", 20_000_000)):
+                                reason = "image_pixel_limit"
+                            else:
+                                image.verify()
+                    except Exception:
+                        reason = "image_invalid"
+                    if reason is None:
+                        asset = {"asset_id": f"b{block_id}-i{inline_id}", "block_id": block_id,
+                                 "inline_id": inline_id, "mime": part.content_type,
+                                 "width": width, "height": height, "byte_size": len(blob),
+                                 "sha256": hashlib.sha256(blob).hexdigest(),
+                                 "data_base64": base64.b64encode(blob).decode("ascii")}
+                        self.assets.append(asset)
+                        self.total_bytes += len(blob)
+        if reason:
+            self.omit(reason)
+            return {"kind": "unsupported", "inline_id": inline_id, "reason": reason}
+        return {"kind": "image", "inline_id": inline_id, "asset_id": asset["asset_id"]}
+
+    def inlines(self, paragraph, block_id, text):
+        from docx.oxml.ns import qn
+
+        result = []
+        image_index = 0
+
+        def visit(node):
+            nonlocal image_index
+            if node.tag in {qn("wp:inline"), qn("wp:anchor")}:
+                image_index += 1
+                result.append(self.image(node, paragraph, block_id, image_index))
+                return
+            if node.tag == qn("w:t"):
+                value = node.text or ""
+            elif node.tag == qn("w:tab"):
+                value = "\t"
+            elif node.tag in {qn("w:br"), qn("w:cr")}:
+                value = "\n"
+            elif node.tag in {qn("w:txbxContent"), qn("w:object"), qn("w:pict")}:
+                self.omit("embedded_content_unsupported")
+                return
+            else:
+                for child in node:
+                    visit(child)
+                return
+            if value:
+                if result and result[-1]["kind"] == "text":
+                    result[-1]["text"] += value
+                else:
+                    result.append({"kind": "text", "text": value})
+
+        visit(paragraph._p)
+        # Canonical paragraph text remains the reference authority. Fields or other
+        # unsupported markup must not invent a different selectable transcript.
+        extracted = "".join(item["text"] for item in result if item["kind"] == "text")
+        if extracted != text:
+            if extracted.startswith(text):
+                remaining = len(text)
+                bounded = []
+                for item in result:
+                    if item["kind"] == "text":
+                        value = item["text"][:remaining]
+                        remaining -= len(value)
+                        if value:
+                            bounded.append({"kind": "text", "text": value})
+                    elif remaining > 0:
+                        bounded.append(item)
+                return bounded
+            self.omit("inline_text_unsupported")
+            return None
+        return result
+
+
+def _table_cells(table, rows):
+    # python-docx resolves gridSpan and vMerge to the same underlying <w:tc>.
+    # Keep legacy row text verbatim; metadata merely identifies covered slots.
+    seen = {}
+    metadata = []
+    for row_index, row in enumerate(table.rows):
+        if row_index >= len(rows):
+            break
+        entries = []
+        for col_index, cell in enumerate(row.cells):
+            if col_index >= len(rows[row_index]):
+                break
+            anchor = seen.get(cell._tc)
+            entry = {"row": row_index, "col": col_index, "col_span": 1,
+                     "row_span": 1, "covered": anchor is not None}
+            if anchor is not None:
+                anchor["row_span"] = max(anchor["row_span"], row_index - anchor["row"] + 1)
+            else:
+                entry["col_span"] = min(cell._tc.grid_span, len(rows[row_index]) - col_index)
+                seen[cell._tc] = entry
+            entries.append(entry)
+        metadata.append(entries)
+    return metadata
+
+
+def _bound_docx_output(document, request, images):
+    # Leave room for the dispatcher envelope and bounded resource diagnostics.
+    ceiling = int(request.get("max_output_bytes", 4 * 1024 * 1024)) - 16384
+
+    def size():
+        return len(json.dumps(document, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+    if size() <= ceiling:
+        return
+    images.omit("output_byte_limit")
+    document["diagnostics"]["reader_omissions"] = images.omissions
+    # Optional assets/inline duplicates yield to canonical text, never a larger cap.
+    document["assets"] = []
+    for block in document["blocks"]:
+        block.pop("inlines", None)
+        block.pop("cells", None)
+    while document["blocks"] and size() > ceiling:
+        document["blocks"].pop()
+    document["counts"] = {"blocks": len(document["blocks"]),
+                          "chars": sum(block["chars"] for block in document["blocks"])}
+
+
 def _docx(request: dict) -> dict:
     import docx
 
@@ -40,6 +231,7 @@ def _docx(request: dict) -> dict:
     truncated = 0
     paragraph_index = 0
     table_index = 0
+    images = _DocxImages(request)
     # Body children keep the authored order of paragraphs and tables.
     for child in body.iterchildren():
         tag = child.tag.rsplit("}", 1)[-1]
@@ -58,6 +250,13 @@ def _docx(request: dict) -> dict:
             if style and style.lower().startswith(("heading", "标题")):
                 block["kind"] = "heading"
                 block["style"] = style
+            if paragraph is not None:
+                heading_level = _heading_level(paragraph)
+                if heading_level is not None:
+                    block.update(kind="heading", style=style, heading_level=heading_level)
+                inlines = images.inlines(paragraph, block["block_id"], text)
+                if inlines is not None:
+                    block["inlines"] = inlines
             blocks.append(block)
         elif tag == "tbl":
             if len(blocks) >= max_blocks or remaining <= 0:
@@ -80,14 +279,30 @@ def _docx(request: dict) -> dict:
                         cells.append(cell_text)
                     rows.append(cells)
                     row_count += 1
-            blocks.append({"block_id": len(blocks) + 1, "kind": "table", "rows": rows,
-                           "row_count": row_count, "chars": sum(len(cell) for row in rows for cell in row)})
-    return {
+            block = {"block_id": len(blocks) + 1, "kind": "table", "rows": rows,
+                     "row_count": row_count, "chars": sum(len(cell) for row in rows for cell in row)}
+            if table is not None:
+                block["cells"] = _table_cells(table, rows)
+                if table._tbl.xpath(".//w:tbl | .//w:drawing | .//w:pict"):
+                    images.omit("table_embedded_content_unsupported")
+            blocks.append(block)
+        elif tag != "sectPr":
+            images.omit("body_content_unsupported")
+    # No unreferenced image bytes survive a truncated/unsupported inline structure.
+    referenced = {item.get("asset_id") for block in blocks for item in block.get("inlines", [])
+                  if item.get("kind") == "image"}
+    images.assets[:] = [asset for asset in images.assets if asset["asset_id"] in referenced]
+    result = {
         "version": str(getattr(docx, "__version__", "") or ""),
+        "reader_structure_version": 1,
+        "assets": images.assets,
         "blocks": blocks,
         "counts": {"blocks": len(blocks), "chars": sum(block["chars"] for block in blocks)},
-        "diagnostics": {"truncated": truncated} if truncated else {},
+        "diagnostics": {**({"truncated": truncated} if truncated else {}),
+                        **({"reader_omissions": images.omissions} if images.omissions else {})},
     }
+    _bound_docx_output(result, request, images)
+    return result
 
 
 def _shape_entry(shape, group_path: list[int]) -> dict | None:
@@ -264,7 +479,7 @@ def main() -> int:
     except Exception as exc:  # report one bounded diagnostic instead of a traceback
         sys.stdout.write(json.dumps({"error": {"type": type(exc).__name__, "detail": str(exc)[:500]}}))
         return 0
-    sys.stdout.write(json.dumps(payload, ensure_ascii=False))
+    sys.stdout.write(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
     return 0
 
 

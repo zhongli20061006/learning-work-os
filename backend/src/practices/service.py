@@ -72,13 +72,20 @@ async def freeze_review_context(session, practice, session_id=None):
             or original["node"].get("node_revision_id") != practice.node_revision_id
         ):
             raise AppError("CONTEXT_UNAVAILABLE", "Practice target differs from its frozen source.", 409)
-        resolved = {key: deepcopy(original[key]) for key in ("project", "space", "node", "graph") if key in original}
+        resolved = {key: deepcopy(original[key]) for key in (
+            "project", "space", "node", "graph", "material", "source_references") if key in original}
     elif source and source.kind == "node_practice_generate":
         raise AppError("CONTEXT_UNAVAILABLE", "The original Practice target is unavailable.", 409)
     # Material/manual legacy questions without a node snapshot are reviewed solely
     # against their saved instructions. No replacement/current node is guessed.
     resolved["practice"] = {"id": practice.id, "type": practice.type, "title": practice.title,
                             "instructions": practice.instructions}
+    from src.agents.dependencies import run_material_ids
+
+    resolved["memory_refs"] = []
+    resolved["confirmed_memory"] = []
+    resolved["source_dependencies"] = {"version": 1, "material_ids": sorted(
+        await run_material_ids(session, source, snapshot) if source else []), "memory_refs": [], "snapshot_ids": []}
     frozen = ContextSnapshot(project_id=practice.project_id, space_id=practice.space_id,
         session_id=session_id, scope="session" if session_id else "space",
         focus={"kind": "practice", "practice_id": practice.id, "space_id": practice.space_id},

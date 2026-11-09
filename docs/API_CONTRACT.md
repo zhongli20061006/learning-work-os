@@ -1,5 +1,62 @@
 # Learning OS v0.3 API 契约
 
+## B6-C 续学与历史深化（2026-11-05，已接原验收入口）
+
+`GET /spaces/{id}/learning-resume` 纯读返回 revision、target、node_target、locator、sessions、available/reason、legal_actions。无记录为 revision=0/target=null。sessions 按 node/practice/discussion 分角色，读取投影带当前 Session 修订与状态。历史/恢复查询保持只读。
+
+`PUT /spaces/{id}/learning-resume` 接收 target、可选 locator/node_target/sessions、event=reading|open、request_id、expected_revision。材料 locator 绑定原件摘要与准确解析页/块/表/文件行；practice locator 引 workspace_revision、step_id/file_id。角色、scope、版本、locator 组合和真实原文位置由服务端校验。Project 锁内 CAS/回执一次提交；409 保留调用方输入；成功请求重放返回当前安全位置且 replayed=true。
+
+原讨论动作/消息/assist 与交互练习保存沿业务事务同步更新续学。练习 workspace PUT 可携 `resume_file_id`，须属于公开定义。`GET /history` 增可选 activity_id/activity_kind，游标绑定这些条件。Run 的 Space 来源和 detail_target 共用可信来源核验，冲突返回 source_unavailable_reason。节点目标带 node_revision_id，练习讨论使用 practice_session_id，保留 session_id 的原角色。
+
+## B6-B 讨论消息的记忆覆盖（2026-11-05，已接原验收入口）
+
+绑定学习讨论及练习协作的用户消息可带服务端生成的 `memory_coverage`，提交、同请求确认及消息列表均沿原返回位置。状态为 `matched`、`no_match`、`no_valid_match` 或 `unavailable`，含候选、纳入及按 Store/预算/Top-K 排除计数，有索引时附发布代际。覆盖表示冻结时的纳入情况。公开消息快照省去 B6-B 冻结的记忆正文与直接凭据，出站开始与 Run 结果分别查原审计和 Run。
+
+## B6-A 记忆 Store 接口（2026-11-05，已接原验收入口）
+
+| 接口 | 合同 |
+| --- | --- |
+| `POST /projects/{id}/memory-candidates` | 原四层与正文，新增 `request_id`。topic 用 `layer=project` 和同项目 `context_space_id`。Session/节点层核准确归属。 |
+| `POST /memory-candidates/{id}/decision`、`PATCH /memory/{id}` | JSON 包含 `request_id`、`expected_revision` 和决定/正文。明确冲突返回 409，同请求同载荷返回当前安全投影。 |
+| `DELETE /memory/{id}` | query 包含 `request_id`、`expected_revision`，成功或同请求重放返回 204。撤销后留身份及审计，清当前与历史正文。 |
+| `POST /sessions/{id}/memory-confirmations` | `request_id`、`expected_session_revision`、`scope=topic/personal`、`content`。有 `source_message_id` 时须为准确可读消息的原文选段，独立记录显式置空。一次事务返回确认后的 Entry。 |
+| `GET /memory/{id}/audit` | 按归属核验，`limit` 1–100，`cursor` 绑定记忆 ID。仅元数据。 |
+| `GET /projects/{id}/memory` | 原管理列表可带 `context_space_id` 精确筛选。不可用来源的记忆投影以 `source_available=false` 标示并清显示正文。 |
+
+旧客户端的写操作须刷新至带版本和请求标识的界面。当前源码需 0023，原长期验收数据仍为 0022。
+
+## DOCX连续阅读增量（2026-11-01）
+
+`GET /materials/{id}/parse-results/{result_id}/assets/{asset_id}?space_id=...` 沿既有管理认证和材料/Space可读边界，只服务冻结结果内枚举的PNG/JPEG资产。逐次核原件/结果来源与文件hash、资产hash/尺寸/MIME；未知资产、跨来源/Space、关闭来源及篡改拒绝，不接受任意ZIP entry或文件路径。响应no-store/nosniff，不以current结果代替指定版本。普通解析结果GET仅返回资产元信息，剥data_base64；新结果可带reader_structure_version=1与标题/inline/cell结构，旧结果仍按旧字段可读。原docx_block+quote DTO不变；跨块/单元格由前端拆准确多条片段，复用原引用草稿CAS与预算，不新增DOM offset权限、OCR或模型看图。
+
+## v0.3.3 B5 合并增量（2026-11-01；原验收环境已接入，待用户验收）
+
+| 接口/投影 | 合同 |
+| --- | --- |
+| `GET /spaces/{id}/learning-activities/current?target=<JSON>` | 精确 node/practice/material/exploration target，纯读；未开始返回 activity/session/current=null、revision=0，不建身份或修复 Agent 元数据。当前轮正文已隐藏时返回 session=null，保留原 current_session_id/revision 及可读 history，不泄漏隐藏内容、不替选旧轮；禁 reuse_or_start，允许显式 new_round。history 各 Session 的 legal_actions 独立决定该轮能否继续；显式访问隐藏 Session、选择/继续或旧回执仍返回 410。 |
+| `POST /spaces/{id}/learning-activities/sessions` | target、mode（reuse_or_start/new_round/select_existing/continue_existing）、expected_activity_revision、request_id；选择已有轮还需准确 session_id/expected_session_revision。项目锁内签名/回执/CAS，必要恢复+选择+回执单事务；同 ID 异载荷 409，成功旧重放不抢 current。响应含 activity/session/current_session_id/revision/history/legal_actions。 |
+| Session 投影 | 新 nullable learning_activity_id；旧行 NULL 不认领。读取另给 activity_target/activity_revision/current_session_id/is_current_activity_session/legal_actions，不以 focus 或 status 单独授予发送权。 |
+| 原 `POST /sessions/{id}/messages` | 新绑定必须 expected_activity_revision 且等于当前轮；practice 绑定拒绝普通 chat。支持 reference_plan_token/selected_reference_keys/reference_policy_revision，沿用正文/引用独立草稿版本；同 request_id 返回原 Message/Run，引用选择参与签名。 |
+| `GET /sessions/{id}/reference-context` | 同 Session 已发引用、草稿、策略及 Gateway 保守预算预览，完整 included/proposed_omissions/unavailable/suppressed、plan_token 和独立版本；无 Run/额度预留或元数据修复写入。 |
+| `PUT /sessions/{id}/reference-policy` | suppressed_keys、expected_revision、request_id；仅抑制该 Session 的继承，独立 CAS/签名回执；正文/引用草稿及旧快照不改写。恢复通过同接口明确移除排除键。 |
+| 原 `POST /practices/{id}/assist` | 新请求须准确 session_id、expected_session_revision、expected_activity_revision，另核原 workspace expected_revision；缺绑定返回 SESSION_ACTIVITY_REQUIRED。可带上述引用计划与 expected_draft_revision/expected_references_revision。入队 user Message/快照/单 Run/Session revision/草稿 CAS 同事务，完成 assistant/可选建议/Run 终态同事务。响应保留 Run 顶层，另给 message/session_revision/activity_revision/draft_cleared/draft_state；旧无绑定 Run 不追补消息，原请求重放及历史保留。 |
+| Message 投影 | 顶层 source_references 为安全历史引用；assistant 另给 future_context 的来源元数据状态。实际模型输入仍独立逐来源/版本/hash复核，展示状态不是调用权限。失效/旧不可证明派生回答保留历史，未来请求不消费。 |
+
+2026-11-03 重放修正：已绑定 Practice assist 用原请求重放时返回原 Run/Message 及当前 Session/Activity 修订、当前 draft_state，draft_cleared=false；只读投影，不再次清空草稿或新增消息/Run。当前草稿可能含提交后的新输入，调用方不能以旧提交覆盖它；旧无 Session 的 Run 保留旧响应。
+
+实际引用唯一保存在 ContextSnapshot.resolved_context.source_references；同 locator 的多个 quote_fragments 分别核验/计预算，不拼造连续原文。reference_plan 只记选择与未纳入原因。超限或不可用项须明确确认；草稿/策略/来源/预算变化返回 REFERENCE_SET_CHANGED，禁止静默裁剪或自动换请求 ID 重发。完整实际 payload 在入队提交前按 Gateway 同一准备/估算核预算，拒绝不留 Message/Run/Usage；Worker 和最终出站再次核验，预检不承诺供应商实际 token/费用。
+
+新增冻结迁移 0020/0021/0022，接 A 的 0019；旧 NULL Session 和原业务/费用行保留，活动 Run 冲突拒绝迁移，不删记录求通过。当前源码和原持久验收库head=0022，已按另行明确授权完成一致性备份/副本恢复验证、0018→0022与前端/API/Worker原入口同步；正式0015保持。原启动器仍拒绝不匹配库，不自动迁移。
+
+## v0.3.3 B5-A（2026-11-01；已纳入统一B5及授权接入）
+
+- `MemoryEntry` 响应新增服务端 `revision`，初始为 1；实际编辑和首次删除各递增，重复删除/同内容编辑不递增。原 PATCH/DELETE 输入不接受调用方版本或审计字段。删除保留 ID，置 expired/deleted 并清正文，旧排队快照不能再消费。
+- 新冻结上下文保存 `memory_refs`（ID/revision/hash/scope）、准确历史消息名单和版本化 `source_dependencies`；Worker 仅使用经复核的冻结记忆，不补执行时新增条目。记忆改版/撤销/作用域变化返回 `409 MEMORY_CONTEXT_CHANGED`，不静默替换后发出。旧无 ID 记忆数组从未来请求剥离，不可证明的历史 assistant 排除未来消费，历史展示保留；排除原因记录于快照 `conversation_context.excluded` 和请求 `history_coverage`。
+- Gateway 普通与流式请求在请求体发送前复核同一来源闭包。记忆 PATCH/DELETE 与请求体发送共用同库 OS 锁，personal 跨 Project 亦串行；锁忙返回 `409 MEMORY_COORDINATION_BUSY`，5 秒等待上限，不自动重试。请求体开始交给传输层前写身份级 `context_egress_started` 事件，正文发送完释放锁，不等待模型回答；已经发出的内容无法追回。取消前可证明正文未发送则释放预留，已开始发送而无实际 usage 则保留 unknown_usage，不抹费用。
+- completed Session 的正文草稿、practice_code 草稿和只写引用端点统一返回 `409 SESSION_COMPLETED`；paused 原合法草稿读写及 completed 改名等独立管理动作保留。材料删除预览的 `active_runs` 纳入依赖它的 queued/running/awaiting_approval/awaiting_review Run；非解析依赖以 `MATERIAL_RUN_ACTIVE` 阻止删除，具体 Run/状态参与摘要。
+
+本批新增冻结迁移 `20261101_0019_memory_revision`，只增加 memory_entry.revision；正式0015不动，原0018验收库已按B5接入授权升级0022。现有启动器对其他旧结构仍以DOMAIN_CUTOVER_REQUIRED拒绝，不自动迁移。当前原验收入口技术接入完成，用户产品验收尚未确认。
+
 2026-10-31 格式提示修正：旧 .doc 仍在上传登记前以 422 MEDIA_UNSUPPORTED 拒绝，中文提示用户在 Word／WPS 另存为 .docx 后重传，不允许仅改扩展名。解析完成的可读取文件数量包含 ready 与 partial，partial 数量单独提示，不把部分可读误报为零可读。
 
 2026-10-31 修复合同：Worker 构建模型输入前重新核对冻结引用的当前阅读权限、生命周期、原件实际字节 hash 与解析结果归属／hash／定位；拒绝失效来源，不替换为新的 current 结果。阅读器未成功建立或绑定资源限制时立即拒绝，已启动子进程须终止，不能产出可用结果。PDF 页数／文本预算截断为 partial；输入文件超限仍为 unsupported。Office 请求回传只含各 locator 的调用方字段，不能回传服务端派生字段。

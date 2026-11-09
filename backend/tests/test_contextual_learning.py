@@ -387,14 +387,14 @@ async def test_model_input_uses_only_confirmed_memory_and_never_practice_answers
     assert session_response.status_code == 201, session_response.text
     session = session_response.json()["session"]
 
-    pending = await context_client.post(f"/projects/{project['id']}/memory-candidates", json={
+    pending = await context_client.post(f"/projects/{project['id']}/memory-candidates", json={"request_id": "candidate-389",
         "layer": "project", "content": "PENDING_MEMORY",
     })
-    confirmed = await context_client.post(f"/projects/{project['id']}/memory-candidates", json={
+    confirmed = await context_client.post(f"/projects/{project['id']}/memory-candidates", json={"request_id": "candidate-392",
         "layer": "project", "content": "CONFIRMED_MEMORY",
     })
     assert pending.status_code == confirmed.status_code == 201
-    await context_client.post(f"/memory-candidates/{confirmed.json()['id']}/decision", json={"decision": "confirm"})
+    await context_client.post(f"/memory-candidates/{confirmed.json()['id']}/decision", json={"decision": "confirm", "expected_revision": 1, "request_id": "confirm"})
 
     sent = await context_client.post(f"/sessions/{session['id']}/messages", json={
         "content": "Give me a hint", "request_id": "one", "expected_session_revision": session["revision"],

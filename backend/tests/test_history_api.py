@@ -433,7 +433,7 @@ async def seed_node_history(app, focus_changes=None):
         db.add(run)
         await db.commit()
         return {"project": project.id, "space": space.id, "node": node.id,
-                "version": version.id, "session": theme.id, "run": run.id, "focus": focus}
+                "version": version.id, "revision": revision.id, "session": theme.id, "run": run.id, "focus": focus}
 
 
 @pytest.mark.parametrize("legacy", [False, True])
@@ -455,6 +455,7 @@ async def test_history_returns_exact_node_session_target_without_writes(history_
         "view": "learning", "project_id": ids["project"], "space_id": ids["space"],
         "session_id": ids["session"], "item_id": None, "tab": "map",
         "node_id": ids["node"], "graph_version_id": ids["version"],
+        "node_revision_id": ids["revision"],
     }
     assert theme["can_continue"] is True
     assert theme["type"] == "learning_session"

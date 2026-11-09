@@ -9,6 +9,9 @@ export interface PageRoute {
   version?: string;
   node?: string;
   session?: string;
+  practiceSession?: string;
+  nodeRevision?: string;
+  position?: string;
   practice?: string;
   material?: string;
   path?: string;
@@ -18,7 +21,7 @@ export interface PageRoute {
   fromSpace?: string;
 }
 const views = new Set(["learning", "work", "projects", "explore", "settings"]);
-const ids = ["project", "space", "item", "version", "node", "session", "practice", "material", "fromProject", "fromSpace"] as const;
+const ids = ["project", "space", "item", "version", "node", "nodeRevision", "session", "practiceSession", "practice", "material", "fromProject", "fromSpace"] as const;
 const tabs = new Set(["overview", "map", "practice", "planning", "resources", "reading", "session", "work", "memory", "records"]);
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -27,7 +30,7 @@ export function readPageRoute(search = window.location.search): { route: PageRou
   const route: PageRoute = { view: "learning" };
   let error = "";
   for (const key of params.keys()) {
-    if (!["view", "tab", "mode", "path", ...ids].includes(key) || params.getAll(key).length !== 1) {
+    if (!["view", "tab", "mode", "path", "position", ...ids].includes(key) || params.getAll(key).length !== 1) {
       error = "页面地址包含无效或重复的导航参数。";
     }
   }
@@ -59,6 +62,24 @@ export function readPageRoute(search = window.location.search): { route: PageRou
     else route.path = path;
   }
   const nodePractice = Boolean(route.node && route.version && route.tab === "map" && route.practice);
+  const nodeMaterial = Boolean(route.node && route.version && route.tab === "map" && route.material);
+  const position = params.get("position");
+  if (position !== null) {
+    try {
+      const value = JSON.parse(position);
+      const keys = ["kind", "source_sha256", "parse_result_id", "page", "block_id", "slide", "sheet", "path", "start_line",
+        "workspace_revision", "step_id", "file_id"];
+      if (position.length > 4096 || !value || typeof value !== "object" || Array.isArray(value) ||
+          Object.keys(value).some(key => !keys.includes(key)) ||
+          !["source", "pdf_page", "docx_block", "pptx_slide", "xlsx_sheet", "text", "practice"].includes(value.kind) ||
+          (value.kind === "practice" ? !route.practice : !route.material) ||
+          (value.kind !== "practice" && !/^[a-f0-9]{64}$/.test(value.source_sha256 || "")) ||
+          ["page", "slide", "start_line"].some(key => value[key] !== undefined && (!Number.isInteger(value[key]) || value[key] < 1)) ||
+          ["block_id", "workspace_revision"].some(key => value[key] !== undefined && (!Number.isInteger(value[key]) || value[key] < 0)))
+        throw new Error("position");
+      route.position = JSON.stringify(value);
+    } catch {error = "原文位置参数无效。";}
+  }
   const planning = route.mode === "planning";
   const hasContentTarget = Boolean(route.node || route.session || route.practice || route.material || route.path);
   const simpleLearningTab = ["overview", "records", "memory"].includes(route.tab || "");
@@ -76,7 +97,9 @@ export function readPageRoute(search = window.location.search): { route: PageRou
     (route.item && (route.project || route.space || route.node || route.session || route.material || route.path)) ||
     (route.fromSpace && !route.fromProject) ||
     ((route.fromProject || route.fromSpace) && !route.item) ||
-    (route.material && (route.tab !== "resources" || !route.project || !route.space || route.node || route.practice || route.item)) ||
+    (route.material && ((!nodeMaterial && (route.tab !== "resources" || route.node)) || !route.project || !route.space || route.practice || route.item)) ||
+    (route.practiceSession && !route.practice) ||
+    (route.nodeRevision && !route.node) ||
     (route.path && !route.material) ||
     (route.view === "settings" && (route.project || route.item || route.tab || route.mode || route.material || route.path)) ||
     (route.view === "projects" && (route.node || route.session || route.practice || route.tab || route.mode || route.material || route.path)) ||
@@ -98,7 +121,7 @@ export function readPageRoute(search = window.location.search): { route: PageRou
 export function pageAddress(route: PageRoute): string {
   const params = new URLSearchParams();
   params.set("view", route.view);
-  for (const key of [...ids, "tab", "mode", "path"] as const) if (route[key]) params.set(key, route[key]!);
+  for (const key of [...ids, "tab", "mode", "path", "position"] as const) if (route[key]) params.set(key, route[key]!);
   return `/?${params}`;
 }
 

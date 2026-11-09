@@ -10,7 +10,7 @@ from starlette.concurrency import run_in_threadpool
 
 from src.dependencies import SessionDep
 from src.errors import AppError
-from src.identity.service import ensure_identity
+from src.identity.service import ensure_identity, get_default_workspace
 from src.lifecycle.access import public_message, public_snapshot, require_content_access, visible_content
 from src.models import (
     Artifact,
@@ -73,9 +73,9 @@ CONTENT_STATES = {
 
 
 async def require_owned_project(session, project_id, *, active=False):
-    _user, workspace = await ensure_identity(session)
+    workspace = await get_default_workspace(session)
     project = await require_entity(session, Project, project_id)
-    if project.workspace_id != workspace.id:
+    if workspace is None or project.workspace_id != workspace.id:
         raise AppError("NOT_FOUND", "Project was not found.", 404)
     if active and (project.status != "active" or getattr(project, "lifecycle_state", "active") != "active"):
         raise AppError("CONTEXT_UNAVAILABLE", "当前 Project 不可用于创建或关联内容。", 409)
@@ -171,6 +171,13 @@ async def change_uploaded_material_lifecycle(session, item, payload, data_dir):
 @router.post("/content-lifecycle/{kind}/{content_id}")
 async def change_content_lifecycle(kind: Literal["material", "session", "evidence", "artifact"], content_id: str,
                                    payload: ContentLifecycleInput, request: Request, session: SessionDep):
+    from src.memory.service import MemoryLease
+
+    async with MemoryLease(session.bind):
+        return await _change_content_lifecycle(kind, content_id, payload, request, session)
+
+
+async def _change_content_lifecycle(kind, content_id, payload, request, session):
     from src.lifecycle.graph import build_impact
 
     if kind == "session":

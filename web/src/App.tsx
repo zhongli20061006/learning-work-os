@@ -640,7 +640,9 @@ export default function App() {
         initialSessionReadOnly
         initialPlanningVersionId={route.mode === "planning" || route.tab === "planning" ? route.version : undefined}
         initialPracticeId={route.practice}
-        initialNode={route.node && route.version ? {nodeId: route.node, versionId: route.version} : undefined}
+        initialPracticeSessionId={route.practiceSession}
+        initialResumeLocator={route.position ? JSON.parse(route.position) : undefined}
+        initialNode={route.node && route.version ? {nodeId: route.node, versionId: route.version, revisionId: route.nodeRevision} : undefined}
         initialMaterialId={route.material}
         initialMaterialPath={route.path}
         routeTab={route.tab}

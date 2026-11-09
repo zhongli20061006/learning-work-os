@@ -8,12 +8,12 @@ from typing import Any
 
 from sqlalchemy import select
 
+from src.agents.dependencies import material_active_runs
 from src.errors import AppError
 from src.lifecycle.dto import dependency_digest
 from src.materials.library import safe_original_path
 from src.models import (
     ContentLifecycle,
-    ExecutionRun,
     LearningNode,
     LearningNodeMaterial,
     MaterialParseResult,
@@ -84,20 +84,16 @@ async def material_lifecycle_payload(session, material, document, *, operation: 
         links.append({"link_id": link.id, "node_id": link.node_id,
                       "node_project_id": node.project_id if node else None,
                       "created_in_space_id": link.created_in_space_id, "revision": link.revision})
-    active_runs = []
-    for result in result_rows:
-        if not result.source_run_id:
-            continue
-        run = await session.get(ExecutionRun, result.source_run_id)
-        if run and run.status in {"queued", "running", "awaiting_approval", "awaiting_review"}:
-            active_runs.append({"run_id": run.id, "kind": run.kind, "status": run.status})
+    active_runs = await material_active_runs(session, material.id, project.workspace_id)
     blockers = []
     if not files or not all(item["matches"] for item in files):
         blockers.append({"code": "ORIGINAL_INTEGRITY_FAILED", "message": "Original file bytes do not match the uploaded manifest."})
     if any(not item["matches"] for item in results):
         blockers.append({"code": "PARSE_RESULT_INTEGRITY_FAILED", "message": "An immutable parse result differs from its recorded digest."})
     if active_runs:
-        blockers.append({"code": "MATERIAL_PARSE_ACTIVE", "message": "Wait for the active parse Run to stop before changing material lifecycle."})
+        parse_only = all(run["kind"] == "material_parse" for run in active_runs)
+        blockers.append({"code": "MATERIAL_PARSE_ACTIVE" if parse_only else "MATERIAL_RUN_ACTIVE",
+                         "message": "Wait for the dependent Run to stop before changing material lifecycle."})
     reading_spaces = [space for space in spaces if "reading" in (space.capabilities or [])
                       and space.status == "active" and (space.lifecycle_state or "active") == "active"]
     if operation == "restore":

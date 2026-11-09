@@ -2,11 +2,12 @@
 import asyncio
 
 from pydantic import ValidationError
+from sqlalchemy import func, select
 
 from src.errors import AppError
 from src.lifecycle.access import require_run_access
 from src.model_gateway.service import Gateway, response_text
-from src.models import ContextSnapshot, ExecutionRun, PracticeEditProposal
+from src.models import ContextSnapshot, ExecutionRun, Message, PracticeEditProposal, Session
 from src.practices.interaction import interaction, text_hash, validate_state
 from src.practices.interaction_contracts import AssistResult
 from src.projects.service import lock_project
@@ -22,16 +23,37 @@ async def assist_model_input(worker, run):
         snapshot = await session.get(ContextSnapshot, run.context_snapshot_id)
         if not snapshot or snapshot.project_id != practice.project_id or snapshot.space_id != practice.space_id:
             raise AppError("CONTEXT_UNAVAILABLE", "Practice context is unavailable.", 409)
-        frozen = snapshot.resolved_context
-        value = frozen.get("interaction")
-        if not value or value["request"]["practice_id"] != practice.id:
-            raise AppError("CONTEXT_UNAVAILABLE", "Practice interaction context is unavailable.", 409)
-        # Select public fields independently of snapshot producers. No grading or memory.
-        import json
-        context = {"practice": frozen.get("practice"), "node": frozen.get("node"),
-                   "definition": value["definition"], "workspace": value["workspace"], "request": value["request"]}
-        return {"input": [{"role": "user", "content": json.dumps(context, ensure_ascii=False)}],
-                "max_output_tokens": 4096, "reasoning": {"effort": "low"}}
+        return await assist_payload(session, snapshot, run, data_dir=getattr(worker, "data_dir", None))
+
+
+async def assist_payload(session, snapshot, run, *, data_dir=None):
+    import json
+
+    frozen = snapshot.resolved_context
+    value = frozen.get("interaction")
+    if not value or value["request"]["practice_id"] != run.input_data.get("practice_id"):
+        raise AppError("CONTEXT_UNAVAILABLE", "Practice interaction context is unavailable.", 409)
+    public_request = {key: value["request"][key] for key in (
+        "practice_id", "action", "question", "step_id", "file_id", "selected_text") if key in value["request"]}
+    context = {"practice": frozen.get("practice"), "node": frozen.get("node"),
+               "definition": value["definition"], "workspace": value["workspace"], "request": public_request}
+    history = []
+    if run.session_id:
+        from src.agents.dependencies import conversation_input
+
+        history, coverage = await conversation_input(session, snapshot,
+            trigger_message_id=run.input_data.get("message_id"), data_dir=data_dir)
+        context["history_coverage"] = coverage
+    context["source_references"] = frozen.get("source_references", [])
+    if "memory_coverage" in frozen and frozen.get("memory_refs"):
+        from src.memory.service import validate_frozen_memory
+
+        context["confirmed_memory"] = await validate_frozen_memory(
+            session, frozen, project_id=snapshot.project_id, session_id=snapshot.session_id,
+            node_id=snapshot.focus.get("node_id"), space_id=snapshot.space_id, data_dir=data_dir,
+        )
+    return {"input": [{"role": "user", "content": json.dumps(context, ensure_ascii=False)}, *history],
+            "max_output_tokens": 4096, "reasoning": {"effort": "low"}}
 
 
 async def handle_practice_assist(worker, run):
@@ -47,6 +69,8 @@ async def handle_practice_assist(worker, run):
     async with worker.db.session() as session:
         await lock_project(session, run.project_id)
         current = await session.get(ExecutionRun, run.id, populate_existing=True)
+        if current.status == "succeeded":
+            return
         if current.cancel_requested:
             raise asyncio.CancelledError()
         await require_run_access(session, current, action="reference")
@@ -72,6 +96,19 @@ async def handle_practice_assist(worker, run):
             session.add(proposal)
             await session.flush()
             public["proposal_id"] = proposal.id
+        if current.session_id:
+            theme = await session.get(Session, current.session_id)
+            trigger = await session.get(Message, current.input_data.get("message_id"))
+            if (not theme or not trigger or trigger.session_id != theme.id or trigger.run_id != current.id
+                    or theme.project_id != current.project_id or trigger.context_snapshot_id != current.context_snapshot_id):
+                raise AppError("CONTEXT_UNAVAILABLE", "Practice conversation identity changed.", 409)
+            seq = int(await session.scalar(select(func.coalesce(func.max(Message.seq), 0)).where(
+                Message.session_id == theme.id)) or 0) + 1
+            message = Message(session_id=theme.id, seq=seq, context_snapshot_id=current.context_snapshot_id,
+                              role="assistant", content=result.message, run_id=current.id)
+            session.add(message)
+            await session.flush()
+            public["message_id"] = message.id
         current.result = public
         current.status = "succeeded"
         await add_event(session, current.id, "succeeded", public)

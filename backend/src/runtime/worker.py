@@ -6,6 +6,7 @@ import os
 import signal
 from datetime import datetime, timezone
 from pathlib import Path
+from time import monotonic
 from uuid import uuid4
 
 from sqlalchemy import select, text
@@ -218,6 +219,7 @@ class Worker:
             await self.recover_applications()
             await self.recover()
             heartbeat_task = asyncio.create_task(self._heartbeat_loop())
+            next_index_refresh = 0.0
             while not self.stop.is_set():
                 if signalled(self.settings, "stop-worker"):
                     self.stop.set()
@@ -226,6 +228,11 @@ class Worker:
                 if run_id:
                     await self.execute(run_id)
                 else:
+                    if monotonic() >= next_index_refresh:
+                        from src.memory.retrieval import rebuild_index
+
+                        await rebuild_index(self.db, self.data_dir, stop=self.stop)
+                        next_index_refresh = monotonic() + 30
                     try:
                         await asyncio.wait_for(self.stop.wait(), 0.5)
                     except asyncio.TimeoutError:

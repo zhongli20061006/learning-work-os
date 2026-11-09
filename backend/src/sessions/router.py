@@ -1,4 +1,5 @@
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -12,6 +13,12 @@ from src.content_sharing import require_owned_space, retain_content
 from src.dependencies import SessionDep
 from src.errors import AppError
 from src.lifecycle.access import public_message, require_content_access, visible_content, visible_runs
+from src.materials.reference_context import (
+    ReferencePolicyPut,
+    preview_reference_context,
+    resolve_reference_context,
+    set_reference_policy,
+)
 from src.materials.references import SourceReferenceInput, reference_signature, verify_source_references
 from src.models import (
     Assessment,
@@ -54,6 +61,10 @@ class MessageCreate(InputModel):
     expected_draft_revision: int | None = Field(default=None, ge=0)
     expected_references_revision: int | None = Field(default=None, ge=0)
     source_references: list[SourceReferenceInput] | None = Field(default=None, max_length=8)
+    expected_activity_revision: int | None = Field(default=None, ge=0)
+    reference_plan_token: str | None = Field(default=None, max_length=64)
+    selected_reference_keys: list[str] | None = Field(default=None, max_length=10_000)
+    reference_policy_revision: int | None = Field(default=None, ge=0)
 
 
 class DraftPut(InputModel):
@@ -122,10 +133,64 @@ def _requested_signature(references: list[SourceReferenceInput] | None) -> str:
     return reference_signature([reference.model_dump() for reference in references or []])
 
 
+def _message_signature(payload):
+    return hashlib.sha256(json.dumps({"references": _requested_signature(payload.source_references),
+        "plan_token": payload.reference_plan_token, "selected_keys": payload.selected_reference_keys,
+        "policy_revision": payload.reference_policy_revision}, sort_keys=True).encode()).hexdigest()
+
+
 async def _stored_signature(session, message: Message) -> str:
     snapshot = await session.get(ContextSnapshot, message.context_snapshot_id)
     resolved = (snapshot.resolved_context if snapshot else None) or {}
     return reference_signature(resolved.get("source_references") or [])
+
+
+async def _message_request_matches(session, message, payload):
+    snapshot = await session.get(ContextSnapshot, message.context_snapshot_id)
+    signature = (snapshot.resolved_context or {}).get("message_request_signature") if snapshot else None
+    return message.content == payload.content and message.role == "user" and (
+        signature == _message_signature(payload) if signature else
+        await _stored_signature(session, message) == _requested_signature(payload.source_references))
+
+
+async def _reference_allowance(session, theme, data_dir, content=None):
+    from src.agents.chat_context import chat_payload
+    from src.model_gateway.service import preflight_budget
+
+    draft = await _composer_row(session, theme.id)
+    evidence_ids = list(await session.scalars(select(SessionEvidence.assessment_id).where(
+        SessionEvidence.session_id == theme.id)))
+    snapshot = await freeze_context(session, theme.project_id, theme.space_id, theme.id, theme.current_focus,
+        assessment_ids=evidence_ids, data_dir=data_dir, include_conversation=True,
+        include_memory=(theme.current_focus or {}).get("kind") != "practice",
+        verified_source_references=[], persist=False, memory_question=content if content is not None else draft.content if draft else "")
+    payload = await chat_payload(session, snapshot, pending_content=content if content is not None else
+                                 draft.content if draft else "", data_dir=data_dir)
+    budget = await preflight_budget(session, "chat", payload)
+    # References are JSON inside a JSON message string: escaping can double
+    # their bytes. This conservative allowance never promises excess tokens.
+    return max(0, budget["remaining"] // 2), budget
+
+
+@router.get("/sessions/{session_id}/reference-context")
+async def get_reference_context(session_id: str, request: Request, session: SessionDep):
+    theme = await require_entity(session, Session, session_id)
+    await require_owned_space(session, theme.space_id)
+    await require_content_access(session, "session", theme)
+    allowance, budget = await _reference_allowance(session, theme, Path(request.app.state.settings.data_dir))
+    result = await preview_reference_context(session, theme, data_dir=Path(request.app.state.settings.data_dir),
+                                              reference_budget_bytes=allowance)
+    return {**result, "gateway_budget": budget}
+
+
+@router.put("/sessions/{session_id}/reference-policy")
+async def put_reference_policy(session_id: str, payload: ReferencePolicyPut, request: Request, session: SessionDep):
+    theme = await require_entity(session, Session, session_id)
+    await require_owned_space(session, theme.space_id, active=True)
+    await require_content_access(session, "session", theme, action="write")
+    result = await set_reference_policy(session, theme, payload, data_dir=Path(request.app.state.settings.data_dir))
+    await session.commit()
+    return result
 
 
 async def _write_references(session, session_id: str, payload: DraftPut, *, project_id: str,
@@ -235,15 +300,12 @@ async def get_session(session_id: str, session: SessionDep):
 
 @router.post("/sessions/{session_id}/resume")
 async def resume_session(session_id: str, payload: ResumeInput, session: SessionDep):
+    from src.lifecycle.sessions import resume_session_transition
+
     item = await require_entity(session, Session, session_id)
     await require_owned_space(session, item.space_id, active=True)
     await require_content_access(session, "session", item, action="write")
-    if item.status == "completed":
-        raise AppError("SESSION_COMPLETED", "Completed sessions remain read-only.", 409)
-    if item.revision != payload.expected_revision:
-        raise AppError("VERSION_CONFLICT", "Session changed in another view.", 409)
-    item.status = "active"
-    item.revision += 1
+    await resume_session_transition(session, item, payload.expected_revision)
     await session.commit()
     return await get_session(session_id, session)
 
@@ -266,6 +328,9 @@ async def patch_session(session_id: str, payload: SessionPatch, session: Session
     if fields.get("status") not in (None, "active", "paused", "completed"):
         raise AppError("INPUT_INVALID", "Unsupported session status.", 422)
     if "focus" in fields:
+        from src.learning.activities import validate_activity_focus
+
+        await validate_activity_focus(session, item, fields["focus"])
         snapshot = await freeze_context(session, item.project_id, item.space_id, item.id, fields["focus"])
         fields["focus"] = snapshot.focus
     for key, value in fields.items():
@@ -290,16 +355,16 @@ async def list_messages(session_id: str, session: SessionDep):
 @router.post("/sessions/{session_id}/messages", status_code=201)
 async def send_message(session_id: str, payload: MessageCreate, request: Request, session: SessionDep):
     item = await require_entity(session, Session, session_id)
-    await require_owned_space(session, item.space_id, active=True)
-    await require_content_access(session, "session", item, action="write")
-    requested = _requested_signature(payload.source_references)
+    await require_owned_space(session, item.space_id)
+    await require_content_access(session, "session", item)
     existing = await session.scalar(select(Message).where(Message.session_id == item.id, Message.request_id == payload.request_id))
     if existing:
-        if (existing.content != payload.content or existing.role != "user"
-                or await _stored_signature(session, existing) != requested):
+        if not await _message_request_matches(session, existing, payload):
             raise AppError("REQUEST_ID_CONFLICT", "This request id already belongs to different message content.", 409)
         run = await session.scalar(select(ExecutionRun).where(ExecutionRun.id == existing.run_id)) if existing.run_id else None
         return await _message_response(session, existing, run)
+    await require_owned_space(session, item.space_id, active=True)
+    await require_content_access(session, "session", item, action="write")
     if item.status != "active":
         raise AppError("SESSION_NOT_ACTIVE", "Resume this Session before sending a message.", 409)
     if item.revision != payload.expected_session_revision:
@@ -311,20 +376,34 @@ async def send_message(session_id: str, payload: MessageCreate, request: Request
         raise AppError("VERSION_CONFLICT", "Session focus changed; refresh it before sending.", 409)
     existing = await session.scalar(select(Message).where(Message.session_id == item.id, Message.request_id == payload.request_id))
     if existing:
-        if (existing.content != payload.content or existing.role != "user"
-                or await _stored_signature(session, existing) != requested):
+        if not await _message_request_matches(session, existing, payload):
             raise AppError("REQUEST_ID_CONFLICT", "This request id already belongs to different message content.", 409)
         run = await session.get(ExecutionRun, existing.run_id) if existing.run_id else None
         return await _message_response(session, existing, run)
+    from src.learning.activities import require_current_session
+
+    activity = await require_current_session(session, item, payload.expected_activity_revision)
+    if activity and activity.kind == "practice":
+        raise AppError("PRACTICE_ASSIST_REQUIRED", "练习讨论请使用原协作入口，不能同时创建普通聊天。", 409)
+    data_dir = Path(request.app.state.settings.data_dir)
+    allowance, _ = await _reference_allowance(session, item, data_dir, payload.content)
+    resolution = await resolve_reference_context(session, item, data_dir=data_dir,
+        explicit_references=payload.source_references, plan_token=payload.reference_plan_token,
+        selected_keys=payload.selected_reference_keys, expected_policy_revision=payload.reference_policy_revision,
+        reference_budget_bytes=allowance)
     evidence_ids = list(await session.scalars(
         select(SessionEvidence.assessment_id).where(SessionEvidence.session_id == item.id)
     ))
     snapshot = await freeze_context(
         session, item.project_id, item.space_id, item.id, item.current_focus,
         assessment_ids=evidence_ids,
-        source_references=payload.source_references,
-        data_dir=Path(request.app.state.settings.data_dir),
+        verified_source_references=resolution.source_references,
+        reference_plan=resolution.reference_plan,
+        data_dir=data_dir,
+        include_conversation=True,
+        memory_question=payload.content,
     )
+    snapshot.resolved_context = {**snapshot.resolved_context, "message_request_signature": _message_signature(payload)}
     capabilities = (await session.get(Space, item.space_id)).capabilities
     role = "coder" if "work" in capabilities and "learning" not in capabilities else "tutor"
     agent = await resolve_agent(session, role)
@@ -333,10 +412,21 @@ async def send_message(session_id: str, payload: MessageCreate, request: Request
                       request_id=payload.request_id, role="user", content=payload.content)
     session.add(message)
     await session.flush()
+    from src.agents.chat_context import chat_payload
+    from src.model_gateway.service import preflight_budget
+
+    budget = await preflight_budget(session, "chat", await chat_payload(
+        session, snapshot, trigger_message_id=message.id, data_dir=data_dir))
+    if not budget["allowed"]:
+        raise AppError("REFERENCE_CONFIRMATION_REQUIRED", "本次完整上下文超过预算，请减少引用或问题后重新确认。", 409)
     run = await create_run(session, item.project_id, "chat", {
         "session_id": item.id, "message_id": message.id, "content": payload.content,
     }, session_id=item.id, context_snapshot_id=snapshot.id, agent_definition_id=agent.id)
     message.run_id = run.id
+    if "memory_coverage" in snapshot.resolved_context:
+        from src.memory.audit import record_retrieval
+
+        await record_retrieval(session, run, snapshot)
     draft_cleared = False
     if payload.expected_draft_revision is not None:
         draft = await _composer_row(session, item.id)
@@ -362,6 +452,9 @@ async def send_message(session_id: str, payload: MessageCreate, request: Request
                     session_id=item.id, kind="message_composer", target_id=REFERENCES_TARGET,
                     content="[]", revision=1,
                 ))
+    from src.learning.resume import checkpoint_discussion
+
+    await checkpoint_discussion(session, item)
     await session.commit()
     return await _message_response(session, message, run, draft_cleared=draft_cleared)
 

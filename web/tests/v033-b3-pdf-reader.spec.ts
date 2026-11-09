@@ -97,21 +97,25 @@ test("03-B PDF 阅读器渲染页面、选文引用并写入讨论草稿", async
     expect(await reader.locator(".textLayer span").first().evaluate(element =>
       parseFloat(getComputedStyle(element).fontSize))).toBeGreaterThan(0);
 
-    const selectedText = await page.evaluate(() => {
-      const layer = document.querySelector(".pdf-reader .textLayer");
-      const span = layer?.querySelector("span");
-      if (!span || !layer) return "";
-      const range = document.createRange();
-      range.selectNodeContents(span);
-      const selection = window.getSelection();
-      selection?.removeAllRanges();
-      selection?.addRange(range);
-      layer.dispatchEvent(new MouseEvent("mouseup", {bubbles: true}));
-      return selection?.toString() || "";
+    const firstSpan = reader.locator(".textLayer span").first();
+    await firstSpan.scrollIntoViewIfNeeded();
+    const box = (await firstSpan.boundingBox())!;
+    await page.mouse.move(box.x + 1, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width - 1, box.y + box.height / 2, {steps: 16});
+    await page.mouse.up();
+    const selectedText = await page.evaluate(() => window.getSelection()?.toString() || "");
+    const retainedSelections = await page.evaluate(async () => {
+      const span = document.querySelector(".pdf-reader .textLayer span")!;
+      const samples: string[] = [];
+      for (let i = 0; i < 12; i++) {await new Promise(requestAnimationFrame); samples.push(JSON.stringify({text:window.getSelection()?.toString(),connected:span?.isConnected,width:document.querySelector(".pdf-reader-page")?.clientWidth,height:document.querySelector(".pdf-reader-page")?.clientHeight,focus:document.activeElement?.tagName}));}
+      return samples;
     });
+    expect(retainedSelections.every(text => text.includes("Alpha"))).toBeTruthy();
+
     expect(selectedText).toContain("Alpha");
 
-    await reader.getByRole("button", {name: "询问导师", exact: true}).click();
+    await reader.locator(".pdf-selection-actions").getByRole("button", {name: "询问导师", exact: true}).click();
     const picker = library.getByRole("region", { name: "引用到讨论", exact: true });
     await expect(picker.getByLabel("选择目标讨论")).toHaveValue("");
     await expect(picker.getByLabel("选择目标讨论")).toBeFocused();
@@ -143,7 +147,7 @@ test("03-B PDF 阅读器渲染页面、选文引用并写入讨论草稿", async
       view: "learning", project: project.id, space: space.id, tab: "session", session: session.session.id,
     });
     await page.goto(`/?${discussion}#access=${encodeURIComponent(token)}`);
-    const chips = page.getByLabel("已引用资料", {exact: true});
+    const chips = page.locator(".composer-form > .source-chips");
     await expect(chips).toBeVisible({timeout: 20_000});
     await expect(chips.getByText("paper.pdf")).toBeVisible();
     await page.getByLabel("给当前导师留言").fill("这段文字讲了什么？");
@@ -208,25 +212,42 @@ test("PDF 选区询问导师显示原 Tutor、保留草稿且只在主动发送�
     await expect(composer).toBeEditable();
     await composer.fill("保留我正在编辑的问题");
     const library = page.getByRole("region", {name: "上传资料库", exact: true});
-    await library.locator(".material-library-list").getByRole("button", {name: /node\.pdf/}).click();
+    await page.getByRole("button", {name: "布局", exact: true}).click();
     await page.getByRole("button", {name: "仅看学习区域", exact: true}).click();
     const reader = library.getByLabel(/PDF 阅读器/);
     await expect(reader.getByText(/第 1 \/ 2 页/)).toBeVisible();
-    await page.evaluate(() => {
-      const layer = document.querySelector(".pdf-reader .textLayer")!;
-      const range = document.createRange(); range.selectNodeContents(layer.querySelector("span")!);
-      const selection = window.getSelection()!; selection.removeAllRanges(); selection.addRange(range);
-      layer.dispatchEvent(new MouseEvent("mouseup", {bubbles: true}));
+    await reader.getByLabel("PDF 缩放模式").selectOption("page");
+    await expect.poll(()=>reader.locator(".pdf-reader-page").evaluate(el=>el.querySelector("canvas")!.getBoundingClientRect().height-el.clientHeight)).toBeLessThanOrEqual(0);
+    const nodeSpan=reader.locator(".textLayer span").first();
+    await nodeSpan.scrollIntoViewIfNeeded();
+    const nodeBox=(await nodeSpan.boundingBox())!;
+    const viewportBefore=await reader.locator(".pdf-reader-page").evaluate(el=>({width:el.clientWidth,height:el.clientHeight}));
+    await page.mouse.move(nodeBox.x+1,nodeBox.y+nodeBox.height/2);await page.mouse.down();
+    await page.mouse.move(nodeBox.x+nodeBox.width-1,nodeBox.y+nodeBox.height/2,{steps:16});await page.mouse.up();
+    const nativeSamples=await page.evaluate(async()=>{
+      const span=document.querySelector(".pdf-reader .textLayer span")!;const samples=[];
+      for(let i=0;i<12;i++){await new Promise(requestAnimationFrame);samples.push({text:window.getSelection()?.toString(),connected:span?.isConnected,width:document.querySelector(".pdf-reader-page")?.clientWidth,height:document.querySelector(".pdf-reader-page")?.clientHeight});}
+      return samples;
     });
-    await reader.getByRole("button", {name: "询问导师", exact: true}).click();
+    expect(nativeSamples.every(sample=>sample.height===viewportBefore.height && sample.width===viewportBefore.width)).toBeTruthy();
+    expect(nativeSamples.every(sample=>sample.text?.includes("Alpha"))).toBeTruthy();
+    await reader.locator(".pdf-selection-actions").getByRole("button", {name: "询问导师", exact: true}).click();
     await expect(composer).toBeVisible();
     await expect(composer).toBeFocused();
-    await expect(page.getByLabel("已引用资料", {exact: true})).toContainText("第 1");
+    await expect(page.locator(".composer-form > .source-chips")).toContainText("第 1");
     expect((await (await request.get(`/api/v1/sessions/${session.id}/messages`)).json()).length).toBe(0);
     const draft = await (await request.get(`/api/v1/sessions/${session.id}/drafts/message_composer/default`)).json();
     expect(draft.references[0].kind).toBe("pdf_page");
     expect(draft.references[0].quote).toContain("Alpha");
     await expect(composer).toHaveValue("保留我正在编辑的问题");
+    const repeatSpan=reader.locator(".textLayer span").first();await repeatSpan.scrollIntoViewIfNeeded();
+    const repeatBox=(await repeatSpan.boundingBox())!;
+    await page.mouse.move(repeatBox.x+1,repeatBox.y+repeatBox.height/2);await page.mouse.down();
+    await page.mouse.move(repeatBox.x+repeatBox.width-1,repeatBox.y+repeatBox.height/2,{steps:16});await page.mouse.up();
+    const repeated=await page.evaluate(async()=>{const samples=[];for(let i=0;i<12;i++){await new Promise(requestAnimationFrame);samples.push(window.getSelection()?.toString()||"");}return samples;});
+    expect(repeated.every(text=>text.includes("Alpha"))).toBeTruthy();
+    await library.getByRole("region",{name:"引用到讨论",exact:true}).getByRole("button",{name:"移除",exact:true}).click();
+
     await composer.fill("插入引用后继续编辑的问题");
     const response = page.waitForResponse(item => item.request().method() === "POST" &&
       item.url().endsWith(`/sessions/${session.id}/messages`));
@@ -240,15 +261,15 @@ test("PDF 选区询问导师显示原 Tutor、保留草稿且只在主动发送�
     await page.setViewportSize({width: 500, height: 1000});
     await page.getByRole("button", {name: "学习区域", exact: true}).click();
     await reader.getByRole("button", {name: "下一页", exact: true}).click();
-    await expect(reader.getByRole("button", {name: "询问导师", exact: true})).toHaveCount(0);
+    await expect(reader.locator(".pdf-selection-actions").getByRole("button", {name: "询问导师", exact: true})).toHaveCount(0);
     await expect(reader.locator(".textLayer")).toContainText("Beta page text");
     await page.evaluate(() => {
       const layer = document.querySelector(".pdf-reader .textLayer")!;
       const range = document.createRange(); range.selectNodeContents(layer.querySelector("span")!);
       const selection = window.getSelection()!; selection.removeAllRanges(); selection.addRange(range);
-      layer.dispatchEvent(new MouseEvent("mouseup", {bubbles: true}));
+      layer.dispatchEvent(new PointerEvent("pointerup", {bubbles: true}));
     });
-    await reader.getByRole("button", {name: "询问导师", exact: true}).click();
+    await reader.locator(".pdf-selection-actions").getByRole("button", {name: "询问导师", exact: true}).click();
     await expect(composer).toBeVisible();
     await expect(composer).toHaveValue("请解释这段内容。");
     await expect(composer).toBeFocused();

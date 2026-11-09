@@ -12,6 +12,8 @@ import type {
   NodeMaterialLink,
   MemoryCandidate,
   MemoryEntry,
+  MemoryCandidateInput,
+  MemoryWriteMeta,
   Overview,
   Project,
   Proposal,
@@ -194,25 +196,23 @@ export const api = {
     }),
   memoryCandidate: (
     projectId: string,
-    layer: string,
-    content: string,
-    source: string,
+    data: MemoryCandidateInput,
   ) =>
     request<MemoryCandidate>(
       `/projects/${id(projectId)}/memory-candidates`,
       "POST",
-      { layer, content, source },
+      data,
     ),
-  memoryDecision: (candidateId: string, decision: "confirm" | "reject") =>
-    request<MemoryEntry>(
+  memoryDecision: (candidateId: string, data: MemoryWriteMeta & {decision: "confirm" | "reject"}) =>
+    request<MemoryCandidate>(
       `/memory-candidates/${id(candidateId)}/decision`,
       "POST",
-      { decision },
+      data,
     ),
-  updateMemory: (memoryId: string, content: string) =>
-    request<MemoryEntry>(`/memory/${id(memoryId)}`, "PATCH", { content }),
-  deleteMemory: (memoryId: string) =>
-    request<void>(`/memory/${id(memoryId)}`, "DELETE"),
+  updateMemory: (memoryId: string, data: MemoryWriteMeta & {content: string}) =>
+    request<MemoryEntry>(`/memory/${id(memoryId)}`, "PATCH", data),
+  deleteMemory: (memoryId: string, data: MemoryWriteMeta) =>
+    request<void>(`/memory/${id(memoryId)}?expected_revision=${data.expected_revision}&request_id=${id(data.request_id)}`, "DELETE"),
   importMaterial: (projectId: string, path: string) =>
     request<Material>(`/projects/${id(projectId)}/materials/import`, "POST", {
       path,
@@ -321,6 +321,8 @@ export const api = {
     if (query.cursor) params.set("cursor", query.cursor);
     if (query.project_id) params.set("project_id", query.project_id);
     if (query.space_id) params.set("space_id", query.space_id);
+    if (query.activity_id) params.set("activity_id", query.activity_id);
+    if (query.activity_kind) params.set("activity_kind", query.activity_kind);
     return request<HistoryPage>(`/history?${params.toString()}`, "GET", undefined, signal);
   },
   runtime: (signal?: AbortSignal) => request<RuntimeStatus>("/runtime/status", "GET", undefined, signal),

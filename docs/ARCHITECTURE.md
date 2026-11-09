@@ -1,6 +1,38 @@
 # Learning OS Technical Architecture v0.3
 
-2026-10-31 快捷发问当前责任：PdfReader 仅产出选区与页码，MaterialLibraryPanel 协调已有引用草稿 CAS，LearningNode 提供准确可写目标，LearningWorkspace 仅负责露出原 Tutor；引用可信度、冻结与调用前复核仍由后端负责。后续跨文档复用该协调路径，Message 来源需独立判别合同，不能伪造材料字段或把授权放进 Markdown。B5／B6 等未来活动／续学／作用域结构尚未实现，详细现有 owner 与缺口见版本总计划第 8 节，不能把拟议模块写成当前架构。
+B6-C 的 `learning/resume.py` 唯一持有续学投影及 CAS/回执；显式业务 checkpoint 在原 Project 事务内调用。原 History owner 核可信来源、Space 范围和活动筛选。前端 URL 的 session 与 practiceSession 分别指向节点/通用讨论与练习讨论，position 只带有界定位元数据。Reader 负责准确原件和冻结解析恢复。Activity/current 和 Session 生命周期继续沿 B5 owner。
+
+B6-B 的 `memory/retrieval.py` 持有派生 FTS5 文件、词法查询和范围内候选。绑定讨论及练习协作从 Store 批量复核后冻结正文和凭据，发送沿原 Gateway 出站锁再核。原 Worker 在空闲时构建独立临时索引，核对 Store 版本后原子发布。Store、派生索引和 Audit 分别持有当前事实、候选和事件元数据。
+
+B6-A 由 Memory Store 持写入及 CAS，来源核验在来源自身的 Project/Space/Session 中执行。B5 旧凭据继续精确比对原字段，版本 2 额外绑定主题和来源摘要。原消费链在冻结、Worker 和 Gateway 核验，来源关停和 Store 变更沿出站锁排序。此阶段仅建立派生索引的 dirty/generation 边界，主题检索归 B6-B。
+
+2026-11-03 有界响应修复：Gateway 普通响应采用流式读取，原始传输块及解码后字节各自累计不超过 2,000,000 字节；SSE 在组行前计量，再增量处理 UTF-8/CRLF。超限中止读取并关闭响应，保留已出站请求的 unknown_usage/额度预留，总时限、取消与原 OutboundBody 撤销锁保持；本地压缩解码器的瞬时内存峰值和真实供应商未由合成验证证明。
+
+## 节点阅读整改责任（2026-11-01）
+
+LearningWorkspace继续唯一持有布局/专注快照，NodeResourcePanel向原MaterialLibraryPanel传workspace呈现与管理抽屉状态；组件位置/key保持，布局不调用Session/Activity写端点。节点局部CSS解除壳宽/留白限制，实际容器尺寸和有效视口决定布局；PdfReader用ResizeObserver+串行取消渲染，DocxReader按冻结结构呈现并产生准确选区，OfficeReader仍持格式分派。历史预览的阅读位置隔离，原引文保存仍由MaterialLibraryPanel单次CAS处理。
+
+DOCX元信息由原office_worker/office有界增量输出reader_structure_version=1；图片字节嵌入原私有不可变结果JSON，沿material_handler→write_parse_result原子发布，不增加数据库/独立资产目录。library.read_parse_result_file默认剥离data_base64，只有受控资产接口显式读私有字节；模型/引用消费者沿默认安全投影，Run仍只保存摘要。原包校验和4MiB/30秒/512MiB上限保留，不自动重解析旧资料；图像显示不新增模型外发权限。
+
+## v0.3.3 B5 合并责任链（2026-11-01；已接入原持久验收环境，待用户验收）
+
+`learning/activities.py` 唯一协调准确 Activity/current/回执/CAS；activity_router 仅接 DTO，Session 的恢复转换沿 `lifecycle/sessions.py` 抽成无 commit 函数供显式 continue 原子复用。新绑定发问/assist 核 current，Worker 完成不再要求仍为 current。`models/learning_activity.py`、Session nullable 绑定和冻结 0020 落存储约束，旧 NULL 和 Planning 责任保持。
+
+`materials/reference_context.py` 只规划同 Session 引用/独立策略/预算选择，格式和片段真实性由 references owner 核验；0021 保存策略及回执。`sessions/router.py` 在项目事务里解析最终集合、冻结消息及独立草稿 CAS；`agents/chat_context.py` 统一入队预检与 Worker 输入。`model_gateway/service.py` 的 prepare_payload/preflight_budget/reserve 复用同一准备和预算定义；GET 只读、不建费用预留，最终出站继续 `memory/egress.py` 的有界撤销协调。当前旧数组先按实际输出剥离，历史派生来源仍严格核验，不将原始 Snapshot/Audit 变成记忆检索源。
+
+`practices/interaction.py` 接准确活动、Session/workspace 双版本和一次 assist 事务；`runtime/practice_interaction_handler.py` 仅消费公开定义/工作区/本 Session 前文，完成时同事务写 Message/建议/Run。0022 扩既有 chat 索引覆盖 assist，冲突原样报告；Worker/Gateway/Usage 不另建状态机。`agents/dependencies.py` 仍唯一解析材料与历史来源闭包，删除预览、访问、Worker 和出站共用。
+
+前端 `learning/ActivityDiscussion`/activityApi/useLearningActivity 只消费后端事实；Node/Material/Exploration/Practice 各接准确入口，旧 NULL Session 继续原组件，主导航和 Work 不重做。ReferenceContext/Chips/Preview 处理继承选择、安全消息展示及不可变版本回跳；Office 快捷沿 MaterialLibraryPanel 原草稿协调。LearningWorkspace 在露出原 Tutor 后聚焦；切历史/迟到 ACK 保护本地输入。原持久验收库经明确授权由0018升至0022，一致性备份/副本恢复及旧数据核验后才升级原库；核验候选已同步至web/dist，旧dist和关联数据受保护，原桌面入口重启API/Worker。同一18770提供生产前端/API，5183仅为可选开发绑定，本轮未启动。
+
+## v0.3.3 B5-A 保护责任（2026-11-01；已纳入统一 B5，原验收库已0022）
+
+`agents/context.py` 冻结记忆凭据和历史消息名单，`agents/dependencies.py` 唯一解析 Run/快照材料依赖并迭代复核历史闭包；材料专属删除预览、生命周期 graph/access 和模型输入复用该 owner。快照保存来源根及版本，组装内缓存不跨请求保留；旧不可证明 assistant 仅排除未来输入，历史展示不改写。
+
+`memory/service.py` 负责版本/hash/scope校验和数据库级 `MemoryLease`，复用 `runtime/processes.ServiceLock` 的 OS 锁。API 的记忆修改/撤销从首次数据库读取之前持锁至提交；`memory/egress.py` 和 Gateway 普通/流式请求在同锁内最后复核并发送请求体，发完立即解锁，不持 SQLite 写事务或锁等待模型回答。等待锁 5 秒，网络连接/写入沿 Gateway 有界 timeout；取消/失败始终释放锁。`context_egress_started` 是传输尝试的先后证据，不证明供应商已收到；未发正文的取消释放预算，可能外发但无实际 usage 保留未知账务。请求体使用 [HTTPX 异步请求流](https://www.python-httpx.org/async/#streaming-requests)，无新依赖。
+
+冻结迁移 0019 仅增加 MemoryEntry.revision，临时合成库验证升级/降级与备份恢复；统一 B5 后续迁移至 0022，见上节。正式0015未迁移；既有验收库已按授权由0018升级0022，原启动版本门保持fail-closed，仍禁止直接启动不匹配的其他旧库。B6 检索仍未实现。
+
+快捷发问责任沿 2026-10-31 的原链：PdfReader/OfficeReader 产出准确选区定位，MaterialLibraryPanel 协调已有引用草稿 CAS，LearningNode 提供准确可写目标，LearningWorkspace 负责露出和聚焦原 Tutor；引用可信度、冻结与调用前复核仍由后端负责。B5-O 已复用到三种 Office，普通 Message 来源选段仍需独立判别合同，不能伪造材料字段或把授权放进 Markdown。B6 续学/作用域与检索尚未实现，原总计划第 8 节的历史审查缺口以本次实际实施记录更新，不将剩余拟议模块写成当前架构。
 
 2026-10-31 PDF 样式边界：PdfReader 不导入全量 pdf_viewer.css，避免其全局 .sidebar、:root 和 color-scheme 改写应用。必要文字层样式由 materials/readers.css 的 .pdf-reader 前缀隔离，局部维护 PDF 缩放变量；应用导航继续由 styles.css 唯一负责，PDF 加载不改变主题或布局。
 
@@ -36,7 +68,7 @@ PDF 用锁定 `pypdf==6.4.2` 逐页 `extract_text()`，页内字符、总字符�
 
 `scripts/v033_environment.py` 只读核对本工作区既有 B2 验收记录、目录边界和数据库/当前迁移 head，输出无凭据绑定；它不承担迁移、服务状态机或第二套 Settings。`start-v033.ps1` 将该绑定传给原 `start.ps1`，只修改并恢复当前进程环境；桌面通过原 `start-desktop.ps1` 的白名单参数复用失败弹窗，默认旧行为保持。独立安装器只写新名字的桌面入口，碰撞时保留已有文件并拒绝覆盖。
 
-当前 API/Worker 使用既有 B2 0018 库及 loopback 18770；可选 Vite 使用 5183 并明确代理到 18770。缺少显式 API 地址时，Vite serve 拒绝启动；build 不要求运行中的 API，Playwright 保持其自有隔离地址。旧正式 8000/0015 与本目录 0017 合成基线不参与此入口，不因新增入口自动迁移或复制。控制凭据、Run Bearer、预算、沙箱和原业务责任不变。
+当前 API/Worker 使用原B2验收数据集（经B5授权由0018升级0022）及 loopback 18770；可选 Vite 使用 5183 并明确代理到 18770。缺少显式 API 地址时，Vite serve 拒绝启动；build 不要求运行中的 API，Playwright 保持其自有隔离地址。旧正式 8000/0015 与本目录 0017 合成基线不参与此入口，不因新增入口自动迁移或复制。控制凭据、Run Bearer、预算、沙箱和原业务责任不变。
 
 
 ﻿## v0.3.3 B2 资料库实现边界（2026-10-25；技术完成，待统一验收）

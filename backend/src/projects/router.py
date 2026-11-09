@@ -132,6 +132,15 @@ async def get_project(project_id: str, session: SessionDep):
 
 @router.patch("/projects/{project_id}")
 async def patch_project(project_id: str, payload: ProjectPatch, session: SessionDep):
+    if payload.status is not None:
+        from src.memory.service import MemoryLease
+
+        async with MemoryLease(session.bind):
+            return await _patch_project(project_id, payload, session)
+    return await _patch_project(project_id, payload, session)
+
+
+async def _patch_project(project_id, payload, session):
     project = await require_owned_project(session, project_id)
     fields = payload.model_dump(exclude_unset=True)
     if getattr(project, "lifecycle_state", "active") != "active":
@@ -152,6 +161,13 @@ async def patch_project(project_id: str, payload: ProjectPatch, session: Session
 
 @router.post("/projects/{project_id}/lifecycle")
 async def change_project_lifecycle(project_id: str, payload: LifecycleChange, request: Request, session: SessionDep):
+    from src.memory.service import MemoryLease
+
+    async with MemoryLease(session.bind):
+        return await _change_project_lifecycle(project_id, payload, request, session)
+
+
+async def _change_project_lifecycle(project_id, payload, request, session):
     project = await require_owned_project(session, project_id)
     changed = await transition_lifecycle(
         session,
@@ -202,7 +218,7 @@ async def delete_project(project_id: str, request: Request, session: SessionDep)
 
 
 @router.get("/projects/{project_id}/overview")
-async def overview(project_id: str, session: SessionDep):
+async def overview(project_id: str, session: SessionDep, request: Request):
     project = await require_owned_project(session, project_id)
     spaces = list(await session.scalars(select(Space).where(Space.project_id == project_id).order_by(Space.created_at)))
     sessions = list(await session.scalars(select(Session).where(Session.project_id == project_id).order_by(Session.updated_at.desc()).limit(12)))
@@ -249,12 +265,13 @@ async def overview(project_id: str, session: SessionDep):
     approvals = list(await session.scalars(select(Approval).join(ExecutionRun).where(
         ExecutionRun.project_id == project_id, Approval.status == "pending"
     )))
-    user, _workspace = await ensure_identity(session)
+    user, workspace = await ensure_identity(session)
     memories = list(await session.scalars(select(MemoryEntry).where(
-        MemoryEntry.deleted.is_(False), MemoryEntry.status == "confirmed",
+        MemoryEntry.workspace_id == workspace.id, MemoryEntry.deleted.is_(False), MemoryEntry.status == "confirmed",
         ((MemoryEntry.project_id == project_id) | ((MemoryEntry.layer == "personal") & (MemoryEntry.user_id == user.id)))
     )))
     from src.materials.access import material_values
+    from src.memory.router import memory_value
 
     visible_materials = await visible_content(session, "material", materials)
     return {**await content_overview(session, project_id),
@@ -265,7 +282,8 @@ async def overview(project_id: str, session: SessionDep):
             "materials": await material_values(session, visible_materials), "practices": [serialize(x) for x in practices],
             "tasks": [serialize(x) for x in await visible_content(session, "task", tasks)], "proposals": [serialize(x) for x in await visible_content(session, "proposal", proposals)],
             "runs": [serialize(x) for x in await visible_runs(session, runs)], "artifacts": [serialize(x) for x in await visible_content(session, "artifact", artifacts, action="share")],
-            "memory_candidates": [serialize(x) for x in candidates], "memory_entries": [serialize(x) for x in memories],
+            "memory_candidates": [serialize(x) for x in candidates], "memory_entries": [
+                await memory_value(session, entry, data_dir=request.app.state.settings.data_dir) for entry in memories],
             "pending_approvals": [serialize(x) for x in approvals],
             "pending_items": [{"type": "memory_candidate", "id": x.id} for x in candidates]
                 + [{"type": "graph_version", "id": x.id} for x in drafts]

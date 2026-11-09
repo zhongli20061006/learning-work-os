@@ -27,6 +27,8 @@ export interface HistoryTarget {
   project_id?: string | null;
   space_id?: string | null;
   session_id?: string | null;
+  practice_session_id?: string | null;
+  node_revision_id?: string | null;
   node_id?: string | null;
   graph_version_id?: string | null;
   practice_id?: string | null;
@@ -44,6 +46,9 @@ export interface HistoryRelation {
 }
 
 export interface HistoryRecord {
+  activity_id?: string | null;
+  activity_kind?: "node" | "practice" | "material" | "exploration" | null;
+  source_unavailable_reason?: string;
   id: string;
   type: HistoryKind;
   title: string;
@@ -73,6 +78,8 @@ export interface HistoryPage {
 }
 
 export interface HistoryQuery {
+  activity_id?: string;
+  activity_kind?: "node" | "practice" | "material" | "exploration";
   type: HistoryFilter;
   q: string;
   sort: HistorySort;

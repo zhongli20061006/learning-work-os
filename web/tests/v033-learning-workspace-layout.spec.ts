@@ -1,4 +1,4 @@
-﻿import { expect, test, type APIRequestContext } from "@playwright/test";
+import { expect, test, type APIRequestContext } from "@playwright/test";
 import { controlledApi } from "./helpers";
 
 async function fixture(api: APIRequestContext) {
@@ -50,7 +50,7 @@ test("B1-C 三视口默认分屏、辅助层覆盖、内部对照与零业务写
     expect((await geometry(tutor)).width).toBeGreaterThan(0);
     expect((await geometry(main)).y).toBeLessThan(900);
     await expect(page.getByRole("button", {name: "资料 / 视频", exact: true})).toHaveAttribute("aria-pressed", "true");
-    await expect(page.getByRole("button", {name: "资料与练习内部对照", exact: true})).toHaveAttribute("aria-pressed", "false");
+    await expect(page.locator(".learning-workspace-practice")).toBeHidden();
 
     const mainBefore = await geometry(main);
     const notesTrigger = page.getByRole("button", {name: "目标与笔记", exact: true});
@@ -63,33 +63,34 @@ test("B1-C 三视口默认分屏、辅助层覆盖、内部对照与零业务写
     await expect(notes).toBeHidden();
     await expect(notesTrigger).toBeFocused();
 
-    await page.getByRole("button", {name: "资料与练习内部对照", exact: true}).click();
-    await expect(page.getByRole("button", {name: "资料与练习内部对照", exact: true})).toHaveAttribute("aria-pressed", "true");
+    await page.getByText("布局", {exact:true}).click();
+    await expect(page.getByRole("button", {name:"资料与练习内部对照",exact:true})).toBeDisabled();
     await expect(page.locator(".learning-workspace-resource")).toBeVisible();
-    await expect(page.locator(".learning-workspace-practice")).toBeVisible();
-    const resource = await geometry(page.locator(".learning-workspace-resource"));
-    const practice = await geometry(page.locator(".learning-workspace-practice"));
-    expect(resource.width).toBeGreaterThan(0);
-    expect(practice.width).toBeGreaterThan(0);
+    await expect(page.locator(".learning-workspace-practice")).toBeHidden();
+    await expect(tutor).toBeVisible();
 
     const separator = page.getByRole("separator", {name: "调整学习区域与导师的比例", exact: true});
     expect(Number(await separator.getAttribute("aria-valuenow"))).toBe(65);
     await page.getByRole("button", {name: "上下分屏", exact: true}).click();
     await expect(separator).toHaveAttribute("aria-orientation", "horizontal");
+    await page.getByRole("button", {name:"布局",exact:true}).click();
     await page.getByRole("button", {name: "恢复默认", exact: true}).click();
     await expect(separator).toHaveAttribute("aria-orientation", "vertical");
     expect(Number(await separator.getAttribute("aria-valuenow"))).toBe(65);
-    await expect(page.getByRole("button", {name: "资料与练习内部对照", exact: true})).toHaveAttribute("aria-pressed", "false");
+    await expect(page.locator(".learning-workspace-practice")).toBeHidden();
     await expect(tutor).toBeVisible();
 
     await page.setViewportSize({width: 1024, height: 768});
     expect((await geometry(main)).width).toBeGreaterThan(0);
-    expect((await geometry(tutor)).width).toBeGreaterThan(0);
+    await expect(tutor).toBeHidden();
+    await page.getByRole("button",{name:"Tutor 面板",exact:true}).click();
+    await expect(tutor).toBeVisible();
+    await page.getByRole("button",{name:"学习区域",exact:true}).click();
     await page.screenshot({path: testInfo.outputPath("b1c-1024x768.png"), fullPage: true});
 
     await page.setViewportSize({width: 390, height: 844});
     await expect(page.getByRole("button", {name: "资料 / 视频", exact: true})).toBeVisible();
-    await expect(page.getByRole("button", {name: "动手练习", exact: true})).toBeVisible();
+    await expect(page.getByRole("button", {name: "生成 / 选择练习", exact: true})).toBeVisible();
     await expect(page.getByRole("button", {name: "Tutor 面板", exact: true})).toBeVisible();
     await page.getByRole("button", {name: "Tutor 面板", exact: true}).click();
     await expect(page.getByLabel("给当前导师留言", {exact: true})).toBeVisible();

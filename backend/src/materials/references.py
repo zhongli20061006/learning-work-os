@@ -9,6 +9,7 @@ of silently pointing at a different result or original.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import re
 import unicodedata
@@ -114,7 +115,75 @@ def reference_signature(references: list[dict]) -> str:
             "locator": position,
             "quote": reference.get("quote") or "",
         })
+        if "quote_fragments" in reference:
+            projected[-1]["quote_fragments"] = [part.get("quote") or ""
+                                                for part in reference["quote_fragments"]]
     return json.dumps(projected, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def source_reference_input(reference: dict, *, quote: str | None = None) -> SourceReferenceInput:
+    """Convert a server-frozen projection to the existing strict format DTO."""
+    locator_models = {
+        "pdf_page": PdfPageLocator, "image_region": ImageRegionLocator,
+        "docx_block": DocxBlockLocator, "pptx_shape": PptxShapeLocator, "xlsx_range": XlsxRangeLocator,
+    }
+    locator = reference["locator"]
+    model = locator_models[locator["kind"]]
+    return SourceReferenceInput.model_validate({
+        **{key: reference.get(key) for key in ("material_id", "source_sha256", "parse_result_id")},
+        "quote": (reference.get("quote") or "") if quote is None else quote,
+        "locator": {key: value for key, value in locator.items() if key in model.model_fields},
+    })
+
+
+def canonical_reference_key(reference: dict | SourceReferenceInput) -> str:
+    """Stable version+locator identity; fragment text never changes source identity."""
+    value = reference if isinstance(reference, SourceReferenceInput) else source_reference_input(reference)
+    projected = value.model_dump()
+    projected["quote"] = ""
+    if projected["locator"]["kind"] == "xlsx_range":
+        bounds = projected["locator"]["range"].split(":")
+        if len(bounds) == 2 and bounds[0] == bounds[1]:
+            projected["locator"]["range"] = bounds[0]
+    return "ref1:" + hashlib.sha256(reference_signature([projected]).encode("utf-8")).hexdigest()
+
+
+async def verify_reference_fragments(session, *, project_id: str, space_id: str | None,
+                                     references: list[dict], data_dir: Path | None) -> dict:
+    """Verify separate fragments at one canonical locator without inventing a quote.
+
+    The outer planner enforces the final set's 8-locator and total quote budgets.
+    Every fragment still passes the existing per-quote DTO and format verifier.
+    """
+    if not references:
+        raise AppError("REFERENCE_UNAVAILABLE", "A reference requires a recorded locator.", 409)
+    identity = canonical_reference_key(references[0])
+    inputs = []
+    seen = set()
+    for reference in references:
+        if canonical_reference_key(reference) != identity:
+            raise AppError("REFERENCE_CHANGED", "Reference fragments belong to different locators.", 409)
+        fragments = reference.get("quote_fragments")
+        if fragments is not None and (not isinstance(fragments, list) or not fragments):
+            raise AppError("REFERENCE_UNAVAILABLE", "The frozen reference fragments are invalid.", 409)
+        for part in fragments if fragments is not None else [reference]:
+            if not isinstance(part, dict) or not isinstance(part.get("quote", ""), str):
+                raise AppError("REFERENCE_UNAVAILABLE", "The frozen reference fragment is invalid.", 409)
+            quote = part.get("quote") or ""
+            if quote in seen:
+                continue
+            seen.add(quote)
+            inputs.append(source_reference_input(reference, quote=quote))
+    checked = []
+    for value in inputs:
+        checked.extend(await verify_source_references(
+            session, project_id=project_id, space_id=space_id, references=[value], data_dir=data_dir,
+        ))
+    result = dict(checked[0])
+    if len(checked) > 1 or any("quote_fragments" in reference for reference in references):
+        result["quote_fragments"] = [{key: value[key] for key in ("quote", "text_verified", "source_text")}
+                                     for value in checked]
+    return result
 
 
 def _check_quote(pages: list[dict], page_number: int, quote: str) -> tuple[bool, str | None]:
@@ -356,28 +425,21 @@ async def verify_source_references(session, *, project_id: str, space_id: str | 
 async def revalidate_frozen_source_references(session, *, project_id: str, space_id: str | None,
                                               references: list[dict], data_dir: Path | None) -> None:
     """Check the same frozen source and locator before a model call, without rewriting it."""
-    locator_models = {
-        "pdf_page": PdfPageLocator, "image_region": ImageRegionLocator,
-        "docx_block": DocxBlockLocator, "pptx_shape": PptxShapeLocator, "xlsx_range": XlsxRangeLocator,
-    }
-    inputs = []
     try:
-        for reference in references:
-            locator = reference["locator"]
-            model = locator_models[locator["kind"]]
-            inputs.append(SourceReferenceInput.model_validate({
-                **{key: reference.get(key) for key in
-                   ("material_id", "source_sha256", "parse_result_id", "quote")},
-                "locator": {key: value for key, value in locator.items() if key in model.model_fields},
-            }))
-    except (KeyError, TypeError, ValidationError) as error:
+        total = sum(len(part.get("quote") or "") for reference in references
+                    for part in reference.get("quote_fragments") or [reference])
+        if len(references) > MAX_REFERENCES or total > MAX_TOTAL_QUOTE_CHARS:
+            raise AppError("REFERENCE_UNAVAILABLE", "The frozen reference set exceeds its allowed budget.", 409)
+        checked = [await verify_reference_fragments(
+            session, project_id=project_id, space_id=space_id, references=[reference], data_dir=data_dir,
+        ) for reference in references]
+    except (AttributeError, KeyError, TypeError, ValidationError) as error:
         raise AppError("REFERENCE_UNAVAILABLE", "The frozen source reference is invalid.", 409) from error
-    checked = await verify_source_references(
-        session, project_id=project_id, space_id=space_id, references=inputs, data_dir=data_dir,
-    )
     for frozen, current in zip(references, checked, strict=True):
         if (frozen.get("text_verified") != current.get("text_verified")
-                or frozen.get("source_text") != current.get("source_text")):
+                or frozen.get("quote") != current.get("quote")
+                or frozen.get("source_text") != current.get("source_text")
+                or frozen.get("quote_fragments") != current.get("quote_fragments")):
             raise AppError("REFERENCE_CHANGED", "The frozen source text no longer matches its result.", 409)
 
 
@@ -401,5 +463,6 @@ def public_references(snapshot_value: dict, *, hidden: set[str]) -> list[dict]:
         item = dict(reference)
         if str(item.get("material_id")) in hidden:
             item.update(source_text=None, quote="", hidden=True)
+            item.pop("quote_fragments", None)
         projected.append(item)
     return projected

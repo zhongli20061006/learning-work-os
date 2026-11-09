@@ -33,6 +33,10 @@ OFFICE_MAX_ROWS = 2_000
 OFFICE_MAX_CELLS = 20_000
 OFFICE_MAX_BLOCK_CHARS = 20_000
 OFFICE_MAX_TOTAL_CHARS = 1_500_000
+DOCX_MAX_IMAGE_BYTES = 512 * 1024
+DOCX_MAX_TOTAL_IMAGE_BYTES = 1024 * 1024
+DOCX_MAX_IMAGES = 20
+DOCX_MAX_IMAGE_PIXELS = 20_000_000
 
 DOCUMENT_LIMITS = {
     "max_input_bytes": MAX_INPUT_BYTES,
@@ -51,4 +55,8 @@ DOCUMENT_LIMITS = {
     "office_max_cells": OFFICE_MAX_CELLS,
     "office_max_block_chars": OFFICE_MAX_BLOCK_CHARS,
     "office_max_total_chars": OFFICE_MAX_TOTAL_CHARS,
+    "docx_max_image_bytes": DOCX_MAX_IMAGE_BYTES,
+    "docx_max_total_image_bytes": DOCX_MAX_TOTAL_IMAGE_BYTES,
+    "docx_max_images": DOCX_MAX_IMAGES,
+    "docx_max_image_pixels": DOCX_MAX_IMAGE_PIXELS,
 }

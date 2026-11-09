@@ -96,6 +96,8 @@ async def require_content_access(session, kind: str, item, *, action: Access = "
         await lock_project(session, item.project_id)
         await session.refresh(item)
     await require_lifecycle_access(session, kind, item.id, action=action)
+    if kind == "session" and action == "write" and item.status == "completed":
+        raise AppError("SESSION_COMPLETED", "Completed sessions remain read-only.", 409)
     seen = _seen if _seen is not None else set()
     key = (kind, item.id, action)
     if key in seen:
@@ -134,28 +136,23 @@ async def visible_content(session, kind: str, items, *, action: Access = "read")
 
 
 async def require_run_access(session, run, *, action: Access = "read"):
+    from src.agents.dependencies import run_material_ids
+
     snapshot = await session.get(ContextSnapshot, run.context_snapshot_id) if run.context_snapshot_id else None
     identifiers = {run.session_id, snapshot.session_id if snapshot else None} - {None}
     for identifier in identifiers:
         await require_lifecycle_access(session, "session", identifier, action=action)
-    focus = snapshot.focus if snapshot else {}
-    material_id = focus.get("material_id") if focus.get("kind") == "material" else None
-    if run.kind in {"explain", "exercise_generate", "proposal"}:
-        material_id = material_id or run.input_data.get("material_id")
     if run.task_id:
         task = await session.get(Task, run.task_id)
         if task:
             await require_content_access(session, "task", task, action=action)
-        proposal = await session.get(Proposal, task.proposal_id) if task and task.proposal_id else None
-        material_id = material_id or (proposal.material_id if proposal else None)
-    if material_id:
-        await require_lifecycle_access(session, "material", material_id, action=action)
+    if action in {"write", "reference"}:
+        for material_id in await run_material_ids(session, run, snapshot):
+            material = await session.get(Material, material_id)
+            if material is None:
+                raise AppError("REFERENCE_UNAVAILABLE", "A frozen material source is unavailable.", 409)
+            await require_lifecycle_access(session, "material", material_id, action="reference")
     if snapshot:
-        if action in {"write", "reference"}:
-            from src.materials.references import hidden_material_ids
-
-            for identifier in hidden_material_ids(snapshot.resolved_context or {}):
-                await require_lifecycle_access(session, "material", identifier, action="reference")
         for reference in snapshot.evidence_refs:
             evidence = await session.get(Assessment, reference["assessment_id"])
             if evidence:
@@ -194,6 +191,10 @@ async def public_snapshot(session, snapshot):
                           if hidden else dict(reference))
     value["evidence_refs"] = references
     resolved = value.get("resolved_context")
+    if isinstance(resolved, dict) and "memory_coverage" in resolved:
+        resolved = {key: field for key, field in resolved.items()
+                    if key not in {"confirmed_memory", "memory_refs"}}
+        value["resolved_context"] = resolved
     if isinstance(resolved, dict) and isinstance(resolved.get("source_references"), list):
         from src.materials.references import hidden_material_ids, public_references
 
@@ -222,6 +223,32 @@ async def public_message(session, message, *, context=None):
         snapshot = await session.get(ContextSnapshot, message.context_snapshot_id)
         context = await public_snapshot(session, snapshot) if snapshot else None
     value["context_snapshot"] = context
+    value["source_references"] = ((context or {}).get("resolved_context") or {}).get("source_references", [])
+    if message.role == "user":
+        coverage = ((context or {}).get("resolved_context") or {}).get("memory_coverage")
+        if coverage is not None:
+            value["memory_coverage"] = coverage
+    if message.role == "assistant":
+        snapshot = await session.get(ContextSnapshot, message.context_snapshot_id)
+        resolved = snapshot.resolved_context if snapshot else {}
+        dependencies = (resolved or {}).get("source_dependencies") or {}
+        reason = None if dependencies.get("version") == 1 else "DEPENDENCIES_UNVERIFIABLE"
+        if reason is None:
+            from src.agents.dependencies import snapshot_material_ids
+            from src.memory.service import validate_memory_refs
+
+            try:
+                for identifier in snapshot_material_ids(snapshot):
+                    await require_lifecycle_access(session, "material", identifier, action="reference")
+                    if not await session.get(Material, identifier):
+                        raise AppError("REFERENCE_UNAVAILABLE", "Source is unavailable.", 409)
+                for reference in dependencies.get("memory_refs", []):
+                    scope = reference.get("scope") or {}
+                    await validate_memory_refs(session, [reference], project_id=snapshot.project_id,
+                        session_id=scope.get("session_id"), node_id=scope.get("node_id"), space_id=snapshot.space_id)
+            except AppError as error:
+                reason = error.code
+        value["future_context"] = {"available": reason is None, "reason": reason}
     if message.role == "assistant" and context and any(ref.get("body_hidden") for ref in context["evidence_refs"]):
         value.update(content="[来源正文已隐藏，此回答仅保留历史索引。]", body_hidden=True)
     return value

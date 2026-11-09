@@ -29,6 +29,7 @@ from src.models import (
     TaskAssociation,
 )
 from src.models.learning import LearningPlanRequest, LearningPlanSession, LearningPlanWorkspace
+from src.models.learning_activity import LearningActivity
 from src.serialization import normalize_focus
 
 RUN_LABELS = {
@@ -176,6 +177,7 @@ async def _node_target(session, focus: dict, project: Project, space: Space, ses
         **_route("learning", project=project, space=space, session_id=session_id, tab="map"),
         "node_id": node_id,
         "graph_version_id": version_id,
+        "node_revision_id": member.node_revision_id,
     }
 
 
@@ -225,10 +227,14 @@ async def _practice_run_target(session, run, project, spaces, source_session, in
     )).where(Practice.id == practice_id, Practice.project_id == project.id))
     if not practice or practice.space_id not in spaces:
         return None
-    space = spaces[practice.space_id]
-    if space.project_id != project.id or "learning" not in (space.capabilities or []):
-        return None
     if run.kind == "node_practice_generate" and practice.source_run_id != run.id:
+        return None
+    return await _practice_target(session, practice, project, spaces[practice.space_id],
+                                  source_session, [run.context_snapshot_id])
+
+
+async def _practice_target(session, practice, project, space, source_session, snapshot_ids=None):
+    if space.project_id != project.id or "learning" not in (space.capabilities or []):
         return None
     try:
         await require_content_access(session, "practice", practice)
@@ -236,11 +242,15 @@ async def _practice_run_target(session, run, project, spaces, source_session, in
         if exc.code not in {"CONTENT_LIFECYCLE_CLOSED", "CONTENT_LIFECYCLE_READ_ONLY"}:
             raise
         return None
-    sid = source_session.id if source_session and source_session.space_id == space.id else None
+    source_focus = normalize_focus(source_session.current_focus) if source_session and isinstance(source_session.current_focus, dict) else {}
+    sid = source_session.id if source_session and source_focus.get("kind") == "node" else None
+    practice_sid = (source_session.id if source_session and source_focus.get("kind") == "practice"
+                    and source_focus.get("practice_id") == practice.id else None)
+    role = {"practice_session_id": practice_sid} if practice_sid else {}
     target = {**_route("learning", project=project, space=space, tab="practice"),
-              "practice_id": practice.id}
-    snapshot_ids = [run.context_snapshot_id]
-    if practice.source_run_id and practice.source_run_id != run.id:
+              "practice_id": practice.id, **role}
+    snapshot_ids = list(snapshot_ids or [])
+    if practice.source_run_id:
         snapshot_ids.append(await session.scalar(select(ExecutionRun.context_snapshot_id).where(
             ExecutionRun.id == practice.source_run_id, ExecutionRun.project_id == project.id)))
     for snapshot_id in dict.fromkeys(snapshot_ids):
@@ -265,15 +275,71 @@ async def _practice_run_target(session, run, project, spaces, source_session, in
             continue
         node_target = await _node_target(session, focus, project, space, sid)
         if node_target:
-            return {**node_target, "practice_id": practice.id}
+            return {**node_target, "practice_id": practice.id, **role}
     # An old saved node Session is another explicit version source, never today's active map.
     if source_session and source_session.space_id == space.id:
         focus = normalize_focus(source_session.current_focus) if isinstance(source_session.current_focus, dict) else {}
         if focus.get("node_id") == practice.node_id and focus.get("node_revision_id") == practice.node_revision_id:
             node_target = await _node_target(session, focus, project, space, sid)
             if node_target:
-                return {**node_target, "practice_id": practice.id}
+                return {**node_target, "practice_id": practice.id, **role}
     return target
+
+
+async def _run_source_scope(session, run, project, spaces, source_session, task, facts):
+    """Use only stored origin identities, rejecting conflicting provenance."""
+    candidates = set()
+    unavailable = False
+    if run.session_id:
+        if source_session is None or source_session.project_id != project.id:
+            unavailable = True
+        else:
+            candidates.add(source_session.space_id)
+    if run.task_id:
+        if task is None or task.project_id not in (None, project.id):
+            unavailable = True
+        elif task.space_id:
+            candidates.add(task.space_id)
+    snapshot = None
+    if run.context_snapshot_id:
+        snapshot = (await session.execute(select(
+            ContextSnapshot.project_id, ContextSnapshot.space_id, ContextSnapshot.session_id, ContextSnapshot.focus,
+        ).where(ContextSnapshot.id == run.context_snapshot_id))).first()
+        if snapshot is None or snapshot.project_id != project.id:
+            unavailable = True
+        else:
+            if snapshot.space_id:
+                candidates.add(snapshot.space_id)
+            if snapshot.session_id:
+                snapshot_session = await session.get(Session, snapshot.session_id)
+                if not snapshot_session or snapshot_session.project_id != project.id:
+                    unavailable = True
+                elif snapshot_session.space_id != snapshot.space_id:
+                    return None, "RUN_SOURCE_CONFLICT"
+            if snapshot.session_id and run.session_id and snapshot.session_id != run.session_id:
+                return None, "RUN_SOURCE_CONFLICT"
+    practice_id = None
+    if facts and run.kind in {"node_practice_generate", "practice_assist", "practice_review", "python", "hint", "exercise_hint"}:
+        practice_id = facts.result_practice_id if run.kind == "node_practice_generate" else facts.input_practice_id
+    if practice_id:
+        focus = normalize_focus(source_session.current_focus) if source_session and isinstance(source_session.current_focus, dict) else {}
+        snapshot_focus = normalize_focus(snapshot.focus) if snapshot and isinstance(snapshot.focus, dict) else {}
+        if any(value.get("kind") == "practice" and value.get("practice_id") != practice_id
+               for value in (focus, snapshot_focus)):
+            return None, "RUN_SOURCE_CONFLICT"
+        practice = (await session.execute(select(Practice.project_id, Practice.space_id)
+                                          .where(Practice.id == practice_id))).first()
+        if not practice or practice.project_id != project.id:
+            unavailable = True
+        else:
+            candidates.add(practice.space_id)
+    if any(identifier not in spaces or spaces[identifier].project_id != project.id for identifier in candidates):
+        unavailable = True
+    if len(candidates) > 1:
+        return None, "RUN_SOURCE_CONFLICT"
+    if unavailable:
+        return None, "RUN_SOURCE_UNAVAILABLE"
+    return spaces[next(iter(candidates))] if candidates else None, None
 
 
 def _item(
@@ -361,7 +427,7 @@ async def _collect_items(session, workspace_id: str) -> list[dict]:
 
     sessions = list(await session.scalars(select(Session).options(load_only(
         Session.id, Session.project_id, Session.space_id, Session.title, Session.status,
-        Session.current_focus, Session.revision, Session.created_at, Session.updated_at,
+        Session.current_focus, Session.revision, Session.created_at, Session.updated_at, Session.learning_activity_id,
     )).where(
         Session.project_id.in_(project_ids) if project_ids else Session.id == "",
     )))
@@ -369,17 +435,25 @@ async def _collect_items(session, workspace_id: str) -> list[dict]:
         select(ContentLifecycle).where(ContentLifecycle.kind == "session")
     )}
     session_targets: dict[str, dict] = {}
+    activity_by_id = {activity.id: activity for activity in await session.scalars(
+        select(LearningActivity).where(LearningActivity.project_id.in_(project_ids)))}
+    session_activities = {}
     for entry in sessions:
         project = project_by_id.get(entry.project_id)
         space = space_by_id.get(entry.space_id)
         if not project or not space or space.project_id != project.id:
             continue
+        activity = activity_by_id.get(entry.learning_activity_id)
+        if activity and activity.project_id == project.id and activity.space_id == space.id:
+            session_activities[entry.id] = activity
+        else:
+            activity = None
         lifecycle = lifecycle_by_id.get(entry.id)
         lifecycle_state = lifecycle.state if lifecycle else "active"
         redacted = lifecycle_state == "redacted"
         view = _session_view(entry, space)
         planning_target = await _planning_target(session, entry, project, space) if not redacted else None
-        if planning_target:
+        if planning_target or activity:
             view = "learning"
         kind = "learning_session" if view == "learning" else "work_session" if view == "work" else "session"
         can_continue = bool(
@@ -407,6 +481,17 @@ async def _collect_items(session, workspace_id: str) -> list[dict]:
             detail_target = node_target
         if planning_target:
             detail_target = planning_target
+        focus = normalize_focus(entry.current_focus) if isinstance(entry.current_focus, dict) else {}
+        if not redacted and focus.get("kind") == "practice":
+            practice = await session.scalar(select(Practice).options(load_only(
+                Practice.id, Practice.project_id, Practice.space_id, Practice.node_id, Practice.node_revision_id,
+                Practice.title, Practice.source_run_id,
+            )).where(
+                Practice.id == focus.get("practice_id"), Practice.project_id == project.id, Practice.space_id == space.id))
+            if practice:
+                practice_target = await _practice_target(session, practice, project, space, entry)
+                if practice_target:
+                    detail_target = practice_target
         if redacted:
             detail_target = {"view": None, "project_id": project.id, "space_id": space.id}
         session_targets[entry.id] = detail_target
@@ -425,6 +510,8 @@ async def _collect_items(session, workspace_id: str) -> list[dict]:
         items[-1].update(lifecycle_state=lifecycle_state,
                          lifecycle_revision=lifecycle.revision if lifecycle else 1,
                          session_revision=entry.revision, session_status=entry.status)
+        if activity:
+            items[-1].update(activity_id=activity.id, activity_kind=activity.kind)
 
     tasks = list(await session.scalars(select(Task).options(load_only(
         Task.id, Task.workspace_id, Task.project_id, Task.space_id, Task.session_id,
@@ -501,6 +588,17 @@ async def _collect_items(session, workspace_id: str) -> list[dict]:
             continue
         task = task_by_id.get(entry.task_id) if entry.task_id else None
         source_session = session_by_id.get(entry.session_id) if entry.session_id else None
+        if not entry.session_id and entry.context_snapshot_id:
+            snapshot_session_id = await session.scalar(select(ContextSnapshot.session_id).where(
+                ContextSnapshot.id == entry.context_snapshot_id, ContextSnapshot.project_id == project.id))
+            source_session = session_by_id.get(snapshot_session_id)
+        if source_session and source_session.project_id != project.id:
+            source_session = None
+        if task and task.project_id not in (None, project.id):
+            task = None
+        facts = routing_facts.get(entry.id)
+        source_space, source_reason = await _run_source_scope(
+            session, entry, project, space_by_id, source_session, task, facts)
         run_label = RUN_LABELS.get(entry.kind, "运行记录")
         source_title = task.title if task else source_session.title if source_session else project.title
         title = f"{source_title or project.title} · {run_label}"
@@ -518,18 +616,28 @@ async def _collect_items(session, workspace_id: str) -> list[dict]:
             if task and task.space_id and space_by_id.get(task.space_id)
             else _route("projects", project=project)
         )
-        facts = routing_facts.get(entry.id)
-        if (entry.kind == "graph_generate" and source_session and facts
+        if not source_reason and source_space and not source_session and not task:
+            snapshot_focus = await session.scalar(select(ContextSnapshot.focus).where(
+                ContextSnapshot.id == entry.context_snapshot_id))
+            normalized_focus = normalize_focus(snapshot_focus) if isinstance(snapshot_focus, dict) else {}
+            target = await _node_target(session, normalized_focus, project, source_space)
+            view = ("learning" if "learning" in source_space.capabilities
+                    else "work" if "work" in source_space.capabilities else None)
+            target = target or _route(view,
+                                      project=project, space=source_space)
+        if (not source_reason and entry.kind == "graph_generate" and source_session and facts
                 and source_session.space_id in space_by_id):
             planning_target = await _planning_target(session, source_session, project,
                 space_by_id[source_session.space_id], version_id=facts.result_version_id or facts.input_candidate_id or "")
             if planning_target:
                 target = planning_target
-        if facts:
+        if facts and not source_reason:
             practice_target = await _practice_run_target(session, entry, project, space_by_id, source_session,
                 facts.input_practice_id, facts.result_practice_id)
             if practice_target:
                 target = practice_target
+        if source_reason:
+            target = {"view": None, "project_id": project.id, "space_id": None}
         items.append(_item(
             identifier=entry.id,
             kind="run",
@@ -537,13 +645,17 @@ async def _collect_items(session, workspace_id: str) -> list[dict]:
             status=entry.status,
             created_at=entry.created_at,
             updated_at=entry.updated_at,
-            origin={"kind": "project", "label": project.title, "project_id": project.id,
-                    "project_title": project.title, "space_id": None, "space_name": None},
+            origin={"kind": "space" if source_space else "project", **_org_origin(project, source_space)},
             relations=relations,
             detail_target={"kind": "run", "run_id": entry.id, "source": target},
-            can_continue=bool(source_session or task),
+            can_continue=bool(not source_reason and (source_session or task)),
             search_values=(run_label,),
         ))
+        activity = session_activities.get(source_session.id) if source_session and not source_reason else None
+        if activity:
+            items[-1].update(activity_id=activity.id, activity_kind=activity.kind)
+        if source_reason:
+            items[-1]["source_unavailable_reason"] = source_reason
 
     artifacts = list(await session.scalars(select(Artifact).options(load_only(
         Artifact.id, Artifact.project_id, Artifact.origin_space_id, Artifact.session_id,
@@ -585,7 +697,8 @@ def _matches_filter(item: dict, type_filter: str) -> bool:
     if type_filter == "all":
         return True
     if type_filter == "learning":
-        return item["type"] in {"learning_item", "learning_session"}
+        return (item["type"] in {"learning_item", "learning_session"}
+                or item["type"] == "run" and item["detail_target"]["source"].get("view") == "learning")
     if type_filter == "work":
         return item["type"] in {"work_session", "task"}
     if type_filter == "session":
@@ -619,14 +732,15 @@ async def _validate_history_scope(session, project_id: str | None, space_id: str
 async def query_history(session, *, type_filter: str, query: str, sort: str,
                         cursor: str | None, limit: int,
                         project_id: str | None = None,
-                        space_id: str | None = None) -> dict:
+                        space_id: str | None = None,
+                        activity_id: str | None = None, activity_kind: str | None = None) -> dict:
     workspace = await get_default_workspace(session)
     if workspace is None:
         return {"items": [], "next_cursor": None}
     project, space = await _validate_history_scope(session, project_id, space_id)
     context = {"type": type_filter, "q": query, "sort": sort,
                "project_id": project.id if project else None,
-               "space_id": space.id if space else None}
+               "space_id": space.id if space else None, "activity_id": activity_id, "activity_kind": activity_kind}
     after = _decode_cursor(cursor, context) if cursor else None
     items = await _collect_items(session, workspace.id)
     filtered = [item for item in items if _matches_filter(item, type_filter)
@@ -634,6 +748,8 @@ async def query_history(session, *, type_filter: str, query: str, sort: str,
                     item["origin"].get("project_id") == project.id
                     and (not space or item["origin"].get("space_id") == space.id)
                 ))
+                and (not activity_id or item.get("activity_id") == activity_id)
+                and (not activity_kind or item.get("activity_kind") == activity_kind)
                 and (not query or query.casefold() in item["_search"])]
     descending = sort.endswith("_desc")
     filtered.sort(key=lambda item: _cursor_key(item, sort), reverse=descending)

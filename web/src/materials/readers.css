@@ -49,7 +49,6 @@
 .image-reader{display:grid;gap:8px;min-width:0}
 .image-reader-scroll{max-height:520px;overflow:auto;border:1px solid var(--line);border-radius:8px;background:repeating-conic-gradient(#f4f5f1 0% 25%, #fff 0% 50%) 50% / 16px 16px}
 .image-reader-scroll canvas{display:block;touch-action:none;cursor:crosshair}
-.material-library.compact .pdf-reader-page,.material-library.compact .image-reader-scroll{max-height:300px}
 .source-picker{display:grid;gap:8px;border:1px solid var(--line);border-radius:8px;padding:10px;background:var(--surface-2,#f4f5f1)}
 .source-picker-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
 .source-picker-chip{display:flex;align-items:center;gap:8px;justify-content:space-between;border:1px solid var(--line);border-radius:8px;padding:6px 8px;background:#fff;min-width:0}
@@ -70,4 +69,55 @@
 .office-table{border-collapse:collapse;width:100%;font-size:.85rem}
 .office-table th,.office-table td{border:1px solid var(--line);padding:3px 6px;text-align:left;vertical-align:top}
 .office-table th{background:var(--surface-2,#f4f5f1);white-space:nowrap}
-.material-library.compact .office-reader{max-height:300px}
+.source-reference-preview {position:fixed;inset:5vh 5vw;z-index:1000;overflow:auto;background:var(--surface, #fff);color:var(--ink, #26352b);padding:24px;border:1px solid #a7b8ab;box-shadow:0 10px 50px #0004;border-radius:12px;}
+.source-reference-preview svg {display:block;width:100%;max-height:65vh;}
+.activity-controls {display:flex;gap:8px;align-items:center;flex-wrap:wrap;}
+.activity-discussion {min-width:0;}
+.activity-discussion textarea {width:100%;box-sizing:border-box;}
+.activity-discussion .domain-messages {max-height:52vh;overflow:auto;}
+.reference-context {padding:8px 0;}
+.reference-context > div {padding:8px 0;border-bottom:1px solid #dce4dd;}
+
+/* Reader viewport is independent of the management list's scroll container. */
+.pdf-reader{display:flex;flex-direction:column;min-height:0;height:560px;max-height:none}
+.pdf-reader-toolbar{flex:none;gap:6px}
+.pdf-reader-toolbar label{display:inline-flex;align-items:center;gap:3px;font-size:.85rem}
+.pdf-reader-toolbar input{width:62px;padding:4px}
+.pdf-reader-toolbar select{max-width:120px;padding:4px}
+.pdf-reader-page{flex:1;min-height:0;max-height:none;padding:5px;scrollbar-gutter:stable;overscroll-behavior:contain;background:#e8eae6}
+.pdf-page-content{position:relative;width:max-content;margin-inline:auto;background:white}
+.pdf-reader-page .pdf-page-content .textLayer{inset:0 auto auto 0}
+.docx-reader{position:relative;display:flex;flex-direction:column;min-width:0;min-height:0;height:560px;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--ink,#26352b);overflow:hidden}
+.docx-reader-toolbar{display:flex;flex:none;align-items:center;gap:6px;flex-wrap:wrap;padding:8px;border-bottom:1px solid var(--line);background:var(--surface,#fff);z-index:3}
+.docx-reader-toolbar.has-selection{border-color:var(--green,#2f6f4f);box-shadow:0 3px 12px #26352b18}
+.docx-reader-toolbar label{display:flex;align-items:center;gap:4px;font-size:.85rem}
+.docx-reader-toolbar button,.docx-reader-toolbar select{font-size:.85rem;padding:5px 9px}
+.docx-reader-toolbar .fine-print{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.docx-reader-scroll{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable;background:#f2f3f0}
+.docx-document{box-sizing:border-box;max-width:840px;min-height:100%;margin:0 auto;padding:28px clamp(14px,4%,48px) 64px;background:#fff;line-height:1.85;overflow-wrap:anywhere}
+.docx-document .docx-block{scroll-margin:16px;outline-offset:4px}
+.docx-document p.docx-block{margin:0 0 1.1em;white-space:pre-wrap}
+.docx-document h1{font-size:1.75em}.docx-document h2{font-size:1.5em}.docx-document h3{font-size:1.3em}.docx-document h4,.docx-document h5,.docx-document h6{font-size:1.1em}
+.docx-document :is(h1,h2,h3,h4,h5,h6){line-height:1.45;margin:1.3em 0 .7em;font-weight:650}
+.docx-document>.docx-block:first-child{margin-top:0}
+.docx-table-scroll{max-width:100%;overflow-x:auto;margin:1em 0;overscroll-behavior-x:contain}
+.docx-table{border-collapse:collapse;width:100%;font-size:.9em;line-height:1.65}
+.docx-table td{min-width:70px;border:1px solid var(--line,#d6dcd3);padding:8px 10px;vertical-align:top;white-space:pre-wrap}
+.docx-inline-image{display:inline-block;vertical-align:middle;max-width:100%;margin:.5em 0;user-select:none}
+.docx-inline-image img{display:block;max-width:100%;height:auto;object-fit:contain}
+.docx-inline-image>span{display:block;border:1px dashed var(--line);padding:10px;font-size:.85em;color:var(--muted)}
+.docx-support-note{font-size:12px;line-height:1.5;color:var(--muted);border-bottom:1px solid var(--line);padding-bottom:12px;user-select:none}
+.docx-toc{position:absolute;z-index:5;inset:54px 8px auto;max-height:60%;overflow:auto;padding:8px;background:#fff;border:1px solid var(--line);border-radius:8px;box-shadow:0 6px 22px #26352b24}
+.docx-toc button{display:block;width:100%;text-align:left;border:0;background:none;padding:7px 10px;overflow-wrap:anywhere}
+.docx-toc button:hover{background:var(--surface-2,#f4f5f1)}
+.docx-block.is-highlighted{background:#fff0bd;box-shadow:0 0 0 6px #fff0bd}
+.source-reference-preview>.docx-reader{height:calc(85vh - 170px);min-height:220px}
+.material-library-workspace :is(.pdf-reader,.docx-reader,.image-reader){height:100%;max-height:none;flex:1;min-height:0}
+.material-library-workspace .image-reader{display:flex;flex-direction:column}
+.material-library-workspace .image-reader-scroll{flex:1;min-height:0;max-height:none}
+.material-library-workspace .office-reader{height:100%;max-height:none;box-sizing:border-box}
+@media(max-width:600px){.docx-document{padding-top:18px}.docx-reader-toolbar{gap:4px}.docx-reader-toolbar .fine-print{width:100%}.pdf-reader-toolbar{gap:4px}.pdf-reader-toolbar input{width:50px}}
+
+.docx-toolbar-slot{flex:none;position:relative}
+.docx-reader-toolbar.has-selection{position:absolute;top:0;inset-inline:8px;z-index:6;border:1px solid var(--green,#2f6f4f);border-radius:8px}
+.docx-unsupported{font-size:.85em;color:var(--muted);user-select:none}

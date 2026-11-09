@@ -1,135 +1,181 @@
-import { useEffect, useRef, useState } from "react";
+import {useEffect, useRef, useState} from "react";
 import * as pdfjs from "pdfjs-dist";
-import type { PDFDocumentProxy } from "pdfjs-dist";
+import type {PDFDocumentProxy, RenderTask} from "pdfjs-dist";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
-import { controlHeaders, materialOriginalUrl } from "../api";
+import {controlHeaders, materialOriginalUrl} from "../api";
 import "./readers.css";
 
-// The worker bytes did not change with the server MIME fix. Use a new cache key
-// so existing browsers cannot reuse the old text/plain representation.
 const moduleWorkerUrl = new URL(workerUrl, window.location.href);
 moduleWorkerUrl.searchParams.set("module", "javascript-v1");
 pdfjs.GlobalWorkerOptions.workerSrc = moduleWorkerUrl.href;
 
 export type PdfSelection = {page: number; quote: string};
+type ZoomMode = "width" | "page" | "manual";
+type Position = {page: number; mode: ZoomMode; scale: number};
+// Tab-local UI state, bounded and containing no document text.
+const readingPositions = new Map<string, Position>();
 
-export function PdfReader({materialId, spaceId, title, onSelect, onAskTutor, askTutorDisabled = false}: {
-  materialId: string;
-  spaceId: string;
-  title: string;
+export function PdfReader({materialId, spaceId, title, onSelect, onAskTutor, askTutorDisabled = false,
+  initialPage, sourceSha = "", parseResultId = "", onNavigatePage}: {
+  materialId: string; spaceId: string; title: string;
   onSelect?: (selection: PdfSelection | null) => void;
-  onAskTutor?: (selection: PdfSelection) => void;
-  askTutorDisabled?: boolean;
+  onAskTutor?: (selection: PdfSelection) => void; askTutorDisabled?: boolean; initialPage?: number;
+  sourceSha?: string; parseResultId?: string;
+  onNavigatePage?: (page: number) => void;
 }) {
+  const identity = [spaceId, materialId, sourceSha, parseResultId].join("/");
+  const positions = useRef(initialPage === undefined ? readingPositions : new Map<string, Position>());
   const [document, setDocument] = useState<PDFDocumentProxy>();
-  const [pageNumber, setPageNumber] = useState(1);
-  const [scale, setScale] = useState(1.1);
+  const [position, setPosition] = useState<Position>({page: initialPage ?? 1, mode: "width", scale: 1});
+  const [displayScale, setDisplayScale] = useState(1);
+  const [size, setSize] = useState({width: 0, height: 0});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [selectedText, setSelectedText] = useState<{value: PdfSelection; left: number; top: number}>();
+  const [selectionError, setSelectionError] = useState("");
+  const [selectedText, setSelectedText] = useState<PdfSelection>();
+  const [selectionPosition, setSelectionPosition] = useState({left: 8, top: 8});
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const textRef = useRef<HTMLDivElement>(null);
-  const pageRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const renderQueue = useRef<Promise<unknown>>(Promise.resolve());
+  const positionIdentity = useRef("");
 
   useEffect(() => {
+    if (positionIdentity.current === identity) {
+      positions.current.set(identity, position);
+      if (positions.current.size > 100) positions.current.delete(positions.current.keys().next().value!);
+    }
+  }, [identity, position]);
+  useEffect(() => {
     let active = true;
-    setLoading(true); setError(""); setDocument(undefined); setPageNumber(1); setSelectedText(undefined);
-    const task = pdfjs.getDocument({
-      url: materialOriginalUrl(materialId, spaceId),
-      httpHeaders: controlHeaders(),
-      withCredentials: false,
-      disableAutoFetch: true,
-      rangeChunkSize: 65536,
-    });
-    task.promise.then(next => {
+    setLoading(true); setError(""); setDocument(undefined); setSelectedText(undefined);
+    positionIdentity.current = identity;
+    const remembered = positions.current.get(identity);
+    setPosition(initialPage === undefined && remembered ? remembered : {page: initialPage ?? 1, mode: "width", scale: 1});
+    const task = pdfjs.getDocument({url: materialOriginalUrl(materialId, spaceId),
+      httpHeaders: controlHeaders(), withCredentials: false, disableAutoFetch: true, rangeChunkSize: 65536});
+    void task.promise.then(next => {
       if (!active) return;
+      if (initialPage !== undefined && (initialPage < 1 || initialPage > next.numPages)) {
+        setError("原 PDF 页码已不可读取，请重新选择阅读位置。"); setLoading(false); return;
+      }
       setDocument(next);
+      setPosition(previous => ({...previous, page: Math.max(1, Math.min(next.numPages, previous.page))}));
       setLoading(false);
     }).catch(() => {
-      if (!active) return;
-      setError("PDF 无法打开；仍可下载原件后在本机查看。");
-      setLoading(false);
+      if (active) {setError("PDF 无法打开；仍可下载原件后在本机查看。"); setLoading(false);}
     });
-    return () => { active = false; void task.destroy(); };
-  }, [materialId, spaceId]);
+    return () => {active = false; void task.destroy();};
+  }, [identity, materialId, spaceId, initialPage]);
 
   useEffect(() => {
-    if (!document) return;
+    const node = scrollRef.current;
+    if (!node) return;
+    let frame = 0;
+    const measure = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        if (node.clientWidth <= 0 || node.clientHeight <= 0) return;
+        const width = node.clientWidth - 12, height = node.clientHeight - 12;
+        setSize(previous => previous.width === width && previous.height === height ? previous : {width, height});
+      });
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(node); measure();
+    return () => {observer.disconnect(); cancelAnimationFrame(frame);};
+  }, []);
+
+  useEffect(() => {
+    if (!document || !size.width || !size.height) return;
     let active = true;
+    let canvasTask: RenderTask | undefined;
+    let textTask: InstanceType<typeof pdfjs.TextLayer> | undefined;
+    // Cancellation must settle before the next render reuses the canvas.
     const render = async () => {
-      const page = await document.getPage(pageNumber);
       if (!active) return;
-      const cssViewport = page.getViewport({scale});
-      const outputScale = window.devicePixelRatio || 1;
-      const canvas = canvasRef.current;
-      if (!canvas) return;
-      const viewport = page.getViewport({scale: scale * outputScale});
-      canvas.width = Math.floor(viewport.width);
-      canvas.height = Math.floor(viewport.height);
-      canvas.style.width = `${Math.floor(cssViewport.width)}px`;
-      canvas.style.height = `${Math.floor(cssViewport.height)}px`;
+      const page = await document.getPage(position.page);
+      if (!active) return;
+      const natural = page.getViewport({scale: 1});
+      const fitWidth = size.width / natural.width;
+      const scale = position.mode === "manual" ? position.scale : position.mode === "page"
+        ? Math.min(fitWidth, size.height / natural.height) : fitWidth;
+      const viewport = page.getViewport({scale});
+      const outputScale = Math.min(window.devicePixelRatio || 1, 2);
+      const canvas = canvasRef.current, layer = textRef.current;
+      if (!canvas || !layer) return;
+      setError(""); setDisplayScale(scale);
+      layer.replaceChildren();
+      const pixelViewport = page.getViewport({scale: scale * outputScale});
+      canvas.width = Math.ceil(pixelViewport.width); canvas.height = Math.ceil(pixelViewport.height);
+      canvas.style.width = viewport.width + "px"; canvas.style.height = viewport.height + "px";
       const context = canvas.getContext("2d");
       if (!context) return;
-      await page.render({canvas, canvasContext: context, viewport}).promise;
+      canvasTask = page.render({canvas, canvasContext: context, viewport: pixelViewport});
+      await canvasTask.promise;
       if (!active) return;
-      const layer = textRef.current;
-      if (!layer) return;
-      layer.replaceChildren();
       layer.style.setProperty("--total-scale-factor", String(scale * page.userUnit));
-      layer.style.setProperty("--scale-round-x", "1px");
-      layer.style.setProperty("--scale-round-y", "1px");
-      layer.style.width = `${Math.floor(cssViewport.width)}px`;
-      layer.style.height = `${Math.floor(cssViewport.height)}px`;
-      const textLayer = new pdfjs.TextLayer({
-        textContentSource: page.streamTextContent(),
-        container: layer,
-        viewport: cssViewport,
-      });
-      await textLayer.render();
+      layer.style.setProperty("--scale-round-x", "1px"); layer.style.setProperty("--scale-round-y", "1px");
+      layer.style.width = viewport.width + "px"; layer.style.height = viewport.height + "px";
+      textTask = new pdfjs.TextLayer({textContentSource: page.streamTextContent(), container: layer, viewport});
+      await textTask.render();
     };
-    void render().catch(() => { if (active) setError("这一页无法渲染；可调整页码或下载原件。"); });
-    return () => { active = false; };
-  }, [document, pageNumber, scale]);
+    const next = renderQueue.current.catch(() => undefined).then(render);
+    renderQueue.current = next;
+    void next.catch(failure => {
+      if (active && failure?.name !== "RenderingCancelledException") setError("这一页无法渲染；可调整页码或下载原件。");
+    });
+    return () => {active = false; canvasTask?.cancel(); textTask?.cancel();};
+  }, [document, position, size]);
 
-  const clearSelection = () => {setSelectedText(undefined); onSelect?.(null);};
-
+  const clearSelection = () => {setSelectedText(undefined); setSelectionError(""); onSelect?.(null);};
   const capture = () => {
-    const layer = textRef.current;
-    const selection = window.getSelection();
+    const layer = textRef.current, selection = window.getSelection();
     const quote = selection?.toString().replace(/\s+/g, " ").trim() || "";
-    if (!layer || !selection || selection.rangeCount === 0 || !quote) { clearSelection(); return; }
-    const range = selection.getRangeAt(0);
-    if (!layer.contains(range.commonAncestorContainer)) { clearSelection(); return; }
-    const value = {page: pageNumber, quote: quote.slice(0, 4000)};
-    const page = pageRef.current;
-    if (page) {
-      const bounds = page.getBoundingClientRect();
-      const selected = range.getBoundingClientRect();
-      const left = Math.max(8, Math.min(selected.left - bounds.left, page.clientWidth - 116));
-      const top = Math.max(8, Math.min(selected.bottom - bounds.top + 6, page.clientHeight - 44));
-      setSelectedText({value, left: left + page.scrollLeft, top: top + page.scrollTop});
+    if (!layer || !selection || !selection.rangeCount || !quote || !layer.contains(selection.getRangeAt(0).commonAncestorContainer)) {
+      clearSelection(); return;
     }
-    onSelect?.(value);
+    if (quote.length > 4096) {clearSelection(); setSelectionError("选文超过单条引用 4096 字限制，请缩小选区；未截断原文。"); return;}
+    const value = {page: position.page, quote};
+    const scroll = scrollRef.current;
+    if (scroll) {
+      const bounds = scroll.getBoundingClientRect(), rect = selection.getRangeAt(0).getBoundingClientRect();
+      setSelectionPosition({left: Math.max(8, Math.min(rect.left - bounds.left, scroll.clientWidth - 132)) + scroll.scrollLeft,
+        top: Math.max(8, Math.min(rect.bottom - bounds.top + 6, scroll.clientHeight - 42)) + scroll.scrollTop});
+    }
+    setSelectionError(""); setSelectedText(value); onSelect?.(value);
   };
-
   const total = document?.numPages || 0;
-  return <div className="pdf-reader" aria-label={`PDF 阅读器：${title}`}>
+  const go = (page: number) => {
+    const next = Math.max(1, Math.min(total || 1, page));
+    clearSelection(); setPosition(value => ({...value, page: next})); scrollRef.current?.scrollTo(0, 0);
+    if (total && next !== position.page) onNavigatePage?.(next);
+  };
+  const zoom = (scale: number) => {clearSelection(); setPosition(value => ({...value, mode: "manual", scale: Math.min(4, Math.max(.25, scale))}));};
+  return <div className="pdf-reader" aria-label={"PDF 阅读器：" + title} data-zoom-mode={position.mode}>
     <div className="pdf-reader-toolbar">
-      <button type="button" disabled={pageNumber <= 1} onClick={() => {clearSelection(); setPageNumber(page => Math.max(1, page - 1));}}>上一页</button>
-      <span aria-live="polite">{loading ? "正在打开…" : `第 ${pageNumber} / ${total || "?"} 页`}</span>
-      <button type="button" disabled={!total || pageNumber >= total} onClick={() => {clearSelection(); setPageNumber(page => Math.min(total, page + 1));}}>下一页</button>
-      <button type="button" disabled={scale <= 0.6} onClick={() => {clearSelection(); setScale(value => Math.max(0.6, Number((value - 0.15).toFixed(2))));}}>缩小</button>
-      <button type="button" disabled={scale >= 2.5} onClick={() => {clearSelection(); setScale(value => Math.min(2.5, Number((value + 0.15).toFixed(2))));}}>放大</button>
-      <span className="fine-print">选中页面文字后可引用</span>
+      <button type="button" disabled={position.page <= 1} onClick={() => go(position.page - 1)}>上一页</button>
+      <label>页码 <input aria-label="PDF 页码" type="number" min="1" max={total || 1} value={position.page}
+        onChange={event => {const page = Number(event.target.value); if (Number.isInteger(page) && page > 0) go(page);}} /></label>
+      <span aria-live="polite">{loading ? "正在打开…" : "第 " + position.page + " / " + (total || "?") + " 页"}</span>
+      <button type="button" disabled={!total || position.page >= total} onClick={() => go(position.page + 1)}>下一页</button>
+      <select aria-label="PDF 缩放模式" value={position.mode} onChange={event => {clearSelection(); setPosition(value => ({...value, mode: event.target.value as ZoomMode, scale: displayScale}));}}>
+        <option value="width">适宽</option><option value="page">适页</option><option value="manual">手动缩放</option>
+      </select>
+      <button type="button" aria-label="缩小 PDF" disabled={displayScale <= .25} onClick={() => zoom(displayScale - .15)}>−</button>
+      <label><input aria-label="PDF 缩放百分比" type="number" min="25" max="400" value={Math.round(displayScale * 100)}
+        onChange={event => {const value = Number(event.target.value); if (value >= 25 && value <= 400) zoom(value / 100);}} />%</label>
+      <button type="button" aria-label="放大 PDF" disabled={displayScale >= 4} onClick={() => zoom(displayScale + .15)}>+</button>
+      {onAskTutor && <button type="button" disabled={!selectedText || askTutorDisabled} onPointerDown={event => event.preventDefault()}
+        onClick={() => selectedText && onAskTutor(selectedText)}>询问导师</button>}
     </div>
     {error && <p className="error-text" role="alert">{error}</p>}
-    <div ref={pageRef} className="pdf-reader-page">
-      <canvas ref={canvasRef} />
-      <div ref={textRef} className="textLayer" onMouseUp={capture} onKeyUp={capture} />
-      {selectedText && onAskTutor && <div className="pdf-selection-actions"
-        style={{left: selectedText.left, top: selectedText.top}}>
-        <button type="button" disabled={askTutorDisabled} onMouseDown={event => event.preventDefault()}
-          onClick={() => onAskTutor(selectedText.value)}>询问导师</button>
+    {selectionError && <p className="error-text" role="alert">{selectionError}</p>}
+    <div ref={scrollRef} className="pdf-reader-page" tabIndex={0} onPointerUp={capture} onKeyUp={capture}>
+      <div className="pdf-page-content"><canvas ref={canvasRef} /><div ref={textRef} className="textLayer" /></div>
+      {selectedText && onAskTutor && <div className="pdf-selection-actions" style={selectionPosition}
+        onPointerUp={event => event.stopPropagation()} onKeyUp={event => event.stopPropagation()}>
+        <button type="button" disabled={askTutorDisabled} onPointerDown={event => event.preventDefault()}
+          onClick={() => onAskTutor(selectedText)}>询问导师</button>
       </div>}
     </div>
   </div>;

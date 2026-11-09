@@ -22,8 +22,12 @@ async def list_history(
     limit: int = Query(default=30, ge=1, le=100),
     project_id: UUID | None = Query(default=None),
     space_id: UUID | None = Query(default=None),
+    activity_id: UUID | None = Query(default=None),
+    activity_kind: Literal["node", "practice", "material", "exploration"] | None = Query(default=None),
 ):
     return await query_history(session, type_filter=type, query=q.strip(), sort=sort,
                                cursor=cursor, limit=limit,
                                project_id=str(project_id) if project_id else None,
-                               space_id=str(space_id) if space_id else None)
+                               space_id=str(space_id) if space_id else None,
+                               activity_id=str(activity_id) if activity_id else None,
+                               activity_kind=activity_kind)

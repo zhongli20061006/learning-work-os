@@ -10,6 +10,87 @@ from src.database import Database
 from src.models import Budget, ExecutionRun, Project, ProviderConfig, UsageRecord
 
 
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_provider_size_limit_stops_reading_chunks_and_preserves_unknown_usage(gateway_db, streaming):
+    from src.errors import AppError
+    from src.model_gateway import service
+
+    db, run = gateway_db
+
+    class Oversized(httpx.AsyncByteStream):
+        consumed = 0
+        closed = False
+
+        async def __aiter__(self):
+            # No newline: SSE must enforce the bound before its line decoder buffers it.
+            for _ in range(12):
+                self.consumed += 1
+                yield b"x" * 250_000
+
+        async def aclose(self):
+            self.closed = True
+
+    response_stream = Oversized()
+    gateway = service.Gateway(db, api_key="example", transport=httpx.MockTransport(
+        lambda request: httpx.Response(200, stream=response_stream)))
+    with pytest.raises(AppError) as failure:
+        if streaming:
+            async for _chunk in gateway.stream(run.id, "chat", {"input": "hi"}, request_id="response-limit"):
+                pass
+        else:
+            await gateway.respond(run.id, "chat", {"input": "hi"}, request_id="response-limit")
+    assert failure.value.code == "provider_output_limit"
+    assert response_stream.closed
+    assert response_stream.consumed == service.MAX_PROVIDER_RESPONSE_BYTES // 250_000 + 1
+    async with db.session() as session:
+        record = await session.scalar(select(UsageRecord))
+        budget = await session.scalar(select(Budget))
+        assert record.status == "unknown_usage"
+        assert budget.reserved_tokens == record.reserved_tokens > 0
+        assert budget.used_tokens == 0
+        assert record.cost is None
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_provider_exact_byte_limit_preserves_split_utf8_and_sse_lines(gateway_db, monkeypatch, streaming):
+    from src.model_gateway import service
+
+    db, run = gateway_db
+    result = {"id": "bounded", "output_text": "有界结果", "usage": {"input_tokens": 2, "output_tokens": 3}}
+    value = {"type": "response.completed", "response": result} if streaming else result
+    encoded = json.dumps(value, ensure_ascii=False).encode("utf-8")
+    payload = b"data: " + encoded + b"\r\n\r\n" if streaming else encoded
+    monkeypatch.setattr(service, "MAX_PROVIDER_RESPONSE_BYTES", len(payload))
+
+    class Fragmented(httpx.AsyncByteStream):
+        closed = False
+
+        async def __aiter__(self):
+            # Split multibyte characters and CRLF across transport reads.
+            for position in range(len(payload)):
+                yield payload[position:position + 1]
+
+        async def aclose(self):
+            self.closed = True
+
+    response_stream = Fragmented()
+    gateway = service.Gateway(db, api_key="example", transport=httpx.MockTransport(
+        lambda request: httpx.Response(200, stream=response_stream)))
+    if streaming:
+        chunks = [chunk async for chunk in gateway.stream(
+            run.id, "chat", {"input": "hi"}, request_id="exact-limit")]
+        assert json.loads(chunks[0].removeprefix("data: ").strip())["response"] == result
+    else:
+        assert await gateway.respond(run.id, "chat", {"input": "hi"}, request_id="exact-limit") == result
+    assert response_stream.closed
+    async with db.session() as session:
+        record = await session.scalar(select(UsageRecord))
+        budget = await session.scalar(select(Budget))
+        assert record.status == "settled"
+        assert budget.reserved_tokens == 0
+        assert budget.used_tokens == 5
+
+
 async def test_provider_total_deadline_bounds_keepalive_and_preserves_unknown_usage(gateway_db, monkeypatch):
     from src.errors import AppError
     from src.model_gateway import service

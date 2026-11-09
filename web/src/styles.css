@@ -3030,3 +3030,13 @@ td small {
   .node-resource-viewer { min-height: 160px; }
   .node-resource-viewer iframe { min-height: 120px; }
 }
+
+/* The entered node workbench uses the available product viewport only. */
+.app-shell:has(.learning-workspace) > .workspace { height: 100dvh; min-height: 0; }
+.app-shell:has(.learning-workspace) > .workspace > .topbar { flex: 0 0 auto; }
+.workspace main:has(.learning-workspace) { flex: 1; min-height: 0; min-width: 0; max-width: none; padding: 10px 12px 0; }
+.domain-workspace:has(.learning-workspace), .domain-primary:has(.learning-workspace) { min-height: 0; min-width: 0; }
+.app-shell:has(.learning-workspace) > .workspace > .workspace-footer { display: none; }
+.app-shell:has(.learning-workspace.is-reading-focused) > .sidebar,
+.app-shell:has(.learning-workspace.is-reading-focused) > .workspace > .topbar { display: none; }
+.app-shell:has(.learning-workspace.is-reading-focused) > .workspace { width: 100%; margin-left: 0; }

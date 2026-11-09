@@ -83,6 +83,12 @@ export type Focus =
   | { kind: "practice"; practice_id: string }
   | { kind: "task"; task_id: string };
 export interface Session extends Entity {
+  learning_activity_id?: string | null;
+  activity_target?: import("./learning/activityApi").ActivityTarget | null;
+  activity_revision?: number | null;
+  current_session_id?: string | null;
+  is_current_activity_session?: boolean;
+  legal_actions?: string[];
   lifecycle_state?: "active" | "archived" | "redacted";
   lifecycle_revision?: number;
   project_id: string;
@@ -109,6 +115,9 @@ export interface Snapshot extends Entity {
   evidence_refs: unknown[];
 }
 export interface SessionMessage extends Entity {
+  memory_coverage?: {status: "matched" | "no_match" | "no_valid_match" | "unavailable"; included_count: number};
+  future_context?: {available: boolean; reason?: string | null};
+  source_references?: SourceReference[];
   session_id: string;
   seq: number;
   role: string;

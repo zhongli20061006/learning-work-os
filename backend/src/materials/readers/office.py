@@ -72,6 +72,11 @@ async def extract_office(kind: str, path: Path) -> OfficeExtraction:
         "max_cells": limits.OFFICE_MAX_CELLS,
         "max_block_chars": limits.OFFICE_MAX_BLOCK_CHARS,
         "max_total_chars": limits.OFFICE_MAX_TOTAL_CHARS,
+        "max_image_bytes": limits.DOCX_MAX_IMAGE_BYTES,
+        "max_total_image_bytes": limits.DOCX_MAX_TOTAL_IMAGE_BYTES,
+        "max_images": limits.DOCX_MAX_IMAGES,
+        "max_image_pixels": limits.DOCX_MAX_IMAGE_PIXELS,
+        "max_output_bytes": limits.MAX_OUTPUT_BYTES,
     })
     diagnostics = dict(outcome.diagnostics)
     diagnostics.update({"duration_ms": outcome.duration_ms, "peak_memory_mb": outcome.peak_memory_mb,
@@ -96,14 +101,15 @@ async def extract_office(kind: str, path: Path) -> OfficeExtraction:
     document = {
         "kind": kind,
         "extractor": {"name": name, "version": version},
-        **{key: value for key, value in body.items() if key in {"blocks", "slides", "sheets", "counts"}},
+        **{key: value for key, value in body.items()
+           if key in {"blocks", "slides", "sheets", "counts", "reader_structure_version", "assets"}},
         "counts": body.get("counts") or {},
         "diagnostics": diagnostics,
     }
     if not _has_text(kind, document):
         document["diagnostics"] = {**diagnostics, "reason": "no_text"}
         return OfficeExtraction(document=document, status="partial", diagnostics=document["diagnostics"])
-    limited = bool(diagnostics.get("truncated")) or any(
+    limited = bool(diagnostics.get("truncated") or diagnostics.get("reader_omissions")) or any(
         sheet.get("truncated") for sheet in document.get("sheets") or []
     )
     return OfficeExtraction(document=document, status="partial" if limited else "ready",

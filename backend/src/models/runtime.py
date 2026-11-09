@@ -22,7 +22,7 @@ class ExecutionRun(ProjectEntity, Base):
     worker_id: Mapped[str | None] = mapped_column(String, nullable=True)
     __table_args__ = (
         Index("uq_active_project_writer", "project_id", unique=True, sqlite_where=text("kind = 'coding' AND permission_level = 1 AND status IN ('queued', 'running', 'awaiting_approval', 'awaiting_review')")),
-        Index("uq_active_session_chat", "session_id", unique=True, sqlite_where=text("kind = 'chat' AND session_id IS NOT NULL AND status IN ('queued', 'running', 'awaiting_approval')")),
+        Index("uq_active_session_chat", "session_id", unique=True, sqlite_where=text("kind IN ('chat','practice_assist') AND session_id IS NOT NULL AND status IN ('queued', 'running', 'awaiting_approval', 'awaiting_review')")),
     )
 
 

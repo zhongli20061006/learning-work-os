@@ -956,3 +956,7 @@ async def decide_mastery(proposal_id: str, payload: MasteryDecision, session: Se
 from src.learning.planning import router as planning_router  # noqa: E402
 
 router.include_router(planning_router)
+
+from src.learning.activity_router import router as activity_router  # noqa: E402
+
+router.include_router(activity_router)

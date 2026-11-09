@@ -97,6 +97,15 @@ async def get_space(space_id: str, session: SessionDep):
 
 @router.patch("/spaces/{space_id}")
 async def patch_space(space_id: str, payload: SpacePatch, session: SessionDep):
+    if payload.status is not None:
+        from src.memory.service import MemoryLease
+
+        async with MemoryLease(session.bind):
+            return await _patch_space(space_id, payload, session)
+    return await _patch_space(space_id, payload, session)
+
+
+async def _patch_space(space_id, payload, session):
     space = await require_owned_space(session, space_id, active=True)
     if space.revision != payload.expected_revision:
         raise AppError("VERSION_CONFLICT", "Space changed in another view.", 409)
@@ -155,6 +164,13 @@ async def patch_space(space_id: str, payload: SpacePatch, session: SessionDep):
 
 @router.post("/spaces/{space_id}/lifecycle")
 async def change_space_lifecycle(space_id: str, payload: LifecycleChange, request: Request, session: SessionDep):
+    from src.memory.service import MemoryLease
+
+    async with MemoryLease(session.bind):
+        return await _change_space_lifecycle(space_id, payload, request, session)
+
+
+async def _change_space_lifecycle(space_id, payload, request, session):
     space = await require_owned_space(session, space_id)
     changed = await transition_lifecycle(
         session,

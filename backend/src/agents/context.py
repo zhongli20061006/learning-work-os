@@ -1,11 +1,13 @@
 """Resolve and freeze trusted local context before any asynchronous work is queued."""
 
+from copy import deepcopy
+
 from sqlalchemy import select
 
 from src.errors import AppError
 from src.identity.service import ensure_identity
 from src.lifecycle.access import require_content_access
-from src.memory.service import confirmed_for_project
+from src.memory.service import confirmed_for_project, memory_ref
 from src.models import (
     Assessment,
     ContextSnapshot,
@@ -49,7 +51,9 @@ async def freeze_context(session, project_id: str, space_id: str | None = None,
                          assessment_ids: list[str] | None = None,
                          source_references: list | None = None,
                          data_dir=None,
-                         source: str = "user_action", *, include_memory: bool = True) -> ContextSnapshot:
+                         source: str = "user_action", *, include_memory: bool = True,
+                         include_conversation: bool = False, verified_source_references=None,
+                         reference_plan=None, persist: bool = True, memory_question: str | None = None) -> ContextSnapshot:
     project = await session.get(Project, project_id)
     if project is None:
         raise AppError("NOT_FOUND", "Project was not found.", 404)
@@ -73,7 +77,7 @@ async def freeze_context(session, project_id: str, space_id: str | None = None,
     if active_session:
         from src.learning.planning import resolve_planning_context
 
-        planning = await resolve_planning_context(session, active_session)
+        planning = await resolve_planning_context(session, active_session, write=persist)
         if planning is not None:
             # Planning Sessions have a fixed server-resolved scope. A caller cannot
             # turn one into a node Tutor/Work Session by submitting another focus.
@@ -102,6 +106,15 @@ async def freeze_context(session, project_id: str, space_id: str | None = None,
                               "capabilities": active_space.capabilities}
     if planning is not None:
         resolved["planning"] = planning
+    activity = None
+    if active_session and active_session.learning_activity_id:
+        from src.models.learning_activity import LearningActivity
+
+        activity = await session.get(LearningActivity, active_session.learning_activity_id)
+        if not activity or activity.project_id != project_id or activity.space_id != space_id:
+            raise AppError("CONTEXT_UNAVAILABLE", "The bound activity is unavailable.", 409)
+        resolved["activity"] = {"id": activity.id, "kind": activity.kind,
+                                "target": activity.canonical_target}
 
     if kind in (None, "project", "space"):
         if space_id and active_space is None:
@@ -127,9 +140,16 @@ async def freeze_context(session, project_id: str, space_id: str | None = None,
                              "title": revision.title, "objective": revision.objective,
                              "knowledge_points": revision.knowledge_points,
                              "competency_version": revision.competency_version}
-        user, _workspace = await ensure_identity(session)
+        if persist:
+            user, _workspace = await ensure_identity(session)
+            user_id = user.id
+        else:
+            from src.identity.service import get_default_workspace
+
+            workspace = await get_default_workspace(session)
+            user_id = workspace.owner_user_id if workspace else None
         mastery = await session.scalar(select(MasteryState).where(
-            MasteryState.user_id == user.id,
+            MasteryState.user_id == user_id,
             MasteryState.project_id == project_id,
             MasteryState.node_id == node_id,
             MasteryState.competency_version == revision.competency_version,
@@ -153,16 +173,32 @@ async def freeze_context(session, project_id: str, space_id: str | None = None,
             raise AppError("CONTEXT_UNAVAILABLE", "Material is not linked to this Space.", 404)
         path = focus.get("path")
         entry = material.manifest.get(path) if isinstance(path, str) else None
-        if not entry:
+        whole = not path and activity and activity.kind == "material" and activity.canonical_target.get("material_id") == material.id
+        if whole:
+            from src.materials.library import is_uploaded
+
+            if is_uploaded(material):
+                from src.materials.access import require_uploaded_read
+
+                document, _ = await require_uploaded_read(session, material, space_id=space_id)
+                resolved["material"] = {"id": material.id, "title": material.title,
+                                        "source_sha256": document.source_sha256,
+                                        "parse_result_id": document.current_parse_result_id}
+            else:
+                resolved["material"] = {"id": material.id, "title": material.title, "source_kind": "legacy_snapshot"}
+        elif not entry:
             raise AppError("CONTEXT_UNAVAILABLE", "Material file is unavailable.", 404)
         start, end = focus.get("start_line"), focus.get("end_line")
+        if whole and (start is not None or end is not None):
+            raise AppError("CONTEXT_UNAVAILABLE", "A whole material has no file line locator.", 422)
         if start is not None and (not isinstance(start, int) or start < 1):
             raise AppError("CONTEXT_UNAVAILABLE", "Material line selection is invalid.", 422)
         if end is not None and (not isinstance(end, int) or end < (start or 1) or end > entry.get("line_count", 0)):
             raise AppError("CONTEXT_UNAVAILABLE", "Material line selection is invalid.", 422)
-        resolved["material"] = {"id": material.id, "title": material.title, "path": path,
-                                "sha256": entry["sha256"], "start_line": focus.get("start_line"),
-                                "end_line": focus.get("end_line")}
+        if not whole:
+            resolved["material"] = {"id": material.id, "title": material.title, "path": path,
+                                    "sha256": entry["sha256"], "start_line": focus.get("start_line"),
+                                    "end_line": focus.get("end_line")}
     elif kind == "practice":
         practice = await session.get(Practice, focus.get("practice_id"))
         if not practice or practice.project_id != project_id or (space_id and practice.space_id != space_id):
@@ -183,24 +219,51 @@ async def freeze_context(session, project_id: str, space_id: str | None = None,
     else:
         raise AppError("CONTEXT_UNAVAILABLE", "Unsupported focus type.", 422)
 
-    memories = await confirmed_for_project(session, project_id,
-        session_id=session_id, node_id=normalized_focus.get("node_id")) if include_memory else []
-    resolved["confirmed_memory"] = [{"layer": memory.layer, "content": memory.content,
+    if (include_memory and activity and memory_question is not None and active_space
+            and {"learning", "reading"}.intersection(active_space.capabilities)):
+        from src.memory.retrieval import retrieve
+
+        memories, resolved["memory_coverage"] = await retrieve(session, data_dir, memory_question,
+            project_id=project_id, space_id=space_id, session_id=session_id, node_id=normalized_focus.get("node_id"))
+    else:
+        memories = await confirmed_for_project(session, project_id,
+            session_id=session_id, node_id=normalized_focus.get("node_id"), data_dir=data_dir) if include_memory else []
+    resolved["memory_refs"] = [memory_ref(memory) for memory in memories]
+    resolved["confirmed_memory"] = [{"memory_id": memory.id, "revision": memory.revision,
+                                      "layer": memory.layer, "content": memory.content,
                                       "origin": memory.origin} for memory in memories]
 
     refs = await validate_evidence_refs(session, project_id, assessment_ids)
-    if source_references:
+    if verified_source_references is not None:
+        resolved["source_references"] = deepcopy(verified_source_references)
+        if reference_plan is not None:
+            resolved["reference_plan"] = deepcopy(reference_plan)
+    elif source_references:
         from src.materials.references import verify_source_references
 
         resolved["source_references"] = await verify_source_references(
             session, project_id=project_id, space_id=space_id,
             references=source_references, data_dir=data_dir,
         )
+    from src.agents.dependencies import freeze_conversation, snapshot_material_ids
+
+    conversation = await freeze_conversation(
+        session, session_id=session_id, project_id=project_id, data_dir=data_dir,
+    ) if session_id and include_conversation else {"version": 1, "messages": [], "excluded": [], "material_ids": [],
+                          "memory_refs": [], "snapshot_ids": []}
+    resolved["conversation_context"] = conversation
+    resolved["source_dependencies"] = {
+        "version": 1,
+        "material_ids": sorted(snapshot_material_ids(resolved, focus=normalized_focus)),
+        "memory_refs": [*resolved["memory_refs"], *conversation["memory_refs"]],
+        "snapshot_ids": conversation["snapshot_ids"],
+    }
     snapshot = ContextSnapshot(
         project_id=project_id, space_id=space_id, session_id=session_id,
         scope="session" if session_id else "space" if space_id else "project",
         focus=normalized_focus, resolved_context=resolved, evidence_refs=refs, source=source,
     )
-    session.add(snapshot)
-    await session.flush()
+    if persist:
+        session.add(snapshot)
+        await session.flush()
     return snapshot

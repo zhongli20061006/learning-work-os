@@ -1,7 +1,9 @@
 """Stateless Responses transport with atomic, conservative token reservations."""
 
 import asyncio
+import codecs
 import hashlib
+import io
 import json
 import os
 import re
@@ -17,6 +19,7 @@ from sqlalchemy import func, select, text
 from src.config import settings
 from src.database import Database
 from src.errors import AppError
+from src.memory.egress import OutboundBody, validate_outbound_context
 from src.model_gateway.secrets import SecretStore
 from src.models import Budget, ExecutionRun, PromptVersion, ProviderConfig, RuntimeState, UsageRecord
 from src.security import redact_secrets, redact_text
@@ -35,17 +38,62 @@ MAX_PROVIDER_RESPONSE_BYTES = 2_000_000
 PROVIDER_TOTAL_TIMEOUT_SECONDS = 180
 
 
-async def _provider_lines_before_deadline(response: httpx.Response, deadline: float):
-    lines = response.aiter_lines()
+class _BoundedProviderStream(httpx.AsyncByteStream):
+    """Check wire bytes before HTTPX decodes or buffers the provider response."""
+
+    def __init__(self, stream):
+        self.stream = stream
+
+    async def __aiter__(self):
+        total = 0
+        async for chunk in self.stream:
+            total += len(chunk)
+            if total > MAX_PROVIDER_RESPONSE_BYTES:
+                raise AppError("provider_output_limit", "Provider response exceeds the local size limit.", 502)
+            yield chunk
+
+    async def aclose(self):
+        await self.stream.aclose()
+
+
+async def _provider_bytes_before_deadline(response: httpx.Response, deadline: float):
+    response.stream = _BoundedProviderStream(response.stream)
+    chunks = response.aiter_bytes()
+    total = 0
     while True:
         try:
             # Exit the timeout context before yielding: a paused consumer must
             # not receive a cancellation scheduled by this async generator.
             async with asyncio.timeout_at(deadline):
-                line = await anext(lines)
+                chunk = await anext(chunks)
         except StopAsyncIteration:
             return
-        yield line
+        total += len(chunk)
+        if total > MAX_PROVIDER_RESPONSE_BYTES:
+            raise AppError("provider_output_limit", "Provider response exceeds the local size limit.", 502)
+        yield chunk
+
+
+async def _provider_lines_before_deadline(response: httpx.Response, deadline: float):
+    # Limit bytes before text/line assembly. Incremental decoding preserves split
+    # UTF-8 and CRLF, including an event split across arbitrary transport chunks.
+    decoder = io.IncrementalNewlineDecoder(
+        codecs.getincrementaldecoder(response.encoding or "utf-8")(errors="replace"), translate=True,
+    )
+    pending = ""
+    async for chunk in _provider_bytes_before_deadline(response, deadline):
+        pending += decoder.decode(chunk)
+        lines = pending.split("\n")
+        pending = lines.pop()
+        for line in lines:
+            yield line
+    pending += decoder.decode(b"", final=True)
+    if pending:
+        lines = pending.split("\n")
+        if not lines[-1]:
+            lines.pop()
+        for line in lines:
+            yield line
 
 
 def _proxy_from_environment() -> str | None:
@@ -109,7 +157,7 @@ def gateway_client(transport=None) -> dict:
     """
     return {
         "trust_env": False,
-        "timeout": httpx.Timeout(180, connect=15),
+        "timeout": httpx.Timeout(180, connect=15, write=5, pool=5),
         "transport": transport,
         "mounts": {} if transport is not None else _proxy_mounts(),
     }
@@ -211,6 +259,40 @@ async def provider_config(session) -> ProviderConfig:
     return value
 
 
+def prepare_payload(payload, purpose, config):
+    max_output = min(int(payload.get("max_output_tokens") or config.max_output_tokens), config.max_output_tokens)
+    if max_output <= 0:
+        raise AppError("invalid_output_limit", "max_output_tokens must be positive.")
+    content = TRUSTED_RULES + "\n" + PURPOSE_RULES.get(purpose, PURPOSE_RULES["chat"])
+    prepared = dict(payload)
+    prepared["instructions"] = content + ("\n\n" + str(payload["instructions"]) if payload.get("instructions") else "")
+    prepared.update(model=config.model, max_output_tokens=max_output, stream=False)
+    for key in ("previous_response_id", "conversation", "store", "metadata", "background",
+                "max_tool_calls", "stream_options"):
+        prepared.pop(key, None)
+    return prepared, content
+
+
+async def preflight_budget(session, purpose, payload):
+    """Read-only estimate using exactly the Gateway's preparation and limits."""
+    from types import SimpleNamespace
+
+    config = await session.scalar(select(ProviderConfig).where(ProviderConfig.provider == "deepseek"))
+    if config is None:
+        config = SimpleNamespace(model=settings.model, **{
+            key: ProviderConfig.__table__.c[key].default.arg for key in (
+                "max_output_tokens", "run_token_limit", "daily_token_limit")})
+    prepared, _ = prepare_payload(payload, purpose, config)
+    encoded = json.dumps(prepared, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    estimate = len(encoded) + 128 + prepared["max_output_tokens"]
+    budget = await session.scalar(select(Budget).where(Budget.day == budget_day()))
+    daily_remaining = config.daily_token_limit - (budget.used_tokens + budget.reserved_tokens if budget else 0)
+    remaining = min(config.run_token_limit, daily_remaining) - estimate
+    return {"allowed": remaining >= 0 and len(encoded) <= MAX_PROVIDER_PAYLOAD_BYTES,
+            "estimate": estimate, "remaining": min(remaining, MAX_PROVIDER_PAYLOAD_BYTES - len(encoded)),
+            "run_token_limit": config.run_token_limit, "daily_remaining": daily_remaining}
+
+
 def response_text(response: dict) -> str:
     if isinstance(response.get("output_text"), str):
         return response["output_text"]
@@ -251,12 +333,8 @@ class Gateway:
             if not run or run.status not in {"running", "awaiting_approval"} or run.cancel_requested:
                 raise AppError("run_unavailable", "Model calls require an active, uncancelled run.", 409)
             config = await provider_config(session)
-            max_output = min(
-                int(payload.get("max_output_tokens") or config.max_output_tokens), config.max_output_tokens
-            )
-            if max_output <= 0:
-                raise AppError("invalid_output_limit", "max_output_tokens must be positive.")
-            content = TRUSTED_RULES + "\n" + PURPOSE_RULES.get(purpose, PURPOSE_RULES["chat"])
+            prepared, content = prepare_payload(payload, purpose, config)
+            max_output = prepared["max_output_tokens"]
             prompt = await session.scalar(
                 select(PromptVersion)
                 .where(PromptVersion.purpose == purpose, PromptVersion.content == content)
@@ -269,24 +347,6 @@ class Gateway:
                 prompt = PromptVersion(purpose=purpose, version=(last or 0) + 1, content=content)
                 session.add(prompt)
                 await session.flush()
-            prepared = dict(payload)
-            # Retain Codex's system instructions; place our versioned trusted rules first.
-            prepared["instructions"] = content + (
-                "\n\n" + str(payload["instructions"]) if payload.get("instructions") else ""
-            )
-            prepared["model"] = config.model
-            prepared["max_output_tokens"] = max_output
-            for key in (
-                "previous_response_id",
-                "conversation",
-                "store",
-                "metadata",
-                "background",
-                "max_tool_calls",
-                "stream_options",
-            ):
-                prepared.pop(key, None)
-            prepared["stream"] = False
             # UTF-8 bytes are a conservative text-token upper bound, plus framing/tool overhead.
             encoded = json.dumps(prepared, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
             if len(encoded) > MAX_PROVIDER_PAYLOAD_BYTES:
@@ -431,19 +491,24 @@ class Gateway:
                 "Configure a DeepSeek API key in Settings before using model features.",
                 503,
             )
+        await validate_outbound_context(self.db, run_id, data_dir=self.settings.data_dir)
         record = await self.reserve(run_id, request_id, purpose, payload)
         outbound_payload = getattr(record, "_outbound_payload", record.request_payload)
+        body = OutboundBody(self.db, run_id, request_id, outbound_payload, data_dir=self.settings.data_dir)
+        deadline = asyncio.get_running_loop().time() + PROVIDER_TOTAL_TIMEOUT_SECONDS
         try:
-            async with asyncio.timeout(PROVIDER_TOTAL_TIMEOUT_SECONDS):
+            async with asyncio.timeout_at(deadline):
                 async with httpx.AsyncClient(**gateway_client(self.transport)) as client:
-                    response = await client.post(
-                        self.settings.deepseek_base_url.rstrip("/") + "/responses",
-                        json=outbound_payload,
-                        headers={"Authorization": "Bearer " + key},
-                    )
-            if len(response.content) > MAX_PROVIDER_RESPONSE_BYTES:
-                await self.settle(request_id, {"error": {"type": "response_too_large"}})
-                raise AppError("provider_output_limit", "Provider response exceeds the local size limit.", 502)
+                    async with AsyncExitStack() as stack:
+                        async with body:
+                            response = await stack.enter_async_context(client.stream(
+                                "POST", self.settings.deepseek_base_url.rstrip("/") + "/responses",
+                                content=body,
+                                headers={"Authorization": "Bearer " + key, "Content-Type": "application/json",
+                                         "Content-Length": str(len(body.body))},
+                            ))
+                        response_body = b"".join([chunk async for chunk in
+                                                 _provider_bytes_before_deadline(response, deadline)])
             if response.status_code >= 400:
                 await self.settle(request_id, {"error": {"status": response.status_code}})
                 raise AppError(
@@ -451,7 +516,7 @@ class Gateway:
                     f"Provider returned HTTP {response.status_code}; its usage is unknown and remains reserved.",
                     502,
                 )
-            result = response.json()
+            result = json.loads(response_body)
             if not isinstance(result, dict):
                 raise ValueError("invalid response")
             await self.settle(request_id, result)
@@ -461,6 +526,18 @@ class Gateway:
             if tool_calls > 16:
                 raise AppError("tool_call_limit", "The model exceeded the local tool-call limit.", 502)
             return result
+        except asyncio.CancelledError as exc:
+            if body.started:
+                await self.settle(request_id, {"error": {"type": "request_cancelled_after_egress"}})
+            else:
+                await self.release(request_id, exc)
+            raise
+        except AppError as exc:
+            if not body.started:
+                await self.release(request_id, exc)
+            elif exc.code == "provider_output_limit":
+                await self.settle(request_id, {"error": {"type": "response_too_large"}})
+            raise
         except TimeoutError as exc:
             await self.settle(request_id, {"error": {"type": "provider_total_timeout"}})
             raise AppError(
@@ -491,8 +568,10 @@ class Gateway:
             raise AppError(
                 "provider_key_missing", "Configure a DeepSeek API key before using model features.", 503
             )
+        await validate_outbound_context(self.db, run_id, data_dir=self.settings.data_dir)
         record = await self.reserve(run_id, request_id, purpose, payload)
         request_body = dict(getattr(record, "_outbound_payload", record.request_payload), stream=True)
+        body = OutboundBody(self.db, run_id, request_id, request_body, data_dir=self.settings.data_dir)
         terminal = None
         tool_calls = set()
         deadline = asyncio.get_running_loop().time() + PROVIDER_TOTAL_TIMEOUT_SECONDS
@@ -500,22 +579,20 @@ class Gateway:
             async with httpx.AsyncClient(**gateway_client(self.transport)) as client:
                 async with AsyncExitStack() as stack:
                     async with asyncio.timeout_at(deadline):
-                        response = await stack.enter_async_context(client.stream(
-                            "POST",
-                            self.settings.deepseek_base_url.rstrip("/") + "/responses",
-                            json=request_body,
-                            headers={"Authorization": "Bearer " + key},
-                        ))
+                        async with body:
+                            response = await stack.enter_async_context(client.stream(
+                                "POST",
+                                self.settings.deepseek_base_url.rstrip("/") + "/responses",
+                                content=body,
+                                headers={"Authorization": "Bearer " + key, "Content-Type": "application/json",
+                                         "Content-Length": str(len(body.body))},
+                            ))
                     if response.status_code >= 400:
                         raise AppError(
                             "provider_error", f"Provider returned HTTP {response.status_code}.", 502
                         )
                     block = []
-                    stream_bytes = 0
                     async for line in _provider_lines_before_deadline(response, deadline):
-                        stream_bytes += len(line.encode("utf-8"))
-                        if stream_bytes > MAX_PROVIDER_RESPONSE_BYTES:
-                            raise AppError("provider_output_limit", "Provider stream exceeds the local size limit.", 502)
                         if line:
                             block.append(line)
                             continue
@@ -551,6 +628,14 @@ class Gateway:
                     "Provider stream ended without a terminal response; unknown usage remains reserved.",
                     502,
                 )
+        except asyncio.CancelledError as exc:
+            if not body.started:
+                await self.release(request_id, exc)
+            raise
+        except AppError as exc:
+            if not body.started:
+                await self.release(request_id, exc)
+            raise
         except TimeoutError as exc:
             await self.settle(request_id, {"error": {"type": "provider_total_timeout"}})
             raise AppError(

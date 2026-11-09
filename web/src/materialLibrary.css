@@ -1,4 +1,4 @@
-﻿.material-library {display:grid;gap:12px;min-width:0}
+.material-library {display:grid;gap:12px;min-width:0}
 .material-library-heading,.material-library-detail-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}
 .material-library-heading>div:first-child,.material-library-detail-heading>div:first-child{display:grid;gap:3px;min-width:0}
 .material-library-heading span,.material-library-detail-heading small{color:var(--muted);font-size:.84rem}
@@ -22,7 +22,6 @@
 .material-library-uploads li[data-state="failed"]{border-color:#c0533f}
 .material-library-uploads li[data-state="failed"] small{color:#c0533f}
 .material-library.compact .material-library-list{max-height:150px}
-.material-library.compact .material-library-text,.material-library.compact .material-library-pdf{max-height:240px;height:240px}
 @media (max-width:700px){.material-library-heading,.material-library-detail-heading{align-items:stretch}.material-library-heading .row-actions,.material-library-detail-heading .row-actions{display:flex;flex-wrap:wrap}.material-library-pdf{height:320px}}
 
 .node-uploaded-materials{display:grid;gap:8px;border-top:1px solid var(--line,#e4e7df);padding-top:12px;margin-top:12px}
@@ -34,3 +33,26 @@
 .node-material-link-add{display:flex;gap:6px;flex-wrap:wrap}
 .node-material-link-add select{flex:1;min-width:140px}
 .material-library-deleted-toggle{display:flex;align-items:center;gap:4px;white-space:nowrap}
+
+.material-library-management{display:grid;gap:10px;min-width:0}
+.material-library-management[hidden]{display:none}
+.material-library-reader-body{min-width:0;min-height:0}
+.material-library-reading-heading{display:flex;align-items:center;gap:8px;min-width:0;flex:none}
+.material-library-reading-heading strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1;font-size:.9rem}
+.material-library-reading-heading small{font-size:.75rem;color:var(--muted);white-space:nowrap}
+.material-library-reading-heading button{font-size:.82rem;white-space:nowrap}
+.material-library-reading-heading button[hidden]{display:none}
+.material-library-workspace{position:relative;display:flex;flex-direction:column;gap:8px;height:100%;min-height:0;overflow:hidden}
+.material-library-workspace>.material-library-management{position:absolute;inset:40px 0 0;z-index:20;overflow:auto;background:var(--surface,#fff);padding:14px;box-shadow:0 4px 18px #26352b22;border:1px solid var(--line);border-radius:8px;overscroll-behavior:contain}
+.material-library-workspace>.material-library-detail{position:relative;display:flex;flex-direction:column;gap:6px;min-height:0;flex:1;overflow:hidden}
+.material-library-workspace .material-library-reader-body{flex:1;min-height:0;overflow:hidden}
+.material-library-workspace .material-library-text{height:100%;max-height:none;box-sizing:border-box}
+.material-library-workspace>.error-text,.material-library-workspace>.notice{flex:none;margin:0;font-size:.85rem;max-height:80px;overflow:auto}
+/* Selection feedback must not resize and redraw the page whose text is selected. */
+.material-library-workspace .source-picker{position:absolute;inset:auto 8px 8px;z-index:8;max-height:35%;overflow:auto;padding:7px;gap:5px;box-shadow:0 4px 18px #26352b22}
+.material-library-workspace .source-picker .fine-print{margin:0}
+.material-library-workspace .source-picker-chip{font-size:.78rem}
+.material-library-workspace .source-picker-actions{gap:4px}
+.material-library-workspace .source-picker-actions select{min-width:120px;flex:1}
+.material-library-workspace .source-picker-actions :is(button,select){font-size:.8rem;padding:5px}
+.material-library-workspace .material-library-detail>.notice{position:absolute;inset:auto 8px 8px;z-index:8;margin:0;max-height:35%;overflow:auto;padding:7px;background:var(--surface-2,#f4f5f1);border:1px solid var(--line);border-radius:8px;font-size:.85rem}

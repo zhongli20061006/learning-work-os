@@ -1,4 +1,4 @@
-﻿import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+﻿import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import "./learningWorkspace.css";
 
 type Pane = "resources" | "practice";
@@ -35,100 +35,197 @@ function read(id: string): Preference {
 }
 
 /** One layout owner; hidden panes stay mounted so drafts and frames survive resizing. */
-export function LearningWorkspace({nodeId, title, onLeave, notes, resources, practice, tutor, activePracticeId, activateTutorRequest}: {
+export function LearningWorkspace({nodeId, title, onLeave, notes, resources, practice, practiceEntry, tutor, activePracticeId, activateTutorRequest}: {
   nodeId: string; activePracticeId?: string; title: string; onLeave: () => void; notes: ReactNode;
-  resources: (selectedId: string, select: (id: string) => void) => ReactNode;
-  practice: ReactNode; tutor: ReactNode;
+  resources: (selectedId: string, select: (id: string) => void, controls: {
+    managementOpen: boolean; onManagementOpenChange: (open: boolean) => void; focusReading: boolean;
+  }) => ReactNode;
+  practice: ReactNode; practiceEntry?: ReactNode; tutor: ReactNode;
   activateTutorRequest?: object;
 }) {
   const [preference, setPreference] = useState(() => read(nodeId));
-  const [narrow, setNarrow] = useState(() => window.matchMedia("(max-width: 760px)").matches);
+  const [containerWidth, setContainerWidth] = useState(0);
+  const [mainWidth, setMainWidth] = useState(0);
+  const [managementOpen, setManagementOpen] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const [practiceEntryOpen, setPracticeEntryOpen] = useState(false);
+  const [layoutOpen, setLayoutOpen] = useState(false);
+  const focusSnapshot = useRef<{preference: Preference; mobileAI: boolean; managementOpen: boolean;
+    practiceEntryOpen: boolean; layoutOpen: boolean} | undefined>(undefined);
+  const root = useRef<HTMLElement>(null);
+  const main = useRef<HTMLDivElement>(null);
+  const focusButton = useRef<HTMLButtonElement>(null);
   const [mobileAI, setMobileAI] = useState(false);
   const layout = useRef<HTMLDivElement>(null);
   const notesButton = useRef<HTMLButtonElement>(null);
   const notesPanel = useRef<HTMLElement>(null);
-  useEffect(() => {if (activePracticeId) setPreference(value => ({...value, pane: "practice"}));}, [activePracticeId]);
+  const tutorPanel = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (activePracticeId) {
+      setPreference(value => ({...value, pane: "practice"}));
+      setPracticeEntryOpen(false);
+    }
+  }, [activePracticeId]);
   const patch = (change: Partial<Preference>) => setPreference(value => ({...value, ...change}));
+  const restoreFocus = () => {
+    const snapshot = focusSnapshot.current;
+    if (snapshot) {
+      setPreference(snapshot.preference); setMobileAI(snapshot.mobileAI);
+      setManagementOpen(snapshot.managementOpen); setPracticeEntryOpen(snapshot.practiceEntryOpen);
+      setLayoutOpen(snapshot.layoutOpen);
+    }
+    focusSnapshot.current = undefined;
+    setFocused(false);
+  };
+  const toggleFocus = () => {
+    if (focused) {restoreFocus(); return;}
+    focusSnapshot.current = {preference: {...preference}, mobileAI, managementOpen, practiceEntryOpen, layoutOpen};
+    setFocused(true); setManagementOpen(false); setPracticeEntryOpen(false); setLayoutOpen(false);
+  };
+  const vertical = preference.layout === "stack";
+  const narrow = containerWidth < 972 && !vertical;
+  useLayoutEffect(() => {
+    const element = root.current;
+    if (!element) return;
+    const update = () => {
+      setContainerWidth(element.clientWidth);
+      const viewportHeight = window.visualViewport?.height || window.innerHeight;
+      element.style.setProperty("--workspace-available-height", `${Math.max(240, viewportHeight - element.getBoundingClientRect().top - 12)}px`);
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(element);
+    if (element.parentElement) observer.observe(element.parentElement);
+    window.addEventListener("resize", update);
+    window.visualViewport?.addEventListener("resize", update);
+    return () => {observer.disconnect(); window.removeEventListener("resize", update); window.visualViewport?.removeEventListener("resize", update);};
+  }, [focused]);
+  useLayoutEffect(() => {
+    if (!main.current) return;
+    const element = main.current;
+    const update = () => setMainWidth(element.clientWidth);
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
   useEffect(() => {
     if (!activateTutorRequest) return;
-    setPreference(value => value.mode === "main" ? {...value, mode: "split"} : value);
+    const snapshot = focusSnapshot.current;
+    if (snapshot) {
+      setManagementOpen(snapshot.managementOpen); setPracticeEntryOpen(snapshot.practiceEntryOpen);
+      setLayoutOpen(snapshot.layoutOpen);
+      focusSnapshot.current = undefined;
+      setFocused(false);
+    }
+    setPreference(value => {const restored = snapshot?.preference || value; return restored.mode === "main" ? {...restored, mode: "split"} : restored;});
     setMobileAI(true);
   }, [activateTutorRequest]);
+  useEffect(() => {
+    if (!activateTutorRequest || (narrow ? !mobileAI : preference.mode === "main")) return;
+    const frame = window.requestAnimationFrame(() => tutorPanel.current?.querySelector<HTMLTextAreaElement>(
+      "textarea:not(:disabled):not([readonly])")?.focus());
+    return () => window.cancelAnimationFrame(frame);
+  }, [activateTutorRequest, narrow, mobileAI, preference.mode]);
   useEffect(() => {
     try {localStorage.setItem(keyFor(nodeId), JSON.stringify(preference));} catch { /* Layout works without browser storage. */ }
   }, [nodeId, preference]);
   useEffect(() => {
-    const media = window.matchMedia("(max-width: 760px)");
-    const update = () => setNarrow(media.matches);
-    media.addEventListener("change", update);
-    return () => media.removeEventListener("change", update);
-  }, []);
-  useEffect(() => {
-    if (!preference.notesOpen) return;
+    if (!preference.notesOpen || focused) return;
     const panel = notesPanel.current;
-    const target = panel?.querySelector<HTMLElement>("button, input, textarea, select, [tabindex]:not([tabindex='-1'])");
+    const target = panel?.querySelector<HTMLElement>("button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex='-1'])");
     (target || panel)?.focus();
-  }, [preference.notesOpen]);
+  }, [preference.notesOpen, focused]);
   useEffect(() => {
-    if (!preference.notesOpen) return;
+    if (!preference.notesOpen || focused) return;
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || event.defaultPrevented || !(event.target instanceof Node) ||
+          (!notesPanel.current?.contains(event.target) && event.target !== notesButton.current)) return;
       event.preventDefault();
       patch({notesOpen: false});
       window.requestAnimationFrame(() => notesButton.current?.focus());
     };
     window.addEventListener("keydown", closeOnEscape);
     return () => window.removeEventListener("keydown", closeOnEscape);
-  }, [preference.notesOpen]);
+  }, [preference.notesOpen, focused]);
   const toggleNotes = () => {
     const next = !preference.notesOpen;
     patch({notesOpen: next});
     if (!next) window.requestAnimationFrame(() => notesButton.current?.focus());
   };
-  const restoreDefaults = () => patch({
-    ...defaults,
-    selectedId: preference.selectedId,
-  });
-  const mode = narrow ? mobileAI ? "ai" : "main" : preference.mode;
-  const vertical = preference.layout === "stack";
+  useEffect(() => {
+    if (!focused) return;
+    const close = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || document.querySelector('[role="dialog"], dialog[open]')) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('input, textarea, select, [contenteditable="true"], .source-picker, .reader-selection-tools')) return;
+      if (window.getSelection()?.toString()) return;
+      event.preventDefault(); restoreFocus();
+      window.requestAnimationFrame(() => focusButton.current?.focus());
+    };
+    window.addEventListener("keydown", close);
+    return () => window.removeEventListener("keydown", close);
+  }, [focused]);
+  const restoreDefaults = () => {
+    patch({layout: defaults.layout, ratio: defaults.ratio, mode: defaults.mode, compare: false});
+    setMobileAI(false);
+  };
+  const mode = focused ? "main" : narrow && preference.mode === "split" ? mobileAI ? "ai" : "main" : preference.mode;
+  const pane = focused || !activePracticeId ? "resources" : preference.pane;
+  const canCompare = Boolean(activePracticeId) && mainWidth >= 1130;
+  const compare = !focused && preference.compare && canCompare;
   const clamp = (value: number) => Math.max(25, Math.min(75, value));
-  return <section className="learning-workspace" aria-label="节点学习工作台">
+  return <section ref={root} className={`learning-workspace${focused ? " is-reading-focused" : ""}`} aria-label="节点学习工作台">
     <header className="learning-workspace-heading">
       <button className="quiet" aria-label="返回学习地图" onClick={onLeave}>← 返回学习地图</button>
       <h1>{title}</h1>
-      <button ref={notesButton} className="quiet" aria-expanded={preference.notesOpen} aria-controls="learning-workspace-notes" onClick={toggleNotes}>
+      <button ref={focusButton} className="quiet" aria-pressed={focused} onClick={toggleFocus}>{focused ? "退出专注阅读" : "专注阅读"}</button>
+      <button ref={notesButton} hidden={focused} className="quiet" aria-expanded={preference.notesOpen} aria-controls="learning-workspace-notes" onClick={toggleNotes}>
         {preference.notesOpen ? "收起目标与笔记" : "目标与笔记"}
       </button>
     </header>
-    <aside ref={notesPanel} id="learning-workspace-notes" className="learning-workspace-notes" hidden={!preference.notesOpen}
+    <aside ref={notesPanel} id="learning-workspace-notes" className="learning-workspace-notes" hidden={focused || !preference.notesOpen}
       aria-label="节点目标与笔记" tabIndex={-1}>{notes}</aside>
-    <div className="learning-workspace-tools">
+    <div className="learning-workspace-tools" hidden={focused}>
       <div role="group" aria-label="主学习区内容">
-        <button aria-pressed={preference.pane === "resources"} onClick={() => {patch({pane: "resources"}); setMobileAI(false);}}>资料 / 视频</button>
-        <button aria-pressed={preference.pane === "practice"} onClick={() => {patch({pane: "practice"}); setMobileAI(false);}}>动手练习</button>
-        <button aria-pressed={preference.compare} onClick={() => {
-          const next = !preference.compare;
-          patch({compare: next, mode: next ? "split" : "main"});
+        <button aria-pressed={pane === "resources"} onClick={() => {patch({pane: "resources"}); setMobileAI(false);}}>资料 / 视频</button>
+        <button aria-pressed={pane === "practice"} onClick={() => {
+          if (activePracticeId) patch({pane: "practice"});
+          else setPracticeEntryOpen(value => !value);
           setMobileAI(false);
-        }}>资料与练习内部对照</button>
+        }}>{activePracticeId ? "动手练习" : "生成 / 选择练习"}</button>
       </div>
-      {narrow ? <div role="group" aria-label="窄屏工作台">
-        <button aria-pressed={!mobileAI} onClick={() => setMobileAI(false)}>学习区域</button>
-        <button aria-pressed={mobileAI} onClick={() => setMobileAI(true)}>Tutor 面板</button>
-      </div> : <div role="group" aria-label="工作台布局">
-        <button aria-pressed={!vertical && preference.mode === "split"} onClick={() => patch({layout: "side", mode: "split"})}>左右分屏</button>
-        <button aria-pressed={vertical && preference.mode === "split"} onClick={() => patch({layout: "stack", mode: "split"})}>上下分屏</button>
-        <button aria-pressed={preference.mode === "main"} onClick={() => patch({mode: "main"})}>仅看学习区域</button>
-        <button aria-pressed={preference.mode === "ai"} onClick={() => patch({mode: "ai"})}>仅看 Tutor</button>
-        <button onClick={restoreDefaults}>恢复默认</button>
-      </div>}
+      <div className="learning-workspace-practice-entry">
+        <button aria-expanded={practiceEntryOpen} aria-controls="learning-workspace-practice-entry" onClick={() => setPracticeEntryOpen(value => !value)}>练习入口</button>
+        <div id="learning-workspace-practice-entry" className="learning-workspace-entry-popover" hidden={!practiceEntryOpen}>
+          {practiceEntry}
+        </div>
+      </div>
+      <div role="group" aria-label="窄屏工作台" hidden={!narrow}>
+        <button aria-pressed={mode === "main"} onClick={() => {patch({mode: "split"}); setMobileAI(false);}}>学习区域</button>
+        <button aria-pressed={mode === "ai"} onClick={() => {patch({mode: "split"}); setMobileAI(true);}}>Tutor 面板</button>
+      </div>
+      <div className="learning-workspace-layout-menu">
+        <button aria-expanded={layoutOpen} onClick={() => setLayoutOpen(value => !value)}>布局</button>
+        <div role="group" aria-label="工作台布局" hidden={!layoutOpen}
+          onClick={event => {if ((event.target as HTMLElement).closest("button:not(:disabled)")) setLayoutOpen(false);}}>
+          <button aria-pressed={!vertical && preference.mode === "split"} onClick={() => patch({layout: "side", mode: "split"})}>左右分屏</button>
+          <button aria-pressed={vertical && preference.mode === "split"} onClick={() => patch({layout: "stack", mode: "split"})}>上下分屏</button>
+          <button aria-pressed={preference.mode === "main"} onClick={() => patch({mode: "main"})}>仅看学习区域</button>
+          <button aria-pressed={preference.mode === "ai"} onClick={() => patch({mode: "ai"})}>仅看 Tutor</button>
+          <button onClick={restoreDefaults}>恢复默认</button>
+          <button aria-pressed={compare} disabled={!canCompare && !preference.compare}
+            onClick={() => patch({compare: !preference.compare})}>资料与练习内部对照</button>
+          {!canCompare && <span className="fine-print">{activePracticeId ? "主区空间不足，请切换资料或练习。" : "打开练习后可在宽主区对照。"}</span>}
+        </div>
+      </div>
     </div>
-    <div ref={layout} className={`learning-workspace-panes direction-${preference.layout} mode-${mode}${preference.compare ? " compare" : ""}`}
+    <div ref={layout} className={`learning-workspace-panes direction-${preference.layout} mode-${mode}${compare ? " compare" : ""}`}
       style={{"--learning-ratio": `${preference.ratio}%`} as CSSProperties}>
-      <div className="learning-workspace-main" hidden={mode === "ai"}>
-        <div className={`learning-workspace-main-content${preference.compare ? " compare" : ""}`}>
-          <div className="learning-workspace-resource" hidden={!preference.compare && preference.pane !== "resources"}>{resources(preference.selectedId, selectedId => patch({selectedId}))}</div>
-          <div className="learning-workspace-practice" hidden={!preference.compare && preference.pane !== "practice"}>{practice}</div>
+      <div ref={main} className="learning-workspace-main" hidden={mode === "ai"}>
+        <div className={`learning-workspace-main-content${compare ? " compare" : ""}`}>
+          <div className="learning-workspace-resource" hidden={!compare && pane !== "resources"}>{resources(preference.selectedId, selectedId => patch({selectedId}), {managementOpen, onManagementOpenChange: setManagementOpen, focusReading: focused})}</div>
+          <div className="learning-workspace-practice" hidden={!compare && pane !== "practice"}>{practice}</div>
         </div>
       </div>
       <button type="button" className="learning-workspace-separator" role="separator" hidden={mode !== "split"}
@@ -151,7 +248,7 @@ export function LearningWorkspace({nodeId, title, onLeave, notes, resources, pra
           if (!decrease && !increase && !["Home", "End"].includes(event.key)) return;
           event.preventDefault(); patch({ratio: event.key === "Home" ? 25 : event.key === "End" ? 75 : clamp(preference.ratio + (increase ? 5 : -5))});
         }}><span /></button>
-      <div className="learning-workspace-ai" hidden={mode === "main"}>{tutor}</div>
+      <div ref={tutorPanel} className="learning-workspace-ai" hidden={mode === "main"}>{tutor}</div>
     </div>
   </section>;
 }

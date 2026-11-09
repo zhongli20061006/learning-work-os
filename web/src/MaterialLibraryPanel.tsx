@@ -1,7 +1,11 @@
 import { Suspense, lazy, useEffect, useRef, useState } from "react";
+import type {ReactNode} from "react";
 import { ApiError, api } from "./api";
 import type { MaterialUploadResponse } from "./api";
 import { domainApi } from "./domainApi";
+import {LearningActivityPanel} from "./learning/ActivityDiscussion";
+import type {ActivityTarget} from "./learning/activityApi";
+import {useLearningResumeWriter, type ReadingLocator} from "./learning/resumeApi";
 import type { Draft, Session } from "./domainTypes";
 import type { ImageRegion } from "./materials/ImageReader";
 import type { OfficeSelection } from "./materials/OfficeReader";
@@ -22,7 +26,7 @@ const uuid = () => crypto.randomUUID();
 type UploadState = "waiting" | "uploading" | "saved" | "failed";
 type UploadJob = {key: string; name: string; requestId: string; state: UploadState; detail?: string};
 type UploadOutcome = {saved: true; response: MaterialUploadResponse} | {saved: false; detail: string};
-type PendingReference = {input: SourceReferenceInput; label: string};
+type PendingReference = {input: SourceReferenceInput; label: string; inputs?: SourceReferenceInput[]};
 
 function referenceLabel(input: SourceReferenceInput) {
   if (input.locator.kind === "pdf_page") return `第 ${String(input.locator.page)} 页 · ${input.quote.length} 字`;
@@ -44,12 +48,27 @@ function parseStatusName(value: string) {
   } as Record<string, string>)[value] || value;
 }
 
-export function MaterialLibraryPanel({spaceId, compact = false, onReferencesSaved, tutorSessionId, tutorBusy = false}: {
+export function MaterialLibraryPanel({spaceId, compact = false, onReferencesSaved, tutorSessionId, tutorBusy = false,
+  presentation = "default", managementOpen, onManagementOpenChange, managementContent, onSelectMaterial, focusReading = false,
+  initialMaterialId, initialLocator, initialDiscussionSessionId, nodeTarget}: {
   spaceId: string; compact?: boolean; tutorSessionId?: string; tutorBusy?: boolean;
   onReferencesSaved?: (sessionId: string, draft: Draft, focusTutor?: boolean) => void;
+  presentation?: "default" | "workspace"; managementOpen?: boolean;
+  onManagementOpenChange?: (open: boolean) => void; managementContent?: ReactNode;
+  onSelectMaterial?: () => void; focusReading?: boolean;
+  initialMaterialId?: string; initialLocator?: ReadingLocator;
+  initialDiscussionSessionId?: string;
+  nodeTarget?: Extract<ActivityTarget, {kind: "node"}>;
 }) {
+  const resume = useLearningResumeWriter(spaceId);
+  const [restore, setRestore] = useState<{id: string; locator?: ReadingLocator} | undefined>(
+    initialMaterialId ? {id: initialMaterialId, locator: initialLocator} : undefined);
+  const [localManagementOpen, setLocalManagementOpen] = useState(false);
+  const workspace = presentation === "workspace";
+  const managerOpen = managementOpen ?? localManagementOpen;
+  const toggleManager = (open: boolean) => {setLocalManagementOpen(open); onManagementOpenChange?.(open);};
   const [items, setItems] = useState<Material[]>([]);
-  const [selectedId, setSelectedId] = useState("");
+  const [selectedId, setSelectedId] = useState(initialMaterialId || "");
   const [document, setDocument] = useState<MaterialDocument>();
   const [files, setFiles] = useState<UploadedMaterialFile[]>([]);
   const [text, setText] = useState("");
@@ -58,6 +77,8 @@ export function MaterialLibraryPanel({spaceId, compact = false, onReferencesSave
   const [officeBody, setOfficeBody] = useState<Record<string, unknown>>();
   const [message, setMessage] = useState("");
   const [reference, setReference] = useState<PendingReference>();
+  const [materialTutorId, setMaterialTutorId] = useState<string>();
+  const [referenceDraftUpdate, setReferenceDraftUpdate] = useState<{sessionId: string; draft: Draft; focusTutor?: boolean}>();
   const [sessions, setSessions] = useState<Session[]>([]);
   const [targetSession, setTargetSession] = useState("");
   const [writing, setWriting] = useState(false);
@@ -79,7 +100,33 @@ export function MaterialLibraryPanel({spaceId, compact = false, onReferencesSave
   const referencePanel = useRef<HTMLElement>(null);
   const targetSelect = useRef<HTMLSelectElement>(null);
   const savingReference = useRef(false);
-  const selected = items.find(item => item.id === selectedId) || items[0];
+  const textPreview = useRef<HTMLPreElement>(null);
+  const selected = items.find(item => item.id === selectedId);
+  const restoredLocator = restore?.id === selectedId ? restore.locator : undefined;
+  const initialLocatorKey = JSON.stringify(initialLocator || null);
+  useEffect(() => {
+    const preview = textPreview.current;
+    const line = restoredLocator?.kind === "text" ? restoredLocator.start_line : undefined;
+    if (!preview?.firstChild || !text || line === undefined) return;
+    const lines = text.split("\n");
+    if (!Number.isInteger(line) || line < 1 || line > lines.length) {
+      setError("原文本行已不可读取，请重新选择阅读位置。"); setText(""); return;
+    }
+    const offset = lines.slice(0, line - 1).reduce((length, value) => length + value.length + 1, 0);
+    const range = window.document.createRange();
+    range.setStart(preview.firstChild, offset);
+    range.setEnd(preview.firstChild, Math.min(text.length, offset + 1));
+    preview.scrollTop += range.getBoundingClientRect().top - preview.getBoundingClientRect().top;
+  }, [text, initialLocatorKey]);
+  useEffect(() => {
+    setRestore(initialMaterialId ? {id: initialMaterialId, locator: initialLocator} : undefined);
+    if (initialMaterialId) {
+      setSelectedId(initialMaterialId);
+      if (items.length && !items.some(item => item.id === initialMaterialId))
+        setError("原阅读资料已不可用，请从当前资料库明确选择其他资料。");
+      else setError("");
+    }
+  }, [initialMaterialId, initialLocatorKey]);
 
   useEffect(() => {
     folderInput.current?.setAttribute("webkitdirectory", "");
@@ -97,9 +144,11 @@ export function MaterialLibraryPanel({spaceId, compact = false, onReferencesSave
       const response = await api.materialLibrary(spaceId, includeDeleted);
       if (ticket !== listTicket.current) return;
       setItems(response.items);
+      if (restore && !response.items.some(item => item.id === restore.id))
+        setError("原阅读资料已不可用，请从当前资料库明确选择其他资料。");
       setSelectedId(previous => {
         const wanted = preferred || previous || selectedRef.current;
-        return response.items.some(item => item.id === wanted) ? wanted : response.items[0]?.id || "";
+        return wanted || response.items[0]?.id || "";
       });
     } catch (failure) {
       if (ticket === listTicket.current) setError(humanError(failure));
@@ -121,7 +170,7 @@ export function MaterialLibraryPanel({spaceId, compact = false, onReferencesSave
       setDocument(undefined); setFiles([]); setText("");
       return;
     }
-    setDocument(selected.document || undefined); setFiles([]); setText(""); setOfficeBody(undefined);
+    setDocument(undefined); setFiles([]); setText(""); setOfficeBody(undefined);
     if (selected.lifecycle_state === "deleted") return;
     const controller = new AbortController();
     const current = () => detailTicket.current === ticket && selectedRef.current === materialId;
@@ -129,7 +178,31 @@ export function MaterialLibraryPanel({spaceId, compact = false, onReferencesSave
       try {
         const response = await api.materialDocument(materialId, spaceId, controller.signal);
         if (!current()) return;
-        setDocument(response.document);
+        if (restoredLocator && response.document.source_sha256 !== restoredLocator.source_sha256)
+          throw new Error("原阅读资料的文件摘要不匹配，无法恢复原文。请重新选择资料。");
+        if (restoredLocator && ["docx_block", "pptx_slide", "xlsx_sheet"].includes(restoredLocator.kind) &&
+            !restoredLocator.parse_result_id)
+          throw new Error("原阅读位置缺少准确解析版本，请重新选择阅读位置。");
+        const frozenResultId = restoredLocator ? restoredLocator.parse_result_id : response.document.current_parse_result_id;
+        let detail: {result: MaterialParseResult; body: Record<string, unknown>} | undefined;
+        if (frozenResultId && (restoredLocator?.parse_result_id || ["docx", "pptx", "xlsx"].includes(response.document.media_kind))) {
+          detail = await api.materialParseResult(materialId, frozenResultId, spaceId);
+          if (!current()) return;
+          if (detail.result.id !== frozenResultId || detail.result.material_id !== materialId ||
+              detail.result.source_sha256 !== response.document.source_sha256)
+            throw new Error("原阅读解析版本与资料不匹配，无法恢复原文。");
+          const bodyDocument = detail.body.document as Record<string, unknown> | undefined;
+          if (restoredLocator?.kind === "docx_block" && !(bodyDocument?.blocks as Array<{block_id: number}> | undefined)
+              ?.some(block => block.block_id === restoredLocator.block_id))
+            throw new Error("原 Word 文段已不可读取，请重新选择阅读位置。");
+          if (restoredLocator?.kind === "pptx_slide" && !(bodyDocument?.slides as Array<{slide: number}> | undefined)
+              ?.some(slide => slide.slide === restoredLocator.slide))
+            throw new Error("原演示文稿页已不可读取，请重新选择阅读位置。");
+          if (restoredLocator?.kind === "xlsx_sheet" && !(bodyDocument?.sheets as Array<{name: string}> | undefined)
+              ?.some(sheet => sheet.name === restoredLocator.sheet))
+            throw new Error("原工作表已不可读取，请重新选择阅读位置。");
+        }
+        setDocument({...response.document, current_parse_result_id: frozenResultId});
         setFiles(response.files);
         if (response.document.media_kind === "text" || response.document.media_kind === "code") {
           const blob = await api.materialOriginal(materialId, spaceId);
@@ -137,17 +210,17 @@ export function MaterialLibraryPanel({spaceId, compact = false, onReferencesSave
           if (!current()) return;
           setText(body);
         } else if (response.document.media_kind === "directory") {
-          const firstText = response.files.find(file => ["text", "code"].includes(file.media_kind));
+          const firstText = restoredLocator?.path
+            ? response.files.find(file => file.path === restoredLocator.path && ["text", "code"].includes(file.media_kind))
+            : response.files.find(file => ["text", "code"].includes(file.media_kind));
+          if (restoredLocator?.path && !firstText) throw new Error("原资料文件路径已不可读取，请重新选择。");
           if (firstText) {
             const blob = await api.materialOriginalFile(materialId, firstText.path, spaceId);
             const body = await blob.blob.text();
             if (!current()) return;
             setText(body);
           }
-        } else if (["docx", "pptx", "xlsx"].includes(response.document.media_kind) &&
-                   response.document.current_parse_result_id) {
-          const detail = await api.materialParseResult(materialId, response.document.current_parse_result_id, spaceId);
-          if (!current()) return;
+        } else if (["docx", "pptx", "xlsx"].includes(response.document.media_kind) && detail) {
           setOfficeBody(detail.body);
         }
       } catch (failure) {
@@ -158,7 +231,21 @@ export function MaterialLibraryPanel({spaceId, compact = false, onReferencesSave
     })();
     return () => {controller.abort();};
   }, [selected?.id, selected?.lifecycle_state, selected?.document?.current_parse_result_id,
-      selected?.document?.parse_status, spaceId]);
+      selected?.document?.parse_status, spaceId, JSON.stringify(restoredLocator || null)]);
+
+  const selectMaterial = (item: Material) => {
+    setRestore(undefined); setSelectedId(item.id); onSelectMaterial?.();
+    if (workspace) toggleManager(false);
+    if (item.lifecycle_state !== "deleted")
+      void resume.write({kind: "material", material_id: item.id}, undefined, undefined, nodeTarget).catch(() => undefined);
+  };
+  const rememberPosition = (locator: Pick<ReadingLocator, "kind" | "page" | "block_id" | "slide" | "sheet" | "path" | "start_line">) => {
+    if (!selected || !document) return;
+    void resume.write({kind: "material", material_id: selected.id}, {
+      ...locator, source_sha256: document.source_sha256,
+      ...(document.current_parse_result_id ? {parse_result_id: document.current_parse_result_id} : {}),
+    }, undefined, nodeTarget).catch(() => undefined);
+  };
 
   useEffect(() => () => {parseTicket.current += 1; listTicket.current += 1; detailTicket.current += 1;}, []);
 
@@ -194,14 +281,15 @@ export function MaterialLibraryPanel({spaceId, compact = false, onReferencesSave
     setWriteMessage("");
     if (!selection) { setReference(undefined); return; }
     setError("");
-    setReference({input: selection.input, label: selection.label});
+    setReference({input: selection.input, inputs: selection.inputs, label: selection.label});
     if (!sessions.length) void loadSessions();
   };
 
   const loadSessions = async () => {
     try {
       const rows = await domainApi.spaceSessions(spaceId);
-      const candidates = rows.filter(item => item.status === "active" && item.lifecycle_state !== "archived");
+      const candidates = rows.filter(item => item.status === "active" && item.lifecycle_state !== "archived" && item.lifecycle_state !== "redacted" &&
+        (!item.learning_activity_id || item.is_current_activity_session));
       setSessions(candidates);
       setTargetSession(previous => candidates.some(item => item.id === previous) ? previous : "");
     } catch (failure) {
@@ -213,16 +301,27 @@ export function MaterialLibraryPanel({spaceId, compact = false, onReferencesSave
     if (savingReference.current) return;
     savingReference.current = true;
     setWriting(true); setError(""); setWriteMessage("");
+    const ticket = detailTicket.current;
     try {
       const draft = await domainApi.draft(sessionId, "message_composer", "default");
-      const merged = [...(draft.references || []).map(referenceInput), pending.input];
+      if (ticket !== detailTicket.current || selectedRef.current !== pending.input.material_id) return;
+      const previous = (draft.references || []).map(referenceInput);
+      const signature = (input: SourceReferenceInput) => JSON.stringify([input.material_id, input.source_sha256, input.parse_result_id, input.locator, input.quote]);
+      const incoming = pending.inputs || [pending.input];
+      const merged = [...previous];
+      for (const input of incoming) if (!merged.some(existing => signature(existing) === signature(input))) merged.push(input);
+      if (merged.length > 8 || merged.some(input => input.quote.length > 4096) || merged.reduce((sum, input) => sum + input.quote.length, 0) > 16384) {
+        throw new Error("草稿与选文合计超出引用预算（最多 8 条、每条 4096 字、共 16384 字）；未截断引文，请减少选择或移除旧引用。");
+      }
       const saved = await domainApi.saveReferences(sessionId, merged, draft.references_revision ?? 0);
+      if (ticket !== detailTicket.current) return;
       onReferencesSaved?.(sessionId, saved, focusTutor);
+      setReferenceDraftUpdate({sessionId, draft: saved, focusTutor});
       const title = sessions.find(item => item.id === sessionId)?.title || "讨论";
       setWriteMessage(`已写入「${title}」的草稿；请回该讨论输入框确认后发送。`);
       setReference(undefined);
     } catch (failure) {
-      setError(humanError(failure));
+      if (ticket === detailTicket.current) setError(humanError(failure));
     } finally {
       savingReference.current = false;
       setWriting(false);
@@ -237,14 +336,22 @@ export function MaterialLibraryPanel({spaceId, compact = false, onReferencesSave
     if (savingReference.current || tutorBusy || busy) return;
     const pending = buildReference(selection);
     if (!pending) return;
-    if (tutorSessionId) {
-      void saveReference(pending, tutorSessionId, true);
+    const targetId = tutorSessionId || materialTutorId;
+    if (targetId) {
+      void saveReference(pending, targetId, true);
       return;
     }
     window.requestAnimationFrame(() => {
       referencePanel.current?.scrollIntoView({block: "nearest"});
       targetSelect.current?.focus();
     });
+  };
+  const askOfficeTutor = (selection: OfficeSelection) => {
+    if (savingReference.current || tutorBusy || busy) return;
+    buildOfficeReference(selection);
+    const targetId = tutorSessionId || materialTutorId;
+    if (targetId) {void saveReference(selection, targetId, true); return;}
+    window.requestAnimationFrame(() => {referencePanel.current?.scrollIntoView({block: "nearest"}); targetSelect.current?.focus();});
   };
 
   const postUpload = async (kind: "file" | "directory", job: UploadJob, entries: File[],
@@ -390,6 +497,7 @@ export function MaterialLibraryPanel({spaceId, compact = false, onReferencesSave
         const body = await value.blob.text();
         if (detailTicket.current !== ticket || selectedRef.current !== materialId) return;
         setText(body);
+        rememberPosition({kind: "text", path: file.path, start_line: 1});
       } catch (failure) {
         if (detailTicket.current === ticket) setError(humanError(failure));
       }
@@ -443,97 +551,83 @@ export function MaterialLibraryPanel({spaceId, compact = false, onReferencesSave
     } catch (failure) {setError(humanError(failure));}
   };
 
-  return <section className={`material-library ${compact ? "compact" : ""}`} aria-label="上传资料库">
-    <div className="material-library-heading">
-      <div><strong>资料库</strong><span>上传或选择文件、文件夹</span></div>
-      <div className="row-actions">
-        <label className="fine-print material-library-deleted-toggle">
-          <input type="checkbox" checked={showDeleted}
-            onChange={event => setShowDeleted(event.target.checked)} />显示已删除
-        </label>
-        <button type="button" disabled={busy} onClick={() => fileInput.current?.click()}>{busy ? "处理中…" : "上传文件"}</button>
-        <button type="button" disabled={busy} onClick={() => folderInput.current?.click()}>{busy ? "处理中…" : "上传文件夹"}</button>
-        <input ref={fileInput} className="sr-only" type="file" multiple aria-label="选择资料文件"
-          onChange={event => void upload("file", event.target.files)} />
-        <input ref={folderInput} className="sr-only" type="file" multiple aria-label="选择资料文件夹"
-          onChange={event => void upload("directory", event.target.files)} />
+  return <section className={`material-library ${compact ? "compact" : ""} ${workspace ? "material-library-workspace" : ""}`} aria-label="上传资料库">
+    {workspace && <div className="material-library-reading-heading">
+      <button type="button" hidden={focusReading} aria-expanded={managerOpen} onClick={() => toggleManager(!managerOpen)}>切换资料 / 管理</button>
+      <strong title={selected?.title}>{selected?.title || "节点资料"}</strong>
+      {selected && <small title="上传文件属于当前 Space；节点关联以资料管理中的关系为准">Space 资料 · {parseStatusName(document?.parse_status || "not_requested")}</small>}
+    </div>}
+    <div className="material-library-management" hidden={workspace && (!managerOpen || focusReading)}
+      onKeyDown={event => {if (workspace && event.key === "Escape") {event.stopPropagation(); toggleManager(false);}}}>
+      <div className="material-library-heading">
+        <div><strong>资料库</strong><span>上传或选择文件、文件夹</span></div>
+        {workspace && <button type="button" onClick={() => toggleManager(false)}>关闭资料管理</button>}
+        <div className="row-actions">
+          <label className="fine-print material-library-deleted-toggle"><input type="checkbox" checked={showDeleted} onChange={event => setShowDeleted(event.target.checked)} />显示已删除</label>
+          <button type="button" disabled={busy} onClick={() => fileInput.current?.click()}>{busy ? "处理中…" : "上传文件"}</button>
+          <button type="button" disabled={busy} onClick={() => folderInput.current?.click()}>{busy ? "处理中…" : "上传文件夹"}</button>
+          <input ref={fileInput} className="sr-only" type="file" multiple aria-label="选择资料文件" onChange={event => void upload("file", event.target.files)} />
+          <input ref={folderInput} className="sr-only" type="file" multiple aria-label="选择资料文件夹" onChange={event => void upload("directory", event.target.files)} />
+        </div>
       </div>
-    </div>
-    {!!uploads.length && <ul className="material-library-uploads" aria-label="上传进度">
-      {uploads.map(job => <li key={job.key} data-state={job.state}>
-        <code>{job.name}</code>
-        <small>{uploadStateName(job)}{job.detail ? ` · ${job.detail}` : ""}</small>
-      </li>)}
-    </ul>}
-    {error && <p className="error-text" role="alert">{error}</p>}
-    {message && <p className="notice" role="status">{message}</p>}
-    {loading ? <p role="status">正在读取资料库…</p> : !items.length ? <p className="muted">还没有上传资料。文件与文件夹会保留原始字节，不会自动发送给模型。</p> : <>
-      <ul className="material-library-list" aria-label="资料库条目">
-        {items.map(item => <li key={item.id} className={selected?.id === item.id ? "selected" : ""}>
-          <button type="button" onClick={() => setSelectedId(item.id)}>
-            <span>{item.title}</span>
-            <small>{item.lifecycle_state === "deleted" ? "已删除 · " : ""}{parseStatusName(item.document?.parse_status || "not_requested")} · {item.files?.length || 0} 个文件 · {item.node_link_count ? `${item.node_link_count} 个节点` : "未关联节点"}</small>
-          </button>
-        </li>)}
-      </ul>
-      {selected && <div className="material-library-detail">
+      {managementContent}
+      {!!uploads.length && <ul className="material-library-uploads" aria-label="上传进度">{uploads.map(job => <li key={job.key} data-state={job.state}><code>{job.name}</code><small>{uploadStateName(job)}{job.detail ? ` · ${job.detail}` : ""}</small></li>)}</ul>}
+      <ul className="material-library-list" aria-label="资料库条目">{items.map(item => <li key={item.id} className={selected?.id === item.id ? "selected" : ""}>
+        <button type="button" onClick={() => selectMaterial(item)}>
+          <span>{item.title}</span><small>{item.lifecycle_state === "deleted" ? "已删除 · " : ""}{parseStatusName(item.document?.parse_status || "not_requested")} · {item.files?.length || 0} 个文件 · {item.node_link_count ? `${item.node_link_count} 个节点` : "未关联节点"}</small>
+        </button>
+      </li>)}</ul>
+      {selected && <>
         <div className="material-library-detail-heading">
           <div><strong>{selected.title}</strong><small>{document?.media_kind || "资料"} · {document ? `${Math.ceil(document.size_bytes / 1024)} KB` : time(selected.created_at)}</small></div>
           <div className="row-actions">
-            {selected.lifecycle_state === "deleted"
-              ? <button type="button" disabled={busy} onClick={() => void changeLifecycle("active")}>恢复资料</button>
-              : <button type="button" disabled={busy} onClick={() => void changeLifecycle("deleted")}>标记删除</button>}
+            {selected.lifecycle_state === "deleted" ? <button type="button" disabled={busy} onClick={() => void changeLifecycle("active")}>恢复资料</button> : <button type="button" disabled={busy} onClick={() => void changeLifecycle("deleted")}>标记删除</button>}
             <button type="button" disabled={selected.lifecycle_state === "deleted" || parsing} onClick={() => void startParse()}>{parsing && runStatus ? `解析：${parseStatusName(runStatus)}` : document?.parse_status === "not_requested" ? "解析资料" : "重新解析"}</button>
             <button type="button" disabled={selected.lifecycle_state === "deleted"} onClick={() => void download()}>下载原件</button>
           </div>
         </div>
         {!!selected.skipped?.length && <details><summary>{selected.skipped.length} 个文件未纳入</summary><ul>{selected.skipped.map(item => <li key={item.path}><code>{item.path}</code> · {item.reason}</li>)}</ul></details>}
-        {selected.lifecycle_state === "deleted" && <p className="notice">此资料已标记删除。原件、解析结果和节点链接审计保留；恢复前不读取正文。</p>}
-        {selected.lifecycle_state !== "deleted" && document?.media_kind === "pdf" &&
-          <Suspense fallback={<p className="fine-print">正在加载 PDF 阅读器…</p>}>
-            <PdfReader materialId={selected.id} spaceId={spaceId} title={selected.title} onSelect={buildReference}
-              onAskTutor={askTutor} askTutorDisabled={writing || busy || tutorBusy} />
-          </Suspense>}
-        {selected.lifecycle_state !== "deleted" && document?.media_kind === "image" &&
-          <Suspense fallback={<p className="fine-print">正在加载图片阅读器…</p>}>
-            <ImageReader materialId={selected.id} spaceId={spaceId} title={selected.title} onSelect={buildReference} />
-          </Suspense>}
-        {text && <pre className="material-library-text" aria-label="资料文本预览">{text}</pre>}
-        {document?.media_kind === "directory" && !text && <p className="muted">目录已保存；其中没有可内嵌的文本文件。</p>}
-        {selected.lifecycle_state !== "deleted" && document && ["docx", "pptx", "xlsx"].includes(document.media_kind) &&
-          (officeBody
-            ? <Suspense fallback={<p className="fine-print">正在加载正文…</p>}>
-                <OfficeReader kind={document.media_kind as "docx" | "pptx" | "xlsx"} materialId={selected.id}
-                  sourceSha={document.source_sha256} parseResultId={document.current_parse_result_id || ""}
-                  body={officeBody} onSelect={buildOfficeReference} />
-              </Suspense>
-            : <p className="muted">Office 原件已保存；解析完成后可在此按块、形状或单元格引用正文。</p>)}
-        {document && document.media_kind === "image" && <p className="fine-print">图片按原始字节保存；引用只发送位置与尺寸，不发送图片或裁剪图。</p>}
-        {reference && <section ref={referencePanel} className="source-picker" aria-label="引用到讨论">
-          <div className="source-picker-heading">
-            <strong>已选资料引用</strong>
-            <button type="button" onClick={() => setReference(undefined)}>移除</button>
-          </div>
-          <div className="source-picker-chip">
-            <code>{selected?.title} · {reference.label}</code>
-            {reference.input.quote && <small>选中文字将在服务端与冻结结果核对</small>}
-          </div>
-          <div className="source-picker-actions">
-            <select ref={targetSelect} aria-label="选择目标讨论" value={targetSession} onChange={event => setTargetSession(event.target.value)}>
-              <option value="">{sessions.length ? "请选择目标讨论" : "当前 Space 还没有可写的讨论"}</option>
-              {sessions.map(item => <option key={item.id} value={item.id}>{item.title}</option>)}
-            </select>
-            <button type="button" disabled={!targetSession || writing} onClick={() => void writeReference()}>
-              {writing ? "写入中…" : "写入该讨论草稿"}
-            </button>
-            <button type="button" disabled={writing} onClick={() => void loadSessions()}>刷新讨论列表</button>
-          </div>
-          {!sessions.length && <p className="fine-print">没有可用讨论时，请从原讨论入口手动开始或选择一个已有讨论，再回来引用；引用本身不会创建或恢复会话。</p>}
-        </section>}
-        {writeMessage && <p className="notice" role="status">{writeMessage}</p>}
-        {parseResult && <details open><summary>最近解析结果 · {parseStatusName(parseResult.status)}</summary><pre>{JSON.stringify(resultBody || parseResult, null, 2)}</pre></details>}
+        {parseResult && <details><summary>解析详情 · {parseStatusName(parseResult.status)}</summary><pre>{JSON.stringify(resultBody || parseResult, null, 2)}</pre></details>}
         <div className="material-library-files"><strong>{files.length} 个纳入文件</strong>{files.map(file => <button type="button" key={file.path} onClick={() => void openFile(file)}><code>{file.path}</code><small>{file.media_kind}</small></button>)}</div>
-      </div>}
-    </>}
+      </>}
+    </div>
+    {error && <p className="error-text" role="alert">{error}</p>}
+    {resume.error && <p className="error-text" role="alert">阅读位置未保存，当前阅读保留。{resume.error}</p>}
+    {resume.pendingConfirmation && <button type="button" onClick={() => void resume.retry()}>确认原续学位置</button>}
+    {message && <p className="notice" role="status">{message}</p>}
+    {loading && !items.length ? <p role="status">正在读取资料库…</p> : !items.length ? <p className="muted">还没有上传资料。文件与文件夹会保留原始字节，不会自动发送给模型。{workspace && "请打开资料管理上传或关联资料。"}</p> : selected && <div className="material-library-detail">
+      <div className="material-library-reader-body">
+        {selected.lifecycle_state === "deleted" && <p className="notice">此资料已标记删除。原件、解析结果和节点链接审计保留；恢复前不读取正文。</p>}
+        {selected.lifecycle_state !== "deleted" && document?.media_kind === "pdf" && <Suspense fallback={<p className="fine-print">正在加载 PDF 阅读器…</p>}>
+          <PdfReader materialId={selected.id} spaceId={spaceId} title={selected.title} sourceSha={document.source_sha256} parseResultId={document.current_parse_result_id || ""} onSelect={buildReference} onAskTutor={askTutor} askTutorDisabled={writing || busy || tutorBusy}
+            initialPage={restoredLocator?.kind === "pdf_page" ? restoredLocator.page : undefined}
+            onNavigatePage={page => rememberPosition({kind: "pdf_page", page})} />
+        </Suspense>}
+        {selected.lifecycle_state !== "deleted" && document?.media_kind === "image" && <Suspense fallback={<p className="fine-print">正在加载图片阅读器…</p>}>
+          <ImageReader materialId={selected.id} spaceId={spaceId} title={selected.title} onSelect={buildReference} />
+        </Suspense>}
+        {text && <pre ref={textPreview} className="material-library-text" aria-label="资料文本预览">{text}</pre>}
+        {document?.media_kind === "directory" && !text && <p className="muted">目录已保存；其中没有可内嵌的文本文件。</p>}
+        {selected.lifecycle_state !== "deleted" && document && ["docx", "pptx", "xlsx"].includes(document.media_kind) && (officeBody
+          ? <Suspense fallback={<p className="fine-print">正在加载正文…</p>}><OfficeReader focusReading={focusReading} kind={document.media_kind as "docx" | "pptx" | "xlsx"} materialId={selected.id} spaceId={spaceId} sourceSha={document.source_sha256} parseResultId={document.current_parse_result_id || ""} body={officeBody} onSelect={buildOfficeReference} onAskTutor={askOfficeTutor} askTutorDisabled={writing || busy || tutorBusy}
+              initialLocator={restoredLocator} onNavigate={rememberPosition} /></Suspense>
+          : <p className="muted">{restoredLocator && !restoredLocator.parse_result_id
+            ? "原阅读位置尚未绑定解析结果，请明确选择此资料的当前版本或重新解析。"
+            : "Office 原件已保存；解析完成后可在此阅读和引用正文。"}</p>)}
+      </div>
+      {document?.media_kind === "image" && <p className="fine-print">图片引用只发送位置与尺寸，不发送图片或裁剪图。</p>}
+      {reference && <section ref={referencePanel} className="source-picker" aria-label="引用到讨论">
+        <div className="source-picker-heading"><strong>已选资料引用</strong><button type="button" onClick={() => setReference(undefined)}>移除</button></div>
+        <div className="source-picker-chip"><code>{selected.title} · {reference.label}</code>{reference.input.quote && <small>选文将在服务端与冻结结果核对</small>}</div>
+        <div className="source-picker-actions">
+          <select ref={targetSelect} aria-label="选择目标讨论" value={targetSession} onChange={event => setTargetSession(event.target.value)}><option value="">{sessions.length ? "请选择目标讨论" : "当前 Space 还没有可写的讨论"}</option>{sessions.map(item => <option key={item.id} value={item.id}>{item.title}</option>)}</select>
+          <button type="button" disabled={!targetSession || writing} onClick={() => void writeReference()}>{writing ? "写入中…" : "写入该讨论草稿"}</button>
+          <button type="button" disabled={writing} onClick={() => void loadSessions()}>刷新讨论列表</button>
+        </div>
+        {!sessions.length && <p className="fine-print">没有可用讨论时，请从原讨论入口手动开始或选择一个已有讨论，再回来引用；引用本身不会创建或恢复会话。</p>}
+      </section>}
+      {writeMessage && <p className="notice" role="status">{writeMessage}</p>}
+      {!compact && selected.lifecycle_state !== "deleted" && <LearningActivityPanel key={selected.id} spaceId={spaceId} target={{kind: "material", material_id: selected.id}} title={`${selected.title} · 阅读讨论`} selectedSessionId={initialDiscussionSessionId} onWritableSession={setMaterialTutorId} referenceDraftUpdate={referenceDraftUpdate} />}
+    </div>}
   </section>;
 }

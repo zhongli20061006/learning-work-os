@@ -7,12 +7,15 @@ from .base import Base, Entity, ProjectEntity
 class Session(ProjectEntity, Base):
     __tablename__ = "session"
     space_id: Mapped[str] = mapped_column(ForeignKey("space.id", ondelete="CASCADE"), index=True)
+    learning_activity_id: Mapped[str | None] = mapped_column(
+        ForeignKey("learning_activity.id", ondelete="CASCADE"), nullable=True, index=True)
     title: Mapped[str] = mapped_column(String(200))
     status: Mapped[str] = mapped_column(String, default="active")
     revision: Mapped[int] = mapped_column(Integer, default=1)
     current_focus: Mapped[dict] = mapped_column(JSON, default=dict)
     summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     __table_args__ = (
+        UniqueConstraint("id", "learning_activity_id", name="uq_session_learning_activity"),
         CheckConstraint("status IN ('active','paused','completed')", name="status"),
         CheckConstraint("revision >= 1", name="revision"),
     )

@@ -46,12 +46,25 @@ export interface LearningState extends Entity {
   status: string;
   notes: string;
 }
-export type MemoryLayer = "personal" | "project" | "conversation" | "learning";
+export type MemoryLayer = "personal" | "project" | "session" | "learning";
+/** Metadata only; source text is never part of an audit/source reference. */
+export interface MemorySourceRef {
+  kind?: string;
+  project_id?: string;
+  space_id?: string | null;
+  session_id?: string;
+  message_id?: string;
+  content_sha256?: string;
+}
 export interface MemoryCandidate extends Entity {
   layer: MemoryLayer;
   content: string;
   source: string;
   status: string;
+  revision: number;
+  context_space_id?: string | null;
+  source_refs?: MemorySourceRef[];
+  content_sha256?: string;
   session_id?: string | null;
   node_id?: string | null;
 }
@@ -59,11 +72,49 @@ export interface MemoryEntry extends Entity {
   layer: MemoryLayer;
   content: string;
   source: string;
+  revision: number;
+  status: string;
+  source_available?: boolean;
+  context_space_id?: string | null;
+  source_refs?: MemorySourceRef[];
+  content_sha256?: string;
+  revoked_at?: string | null;
+  revoked_reason?: string | null;
+  index_dirty?: boolean;
+  index_generation?: number;
   session_id?: string | null;
   node_id?: string | null;
   deleted?: boolean;
   history?: unknown[];
 }
+export interface MemoryWriteMeta { expected_revision: number; request_id: string }
+export interface MemoryCandidateInput {
+  layer: MemoryLayer;
+  content: string;
+  source?: string;
+  context_space_id?: string | null;
+  session_id?: string;
+  node_id?: string;
+  request_id: string;
+}
+export interface MemoryConfirmationInput {
+  source_message_id: string | null;
+  content: string;
+  scope: "topic" | "personal";
+  expected_session_revision: number;
+  request_id: string;
+}
+export interface MemoryAuditEvent extends Entity {
+  action: string;
+  operation?: string;
+  from_revision: number | null;
+  to_revision: number | null;
+  content_sha256?: string;
+  source_refs: MemorySourceRef[];
+  request_id?: string;
+  reason?: string | null;
+}
+export interface MemoryAuditPage { items: MemoryAuditEvent[]; next_cursor: string | null }
 export interface MaterialDocument {
   material_id: string;
   source_kind: "uploaded_file" | "uploaded_directory" | "legacy_snapshot";
@@ -92,6 +143,7 @@ export interface MaterialSkippedFile {
 }
 /** Verified source reference frozen into a Session context snapshot (03-B). */
 export interface SourceReference {
+  quote_fragments?: Array<{quote: string; text_verified: boolean; source_text: string | null}>;
   kind: "pdf_page" | "image_region" | "docx_block" | "pptx_shape" | "xlsx_range";
   material_id: string;
   material_title: string;

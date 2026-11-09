@@ -63,6 +63,12 @@ async def create_run(
         if not bound_session or bound_session.project_id != project_id:
             raise AppError("context_unavailable", "Session does not belong to this project.", 404)
         await require_lifecycle_access(session, "session", session_id, action="reference")
+        if kind in {"chat", "practice_assist"}:
+            active = await session.scalar(select(ExecutionRun.id).where(
+                ExecutionRun.session_id == session_id, ExecutionRun.kind.in_({"chat", "practice_assist"}),
+                ExecutionRun.status.in_({"queued", "running", "awaiting_approval", "awaiting_review"})))
+            if active:
+                raise AppError("session_busy", "此讨论已有待处理请求，请等待完成或明确取消。", 409)
     if kind == "coding" and permission_level == 1:
         active_writer = await session.scalar(
             select(ExecutionRun).where(

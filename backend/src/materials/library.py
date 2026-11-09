@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import io
 import json
@@ -536,7 +538,7 @@ def result_path(data_dir: Path, material_id: str, result_id: str) -> Path:
     return data_dir / "materials" / material_id / "results" / f"{result_id}.json"
 
 
-def read_parse_result_file(data_dir: Path, result) -> dict[str, Any]:
+def read_parse_result_file(data_dir: Path, result, *, include_asset_bytes: bool = False) -> dict[str, Any]:
     material_root = (data_dir / "materials" / result.material_id).resolve()
     target = (material_root / str(result.result_relpath or "")).resolve()
     if not target.is_relative_to(material_root) or not target.is_file():
@@ -550,7 +552,58 @@ def read_parse_result_file(data_dir: Path, result) -> dict[str, Any]:
         raise AppError("PARSE_RESULT_CHANGED", "Immutable parse result is not valid JSON.", 409) from exc
     if not isinstance(value, dict):
         raise AppError("PARSE_RESULT_CHANGED", "Immutable parse result has an invalid shape.", 409)
+    # Bytes are private to the authenticated asset route. Ordinary result projections,
+    # reference resolution and model context consumers receive metadata only.
+    if not include_asset_bytes:
+        document = value.get("document")
+        if isinstance(document, dict):
+            for asset in document.get("assets") or []:
+                if isinstance(asset, dict):
+                    asset.pop("data_base64", None)
     return value
+
+
+def read_parse_asset(data_dir: Path, document, material, result, asset_id: str) -> tuple[bytes, str]:
+    from src.materials.readers import limits
+
+    if (result.material_id != material.id or result.source_sha256 != document.source_sha256
+            or result.status not in {"ready", "partial"} or document.media_kind != "docx"):
+        raise AppError("PARSE_ASSET_UNAVAILABLE", "This frozen asset source is unavailable.", 409)
+    if not re.fullmatch(r"b[1-9][0-9]*-i[1-9][0-9]*", asset_id):
+        raise AppError("NOT_FOUND", "Parse asset was not found.", 404)
+    verify_original_files(data_dir, document, material.manifest or {})
+    if not result.result_sha256:
+        raise AppError("PARSE_ASSET_UNAVAILABLE", "Frozen result integrity is unavailable.", 409)
+    body = read_parse_result_file(data_dir, result, include_asset_bytes=True)
+    parsed = body.get("document") or {}
+    if parsed.get("kind") != "docx" or parsed.get("reader_structure_version") != 1:
+        raise AppError("NOT_FOUND", "This frozen result has no reader assets.", 404)
+    asset = next((item for item in parsed.get("assets") or []
+                  if isinstance(item, dict) and item.get("asset_id") == asset_id), None)
+    if asset is None:
+        raise AppError("NOT_FOUND", "Parse asset was not found.", 404)
+    block = next((item for item in parsed.get("blocks") or []
+                  if item.get("block_id") == asset.get("block_id")), None)
+    if block is None or not any(item.get("kind") == "image" and item.get("asset_id") == asset_id
+                                and item.get("inline_id") == asset.get("inline_id")
+                                for item in block.get("inlines") or []):
+        raise AppError("PARSE_ASSET_CHANGED", "Asset block identity is invalid.", 409)
+    encoded = asset.get("data_base64")
+    if not isinstance(encoded, str) or len(encoded) > ((limits.DOCX_MAX_IMAGE_BYTES + 2) // 3) * 4:
+        raise AppError("PARSE_ASSET_CHANGED", "Asset bytes are unavailable or exceed the limit.", 409)
+    try:
+        data = base64.b64decode(encoded, validate=True)
+    except (ValueError, binascii.Error) as exc:
+        raise AppError("PARSE_ASSET_CHANGED", "Asset encoding is invalid.", 409) from exc
+    dimensions = _png_dimensions(data) if asset.get("mime") == "image/png" else (
+        _jpeg_dimensions(data) if asset.get("mime") == "image/jpeg" else None)
+    if (not dimensions or dimensions != (asset.get("width"), asset.get("height"))
+            or dimensions[0] <= 0 or dimensions[1] <= 0
+            or dimensions[0] * dimensions[1] > limits.DOCX_MAX_IMAGE_PIXELS
+            or len(data) > limits.DOCX_MAX_IMAGE_BYTES or len(data) != asset.get("byte_size")
+            or hashlib.sha256(data).hexdigest() != asset.get("sha256")):
+        raise AppError("PARSE_ASSET_CHANGED", "Asset bytes failed their integrity check.", 409)
+    return data, asset["mime"]
 
 
 def write_parse_result(data_dir: Path, material_id: str, result_id: str, payload: dict[str, Any]) -> tuple[str, str]:
