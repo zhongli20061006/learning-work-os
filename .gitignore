@@ -9,6 +9,8 @@ web/dist/
 /data/
 /backend/data/
 /backend/pytest-of-*/
+/output/
+/learning work/
 .env
 .env.*
 !.env.example
