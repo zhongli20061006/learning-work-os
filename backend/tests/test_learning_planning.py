@@ -3,7 +3,7 @@
 import pytest
 from sqlalchemy import func, select
 from test_domain_api import domain_client as _domain_client
-from test_domain_api import new_project
+from test_domain_api import graph_version, new_project
 
 from src.models import ContextSnapshot, ExecutionRun, LearningGraph, LearningGraphVersion, Session
 
@@ -32,6 +32,40 @@ async def start(client, path, revision=0, request_id="start", new=False):
         "request_id": request_id, "start_new_session": new})
     assert response.status_code == 200, response.text
     return response.json()
+
+
+async def test_candidates_compare_with_selected_baseline_without_losing_mastery(planning_client):
+    client = planning_client
+    _, space, graph, path = await setup_plan(client)
+    _, active = await graph_version(client, space)
+    assert (await client.post(f"/graph-versions/{active['id']}/decision", json={"decision": "confirm"})).status_code == 200
+    node = active["nodes"][0]
+    assert (await client.patch(f"/nodes/{node['node_id']}/mastery", json={
+        "node_revision_id": node["node_revision_id"], "level": "applied", "expected_revision": 0,
+    })).status_code == 200
+    await start(client, path)
+
+    async def save(revision, source, objective, *, title="Functions"):
+        body = candidate(revision, source, f"baseline-{revision}", title)
+        body["nodes"] = [{"client_key": "f", "node_id": node["node_id"], "title": title,
+                          "objective": objective, "knowledge_points": ["return"]}]
+        response = await client.post(path + "/candidates", json=body)
+        assert response.status_code == 201, response.text
+        return response.json()["candidate"]
+
+    draft_b = await save(1, active["id"], "Use async functions")
+    same_b = await save(2, draft_b["id"], "Use async functions", title="Async")
+    assert same_b["nodes"][0]["competency_version"] == draft_b["nodes"][0]["competency_version"]
+    draft_c = await save(3, active["id"], "Use generators")
+    assert draft_c["nodes"][0]["competency_version"] > draft_b["nodes"][0]["competency_version"]
+    decision = await client.post(path + "/decision", json={"expected_revision": 4,
+        "candidate_version_id": draft_c["id"], "expected_active_version_id": active["id"], "decision": "reject"})
+    assert decision.status_code == 200, decision.text
+
+    restored = await save(5, active["id"], "Use functions")
+    assert restored["nodes"][0]["node_revision_id"] == node["node_revision_id"]
+    assert restored["nodes"][0]["mastery"]["level"] == "applied"
+    assert (await client.get(f"/graphs/{graph['id']}/versions")).status_code == 200
 
 
 async def test_planning_get_is_pure_and_start_is_idempotent(planning_client):

@@ -18,7 +18,7 @@ TASK_ASSOCIATION_REVISION = "20261010_0010_task_associations"
 MASTERY_SCOPE_REVISION = "20261011_0011_mastery_scope"
 PRE_RESOURCE_REVISION = "20261012_0014_content_lifecycle"
 HEAD_REVISION = "20261016_0015_node_resources"
-CURRENT_HEAD_REVISION = "20261105_0024_learning_resume"
+CURRENT_HEAD_REVISION = "20261127_0025_learning_handoff"
 STAMP = "2026-10-09T00:00:00+00:00"
 RETIRED = {"conversation", "roadmap_version", "learning_state", "exercise", "exercise_attempt"}
 
@@ -671,8 +671,9 @@ def test_conversation_memories_change_layer_without_guessing_session_or_confirma
         assert c.execute("SELECT layer, status, session_id, user_id, source FROM memory_candidate WHERE id='mc1'").fetchone()[:] == (
             "session", "pending", None, None, "unstructured historical source"
         )
-        entry = c.execute("SELECT layer, status, session_id, user_id, source, history, deleted FROM memory_entry WHERE id='me1'").fetchone()
-        assert entry[:5] == ("session", "confirmed", None, None, "unstructured historical source")
+        entry = c.execute("SELECT layer, status, session_id, user_id, source, history, deleted, revoked_reason "
+                          "FROM memory_entry WHERE id='me1'").fetchone()
+        assert entry[:5] == ("session", "revoked", None, None, "unstructured historical source")
         assert json.loads(entry[5]) == [{"content": "previous content"}]
-        assert entry[6] == 1
+        assert entry[6:] == (1, "legacy_deleted")
         assert_valid(c)

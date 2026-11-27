@@ -21,7 +21,7 @@ from src.security import redact_secrets
 TERMINAL = {"succeeded", "failed", "cancelled", "interrupted", "awaiting_review"}
 KINDS = {"chat", "roadmap", "hint", "explain", "proposal", "exercise", "exercise_generate", "coding",
          "graph_generate", "mastery_assess", "navigator", "node_practice_generate", "practice_review",
-         "practice_assist", "material_parse"}
+         "practice_assist", "material_parse", "learning_handoff"}
 
 
 async def add_event(session, run_id: str, event_type: str, payload: dict | None = None) -> RunEvent:

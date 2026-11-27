@@ -12,6 +12,16 @@ from src.serialization import serialize
 Access = Literal["read", "write", "reference", "share"]
 
 
+async def _require_handoff_read(session, snapshot):
+    if snapshot and (snapshot.resolved_context or {}).get("learning_handoff"):
+        from src.learning.handoffs import validate_adopted_context
+
+        try:
+            await validate_adopted_context(session, snapshot, data_dir=session.info.get("data_dir"))
+        except AppError as exc:
+            raise AppError("CONTENT_LIFECYCLE_CLOSED", "交接来源不可用，派生正文已隐藏。", 410) from exc
+
+
 async def is_automatic_chat_answer(session, artifact) -> bool:
     """Recognize only retained server-created answers, never unfinished Work delivery."""
     if (artifact.creator_kind != "agent" or artifact.creator_user_id is not None
@@ -41,14 +51,15 @@ async def require_lifecycle_access(session, kind: str, identifier: str, *, actio
         raise AppError("CONTENT_LIFECYCLE_CLOSED", "此内容已撤回当前共享可见性，历史审计仍保留。", 410)
 
 
-async def _content_sources(session, kind: str, item):
+async def _content_sources(session, kind: str, item, *, verify_handoff=False):
     """Resolve persisted Origin fields and frozen Evidence, never caller text."""
     source_sessions = {getattr(item, "session_id", None)}
     evidence_sources = []
     if kind == "task" and item.proposal_id:
         proposal = await session.get(Proposal, item.proposal_id)
         if proposal:
-            proposal_sessions, proposal_evidence = await _content_sources(session, "proposal", proposal)
+            proposal_sessions, proposal_evidence = await _content_sources(session, "proposal", proposal,
+                                                                          verify_handoff=verify_handoff)
             source_sessions.update(proposal_sessions)
             evidence_sources.extend(proposal_evidence)
     source_run_id = getattr(item, "source_run_id", None)
@@ -70,6 +81,8 @@ async def _content_sources(session, kind: str, item):
         snapshot = await session.get(ContextSnapshot, snapshot_id)
         if not snapshot:
             continue
+        if verify_handoff:
+            await _require_handoff_read(session, snapshot)
         source_sessions.add(snapshot.session_id)
         for reference in snapshot.evidence_refs:
             evidence = await session.get(Assessment, reference["assessment_id"])
@@ -111,7 +124,7 @@ async def require_content_access(session, kind: str, item, *, action: Access = "
         assessment = await session.get(Assessment, item.assessment_id)
         if assessment:
             await require_content_access(session, "evidence", assessment, action=action, _seen=seen)
-    source_sessions, evidence_sources = await _content_sources(session, kind, item)
+    source_sessions, evidence_sources = await _content_sources(session, kind, item, verify_handoff=True)
     for source_session in source_sessions - {None}:
         # Origin is not the new object's active Context. An archived Origin
         # must not disable an independently confirmed Task or Evidence.
@@ -139,6 +152,8 @@ async def require_run_access(session, run, *, action: Access = "read"):
     from src.agents.dependencies import run_material_ids
 
     snapshot = await session.get(ContextSnapshot, run.context_snapshot_id) if run.context_snapshot_id else None
+    if action == "read":
+        await _require_handoff_read(session, snapshot)
     identifiers = {run.session_id, snapshot.session_id if snapshot else None} - {None}
     for identifier in identifiers:
         await require_lifecycle_access(session, "session", identifier, action=action)
@@ -191,6 +206,10 @@ async def public_snapshot(session, snapshot):
                           if hidden else dict(reference))
     value["evidence_refs"] = references
     resolved = value.get("resolved_context")
+    if isinstance(resolved, dict) and ("learning_handoff" in resolved or "learning_handoff_source" in resolved):
+        resolved = {key: field for key, field in resolved.items()
+                    if key not in {"learning_handoff", "learning_handoff_source"}}
+        value["resolved_context"] = resolved
     if isinstance(resolved, dict) and "memory_coverage" in resolved:
         resolved = {key: field for key, field in resolved.items()
                     if key not in {"confirmed_memory", "memory_refs"}}
@@ -230,6 +249,12 @@ async def public_message(session, message, *, context=None):
             value["memory_coverage"] = coverage
     if message.role == "assistant":
         snapshot = await session.get(ContextSnapshot, message.context_snapshot_id)
+        try:
+            await _require_handoff_read(session, snapshot)
+        except AppError:
+            value.update(content="[交接来源已不可用，此回答仅保留历史索引。]", body_hidden=True,
+                         future_context={"available": False, "reason": "CONTENT_LIFECYCLE_CLOSED"})
+            return value
         resolved = snapshot.resolved_context if snapshot else {}
         dependencies = (resolved or {}).get("source_dependencies") or {}
         reason = None if dependencies.get("version") == 1 else "DEPENDENCIES_UNVERIFIABLE"

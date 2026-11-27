@@ -10,6 +10,7 @@ from sqlalchemy.orm import load_only
 
 from src.errors import AppError
 from src.identity.service import get_default_workspace
+from src.learning.activities import TRANSFER_ORIGIN
 from src.lifecycle.access import require_content_access, visible_content, visible_runs
 from src.models import (
     Artifact,
@@ -29,7 +30,7 @@ from src.models import (
     TaskAssociation,
 )
 from src.models.learning import LearningPlanRequest, LearningPlanSession, LearningPlanWorkspace
-from src.models.learning_activity import LearningActivity
+from src.models.learning_activity import LearningActivity, LearningActivityRequest
 from src.serialization import normalize_focus
 
 RUN_LABELS = {
@@ -42,6 +43,7 @@ RUN_LABELS = {
     "exercise_generate": "生成练习",
     "exercise_hint": "练习提示",
     "graph_generate": "生成学习地图",
+    "learning_handoff": "学习交接",
     "mastery_assess": "学习评估",
     "navigator": "学习建议",
     "proposal": "生成方案",
@@ -582,6 +584,15 @@ async def _collect_items(session, workspace_id: str) -> list[dict]:
     ).where(ExecutionRun.id.in_(run_ids))))} if run_ids else {}
     task_by_id = {item.id: item for item in tasks}
     session_by_id = {item.id: item for item in sessions}
+    transferred_from = {}
+    for receipt in await session.scalars(select(LearningActivityRequest).where(
+        LearningActivityRequest.space_id.in_(space_by_id), LearningActivityRequest.operation == TRANSFER_ORIGIN,
+    )):
+        theme = session_by_id.get(receipt.session_id)
+        origin = activity_by_id.get(receipt.activity_id)
+        if (theme and origin and origin.kind == "node" and origin.project_id == theme.project_id
+                and origin.space_id == theme.space_id == receipt.space_id):
+            transferred_from.setdefault(theme.id, {})[origin.canonical_target.get("graph_version_id")] = origin
     for entry in runs:
         project = project_by_id.get(entry.project_id)
         if not project:
@@ -616,6 +627,23 @@ async def _collect_items(session, workspace_id: str) -> list[dict]:
             if task and task.space_id and space_by_id.get(task.space_id)
             else _route("projects", project=project)
         )
+        activity = session_activities.get(source_session.id) if source_session else None
+        origins = transferred_from.get(source_session.id) if source_session else None
+        if not source_reason and source_space and entry.kind == "chat" and origins:
+            frozen = await session.scalar(select(ContextSnapshot.focus).where(
+                ContextSnapshot.id == entry.context_snapshot_id, ContextSnapshot.project_id == project.id,
+                ContextSnapshot.space_id == source_space.id, ContextSnapshot.session_id == source_session.id,
+            ))
+            focus = normalize_focus(frozen) if isinstance(frozen, dict) else {}
+            activity = origins.get(focus.get("graph_version_id"), activity)
+            canonical = activity.canonical_target if activity else {}
+            node_target = None
+            if canonical.get("kind") == "node" and all(focus.get(key) == value for key, value in canonical.items()):
+                node_target = await _node_target(session, focus, project, source_space, source_session.id)
+            if node_target:
+                target = node_target
+            else:
+                source_reason = "RUN_SOURCE_UNAVAILABLE"
         if not source_reason and source_space and not source_session and not task:
             snapshot_focus = await session.scalar(select(ContextSnapshot.focus).where(
                 ContextSnapshot.id == entry.context_snapshot_id))
@@ -651,8 +679,7 @@ async def _collect_items(session, workspace_id: str) -> list[dict]:
             can_continue=bool(not source_reason and (source_session or task)),
             search_values=(run_label,),
         ))
-        activity = session_activities.get(source_session.id) if source_session and not source_reason else None
-        if activity:
+        if activity and not source_reason:
             items[-1].update(activity_id=activity.id, activity_kind=activity.kind)
         if source_reason:
             items[-1]["source_unavailable_reason"] = source_reason

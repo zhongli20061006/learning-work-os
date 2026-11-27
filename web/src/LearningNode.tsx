@@ -113,6 +113,8 @@ export function LearningNode(
     onLeave: () => void;
     leaveGuard?: {current: () => boolean};
     onStartDiscussion?: () => void;
+    handoffEnabled?: boolean;
+    onHandoffSession?: (sessionId: string) => void;
     onChanged: () => void;
   },
 ) {
@@ -249,6 +251,7 @@ export function LearningNode(
       /> : <LearningActivityPanel spaceId={spaceId} target={{kind: "node", graph_version_id: version.id,
         node_id: node.node_id, node_revision_id: node.node_revision_id}} title={`${node.title} · 节点导师`}
         selectedSessionId={session?.session.id}
+        enableHandoff={props.handoffEnabled} onHandoffSession={props.onHandoffSession}
         watchRun={watchRun} onWritableSession={setActivityTutorSessionId} referenceDraftUpdate={referenceDraftUpdate} leaveGuard={tutorLeaveGuard} />}
       notes={<>
       <Panel

@@ -1,4 +1,5 @@
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 from sqlalchemy import event
@@ -22,7 +23,7 @@ def migrate_database(url: str):
     if database_path and database_path != ":memory:":
         path = Path(database_path).resolve()
         if path.exists():
-            with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as connection:
+            with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as connection:
                 connection.execute("PRAGMA query_only=ON")
                 names = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
                 if names:

@@ -616,7 +616,22 @@ async def submit_graph_candidate(graph_id: str, payload: GraphCandidate, session
     return await create_graph_candidate(graph_id, payload, session, source="manual")
 
 
-async def create_graph_candidate(graph_id: str, payload: GraphCandidate, session: SessionDep, *, source: str = "manual", commit: bool = True):
+async def _candidate_revisions(session, version_ids):
+    if not version_ids:
+        return {}
+    rows = await session.execute(select(GraphVersionNode.graph_version_id, LearningNodeRevision).join(
+        LearningNodeRevision, LearningNodeRevision.id == GraphVersionNode.node_revision_id
+    ).where(GraphVersionNode.graph_version_id.in_(version_ids)))
+    return {(version_id, revision.node_id): revision for version_id, revision in rows}
+
+
+def _same_competency(revision, candidate):
+    return (revision is not None and revision.objective == candidate.objective
+            and revision.knowledge_points == candidate.knowledge_points)
+
+
+async def create_graph_candidate(graph_id: str, payload: GraphCandidate, session: SessionDep, *,
+                                 source: str = "manual", commit: bool = True, source_version=None):
     graph = await require_entity(session, LearningGraph, graph_id)
     if source == "manual":
         space = await require_owned_space(session, graph.space_id, active=True)
@@ -634,10 +649,23 @@ async def create_graph_candidate(graph_id: str, payload: GraphCandidate, session
         raise AppError("GRAPH_INVALID", "Edges must reference nodes in the candidate.", 422)
     for kind in ("contains", "prerequisite"):
         _check_dag(key_set, payload.edges, kind)
+    await lock_project(session, space.project_id)
+    await session.refresh(graph)
+    if source == "manual":
+        await session.refresh(space)
+        await require_owned_space(session, space.id, active=True)
     if payload.base_version_id:
         base = await session.get(LearningGraphVersion, payload.base_version_id)
         if not base or base.graph_id != graph.id or base.status != "confirmed":
             raise AppError("GRAPH_INVALID", "Base version must be confirmed in this Graph.", 422)
+        from src.learning.planning import require_planning_version_access
+
+        await require_planning_version_access(session, base, reference=True)
+    source_id = None
+    if (source_version and source_version.graph_id == graph.id and source_version.status == "draft"
+            and source_version.base_version_id == payload.base_version_id):
+        source_id = source_version.id
+    baselines = await _candidate_revisions(session, [key for key in (payload.base_version_id, source_id) if key])
     supplied_ids = [node.node_id for node in payload.nodes if node.node_id]
     if len(supplied_ids) != len(set(supplied_ids)):
         raise AppError("GRAPH_INVALID", "A stable node identity can appear only once.", 422)
@@ -665,20 +693,19 @@ async def create_graph_candidate(graph_id: str, payload: GraphCandidate, session
                 knowledge_points=raw.knowledge_points)
             create_revision = True
         else:
-            previous = await session.scalar(select(LearningNodeRevision).where(
-                LearningNodeRevision.node_id == node.id
-            ).order_by(LearningNodeRevision.revision.desc()))
-            revision_num = (previous.revision if previous else 0) + 1
-            changed_competency = bool(previous and (previous.objective != raw.objective or
-                                previous.knowledge_points != raw.knowledge_points))
-            competency_version = (previous.competency_version + 1 if changed_competency else
-                                 previous.competency_version if previous else 1)
-            if previous and (previous.title, previous.objective, previous.knowledge_points) == (
-                    raw.title, raw.objective, raw.knowledge_points):
-                revision = previous
+            base_revision = baselines.get((payload.base_version_id, node.id))
+            source_revision = baselines.get((source_id, node.id))
+            matching = next((item for item in (base_revision, source_revision) if _same_competency(item, raw)), None)
+            if matching and matching.title == raw.title:
+                revision = matching
                 create_revision = False
             else:
-                revision = LearningNodeRevision(node_id=node.id, revision=revision_num,
+                latest_revision, latest_competency = (await session.execute(select(
+                    func.coalesce(func.max(LearningNodeRevision.revision), 0),
+                    func.coalesce(func.max(LearningNodeRevision.competency_version), 0),
+                ).where(LearningNodeRevision.node_id == node.id))).one()
+                competency_version = matching.competency_version if matching else latest_competency + 1
+                revision = LearningNodeRevision(node_id=node.id, revision=latest_revision + 1,
                     competency_version=competency_version, title=raw.title, objective=raw.objective,
                     knowledge_points=raw.knowledge_points)
                 create_revision = True
@@ -895,6 +922,13 @@ async def list_assessments(session: SessionDep, confirmed_only: bool = False):
 
 @router.post("/assessments/{assessment_id}/decision")
 async def decide_assessment(assessment_id: str, payload: AssessmentDecision, session: SessionDep):
+    from src.memory.service import MemoryLease
+
+    async with MemoryLease(session.bind):
+        return await _decide_assessment(assessment_id, payload, session)
+
+
+async def _decide_assessment(assessment_id, payload, session):
     assessment = await require_entity(session, Assessment, assessment_id)
     await require_owned_project(session, assessment.project_id, active=True)
     await require_content_access(session, "evidence", assessment, action="write")
@@ -913,6 +947,13 @@ async def decide_assessment(assessment_id: str, payload: AssessmentDecision, ses
 
 @router.post("/mastery-proposals/{proposal_id}/decision")
 async def decide_mastery(proposal_id: str, payload: MasteryDecision, session: SessionDep):
+    from src.memory.service import MemoryLease
+
+    async with MemoryLease(session.bind):
+        return await _decide_mastery(proposal_id, payload, session)
+
+
+async def _decide_mastery(proposal_id, payload, session):
     proposal = await require_entity(session, MasteryProposal, proposal_id)
     node = await require_entity(session, LearningNode, proposal.node_id)
     user, workspace = await _require_owned_learning_node(session, node, active=True)
@@ -960,3 +1001,7 @@ router.include_router(planning_router)
 from src.learning.activity_router import router as activity_router  # noqa: E402
 
 router.include_router(activity_router)
+
+from src.learning.handoffs import router as handoff_router  # noqa: E402
+
+router.include_router(handoff_router)

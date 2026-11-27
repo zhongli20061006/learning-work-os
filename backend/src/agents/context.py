@@ -251,6 +251,16 @@ async def freeze_context(session, project_id: str, space_id: str | None = None,
         session, session_id=session_id, project_id=project_id, data_dir=data_dir,
     ) if session_id and include_conversation else {"version": 1, "messages": [], "excluded": [], "material_ids": [],
                           "memory_refs": [], "snapshot_ids": []}
+    if active_session and include_conversation and kind == "node":
+        from src.learning.handoffs import _hash, adopted_context
+
+        try:
+            handoff = await adopted_context(session, active_session, active_space, data_dir=data_dir)
+        except AppError as error:
+            resolved["learning_handoff_unavailable"] = error.code
+        else:
+            if handoff:
+                resolved["learning_handoff"] = {"run_id": handoff["run_id"], "sha256": _hash(handoff)}
     resolved["conversation_context"] = conversation
     resolved["source_dependencies"] = {
         "version": 1,

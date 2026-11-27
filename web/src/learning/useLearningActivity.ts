@@ -60,5 +60,10 @@ export function useLearningActivity(spaceId: string, target: ActivityTarget, req
   };
   const canSend = Boolean(state && state.legal_actions.includes("send") && selected && selected.id === state.current_session_id && selected.status === "active" &&
     selected.lifecycle_state !== "archived" && selected.lifecycle_state !== "redacted");
-  return {state, selected, setSelected, loading, busy, error, act, refresh, canSend};
+  const applySelection = (next: ActivityState) => {
+    ++epoch.current;
+    setState(next); setSelected(next.session || undefined); setError("");
+  };
+  return {state, selected, setSelected, loading, busy, error, act, refresh, canSend, applySelection,
+    hasPendingAction: Boolean(pending.current)};
 }

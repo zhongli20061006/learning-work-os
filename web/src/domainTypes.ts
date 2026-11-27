@@ -84,6 +84,7 @@ export type Focus =
   | { kind: "task"; task_id: string };
 export interface Session extends Entity {
   learning_activity_id?: string | null;
+  prior_activity_targets?: Extract<import("./learning/activityApi").ActivityTarget, {kind: "node"}>[];
   activity_target?: import("./learning/activityApi").ActivityTarget | null;
   activity_revision?: number | null;
   current_session_id?: string | null;

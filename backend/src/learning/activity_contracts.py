@@ -4,6 +4,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field, model_validator
 
+from src.learning.handoff_contracts import HandoffAdopt
 from src.projects.service import InputModel, Title
 
 
@@ -50,9 +51,12 @@ class ActivitySessionInput(InputModel):
     expected_activity_revision: int = Field(ge=0)
     session_id: str | None = Field(default=None, min_length=1, max_length=36)
     expected_session_revision: int | None = Field(default=None, ge=1)
+    handoff: HandoffAdopt | None = None
 
     @model_validator(mode="after")
     def explicit_selection(self):
+        if self.handoff and (self.mode != "new_round" or self.target.kind != "node"):
+            raise ValueError("A handoff can be adopted only when opening a new node discussion.")
         if self.mode in {"select_existing", "continue_existing"}:
             if not self.session_id or self.expected_session_revision is None:
                 raise ValueError("Selecting a discussion requires its identity and revision.")

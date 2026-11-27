@@ -39,6 +39,7 @@ from .learning import MasteryState as MasteryState
 from .learning_activity import LearningActivity as LearningActivity
 from .learning_activity import LearningActivityCurrent as LearningActivityCurrent
 from .learning_activity import LearningActivityRequest as LearningActivityRequest
+from .learning_handoff import LearningHandoffAdoption as LearningHandoffAdoption
 from .learning_resume import LearningResumeRequest as LearningResumeRequest
 from .learning_resume import LearningResumeState as LearningResumeState
 from .material_workspace import LearningNodeMaterial as LearningNodeMaterial

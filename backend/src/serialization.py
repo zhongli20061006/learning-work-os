@@ -21,6 +21,9 @@ def serialize(entity, *, exclude=()):
     # Old persisted errors remain untouched; every response receives a safe copy.
     if isinstance(entity, ExecutionRun) and isinstance(value.get("error"), str):
         value["error"] = redact_text(value["error"])
+    if isinstance(entity, ExecutionRun) and entity.kind == "learning_handoff" and "result" in value:
+        # The handoff endpoint verifies the exact selected sources before exposing the summary.
+        value["result"] = {}
     if isinstance(entity, RunEvent) and "payload" in value:
         value["payload"] = redact_secrets(value["payload"])
     return value

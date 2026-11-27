@@ -1,5 +1,9 @@
 # Learning OS Technical Architecture v0.3
 
+## B7 学习交接责任（2026-11-27）
+
+学习域解析并核验所选来源，沿现有 Run、Worker、Gateway 和用量记录生成一次带出处的小结。预览后的发起、Worker 输入、出站和采用均重新核验，确认后的模型上下文按原来源核验。派生消息、Run 正文与成果读取沿生命周期边界保护。确认采用复用活动新轮事务。同能力迁移由活动模块统一处理旧指针、绑定、目标指针、续学和请求回执，历史消费精确版本快照。
+
 B6-C 的 `learning/resume.py` 唯一持有续学投影及 CAS/回执；显式业务 checkpoint 在原 Project 事务内调用。原 History owner 核可信来源、Space 范围和活动筛选。前端 URL 的 session 与 practiceSession 分别指向节点/通用讨论与练习讨论，position 只带有界定位元数据。Reader 负责准确原件和冻结解析恢复。Activity/current 和 Session 生命周期继续沿 B5 owner。
 
 B6-B 的 `memory/retrieval.py` 持有派生 FTS5 文件、词法查询和范围内候选。绑定讨论及练习协作从 Store 批量复核后冻结正文和凭据，发送沿原 Gateway 出站锁再核。原 Worker 在空闲时构建独立临时索引，核对 Store 版本后原子发布。Store、派生索引和 Audit 分别持有当前事实、候选和事件元数据。

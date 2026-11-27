@@ -570,6 +570,10 @@ async def handle_run(worker, run_id: str) -> None:
     if run.kind == "material_parse":
         from src.runtime.material_handler import handle_material_parse
         await handle_material_parse(worker, run)
+    elif run.kind == "learning_handoff":
+        from src.runtime.learning_handoff_handler import handle_handoff
+
+        await handle_handoff(worker, run)
     elif run.kind == "practice_assist":
         from src.runtime.practice_interaction_handler import handle_practice_assist
         await handle_practice_assist(worker, run)

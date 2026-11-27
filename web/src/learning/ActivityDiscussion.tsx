@@ -1,4 +1,4 @@
-import {useEffect, useLayoutEffect, useRef, useState} from "react";
+import {useCallback, useEffect, useLayoutEffect, useRef, useState} from "react";
 import {ApiError} from "../api";
 import {domainApi} from "../domainApi";
 import type {Draft, SessionDetail, SessionMessage} from "../domainTypes";
@@ -9,7 +9,14 @@ import {ReferenceContext, type ReferenceSelection} from "../materials/referenceC
 import {MemoryConfirmation} from "../memory/MemoryConfirmation";
 import {humanError, time} from "../ui";
 import type {ActivityTarget} from "./activityApi";
+import {LearningHandoff} from "./LearningHandoff";
+import type {HandoffTarget} from "./handoffApi";
 import {useLearningActivity} from "./useLearningActivity";
+
+function matchesNodeTarget(focus: SessionDetail["focus"] | undefined, target: HandoffTarget) {
+  return focus?.kind === "node" && focus.graph_version_id === target.graph_version_id &&
+    focus.node_id === target.node_id && focus.node_revision_id === target.node_revision_id;
+}
 
 export type ActivityController = ReturnType<typeof useLearningActivity>;
 export function ActivityControls({activity, locked = false}: {activity: ActivityController; locked?: boolean}) {
@@ -28,13 +35,15 @@ export function ActivityControls({activity, locked = false}: {activity: Activity
     {activity.error && <p role="alert">{activity.error}</p>}
   </div>;
 }
-export function LearningActivityPanel({spaceId, target, selectedSessionId, onSessionChange, ...props}: {
+export function LearningActivityPanel({spaceId, target, selectedSessionId, onSessionChange, enableHandoff, ...props}: {
   spaceId: string; target: ActivityTarget; title: string; watchRun?: (run: Run | string) => void;
   onWritableSession?: (sessionId?: string) => void;
   referenceDraftUpdate?: {sessionId: string; draft: Draft; focusTutor?: boolean};
   practice?: boolean;
   selectedSessionId?: string;
   onSessionChange?: (sessionId: string) => void;
+  enableHandoff?: boolean;
+  onHandoffSession?: (sessionId: string) => void;
   leaveGuard?: {current: () => boolean};
 }) {
   const activity = useLearningActivity(spaceId, target, selectedSessionId);
@@ -54,13 +63,18 @@ export function LearningActivityPanel({spaceId, target, selectedSessionId, onSes
     if (initialized.current === selectionKey && activity.selected && activity.selected.id !== selectedSessionId)
       onSessionChange?.(activity.selected.id);
   }, [selectionKey, selectedSessionId, activity.selected?.id]);
-  return <ActivityDiscussion {...props} spaceId={spaceId} activity={activity} />;
+  return <ActivityDiscussion {...props} spaceId={spaceId} activity={activity}
+    nodeTarget={target.kind === "node" ? target : undefined} enableHandoff={enableHandoff} />;
 }
-export function ActivityDiscussion({activity, spaceId, title, watchRun, onWritableSession, referenceDraftUpdate, leaveGuard, practice = false}: {
+export function ActivityDiscussion({activity, spaceId, title, watchRun, onWritableSession, referenceDraftUpdate, leaveGuard, practice = false,
+  nodeTarget, enableHandoff, onHandoffSession}: {
   activity: ActivityController; spaceId: string; title: string; watchRun?: (run: Run | string) => void;
   onWritableSession?: (sessionId?: string) => void; practice?: boolean;
   referenceDraftUpdate?: {sessionId: string; draft: Draft; focusTutor?: boolean};
   leaveGuard?: {current: () => boolean};
+  nodeTarget?: HandoffTarget;
+  enableHandoff?: boolean;
+  onHandoffSession?: (sessionId: string) => void;
 }) {
   const sessionId = activity.selected?.id || "";
   const [detail, setDetail] = useState<SessionDetail>();
@@ -74,6 +88,11 @@ export function ActivityDiscussion({activity, spaceId, title, watchRun, onWritab
   const [selection, setSelection] = useState<ReferenceSelection>();
   const [planCounter, setPlanCounter] = useState(0);
   const [pendingSend, setPendingSend] = useState(false);
+  const [handoffPending, setHandoffPending] = useState(false);
+  const handoffBlocked = useRef(false);
+  const onHandoffBlockingChange = useCallback((blocking: boolean) => {
+    handoffBlocked.current = blocking; setHandoffPending(blocking);
+  }, []);
   const input = useRef<HTMLTextAreaElement>(null);
   const epoch = useRef(0);
   const textRef = useRef(""); textRef.current = text;
@@ -81,7 +100,11 @@ export function ActivityDiscussion({activity, spaceId, title, watchRun, onWritab
   const savedDrafts = useRef(new Map<string, string>());
   const saveFlight = useRef<Promise<Draft> | undefined>(undefined);
   const attempted = useRef<{id: string; text: string; session: SessionDetail["session"]; activityRevision: number; draftRevision: number; referencesRevision?: number; selection: ReferenceSelection} | undefined>(undefined);
-  const writable = activity.canSend && detail?.session.id === sessionId && !activity.busy;
+  const viewedDiscussion = detail?.session.id === sessionId ? detail.session : activity.selected;
+  const historicalNode = nodeTarget && viewedDiscussion && !matchesNodeTarget(viewedDiscussion.current_focus, nodeTarget) &&
+    viewedDiscussion.prior_activity_targets?.some(prior => matchesNodeTarget(prior, nodeTarget)) ? nodeTarget : undefined;
+  const writable = activity.canSend && detail?.session.id === sessionId &&
+    detail.session.learning_activity_id === activity.state?.activity?.id && !activity.busy && !handoffPending && !historicalNode;
   const writableCallback = useRef(onWritableSession); writableCallback.current = onWritableSession;
   useEffect(() => {writableCallback.current?.(writable ? sessionId : undefined); return () => writableCallback.current?.(undefined);}, [sessionId, writable]);
   useEffect(() => {
@@ -127,12 +150,12 @@ export function ActivityDiscussion({activity, spaceId, title, watchRun, onWritab
   const hasUnsavedDraft = () => textRef.current !== savedText || [...localDrafts.current].some(([id, value]) => value !== savedDrafts.current.get(id));
   useLayoutEffect(() => {
     if (!leaveGuard) return;
-    leaveGuard.current = () => !sending && !pendingSend && !saveFlight.current &&
+    leaveGuard.current = () => !sending && !pendingSend && !saveFlight.current && !handoffBlocked.current &&
       (!hasUnsavedDraft() || window.confirm("活动讨论草稿尚未保存，离开会放弃修改。确定继续吗？"));
     return () => {leaveGuard.current = () => true;};
   }, [leaveGuard, text, savedText, sending, pendingSend, saving]);
   useEffect(() => {
-    const protect = (event: BeforeUnloadEvent) => {if (hasUnsavedDraft() || sending || pendingSend || saveFlight.current) event.preventDefault();};
+    const protect = (event: BeforeUnloadEvent) => {if (hasUnsavedDraft() || sending || pendingSend || saveFlight.current || handoffBlocked.current) event.preventDefault();};
     window.addEventListener("beforeunload", protect); return () => window.removeEventListener("beforeunload", protect);
   }, [text, savedText, sending, pendingSend]);
   const send = async () => {
@@ -169,8 +192,18 @@ export function ActivityDiscussion({activity, spaceId, title, watchRun, onWritab
     } finally {if (ticket === epoch.current) setSending(false);}
   };
   return <section className="conversation-panel activity-discussion" aria-label={`${title}讨论`}>
-    <h3>{title}</h3><ActivityControls activity={activity} locked={sending || pendingSend || saving} />
-    <div className="domain-messages" aria-live="polite">{messages.map(message => <article key={message.id} className={`domain-message message-${message.role}`} data-message-id={message.id}>
+    <h3>{title}</h3><ActivityControls activity={activity} locked={sending || pendingSend || saving || handoffPending} />
+    {enableHandoff && nodeTarget && !activity.loading && <LearningHandoff spaceId={spaceId} target={nodeTarget}
+      preferredSessionId={activity.selected?.id} activity={activity.state}
+      blocked={activity.busy || activity.hasPendingAction || sending || pendingSend || saving}
+      beforeSwitch={() => !saveFlight.current && (!hasUnsavedDraft() || window.confirm("当前讨论草稿尚未保存。继续切换讨论？"))}
+      onBlockingChange={onHandoffBlockingChange} onRefreshActivity={() => void activity.refresh().catch(() => undefined)} onApply={result => {
+        activity.applySelection(result);
+        if (result.session) onHandoffSession?.(result.session.id);
+      }} />}
+    {historicalNode && <p className="fine-print">正在只读查看这条讨论留在当前路线版本的消息。</p>}
+    <div className="domain-messages" aria-live="polite">{messages.filter(message => !historicalNode ||
+      matchesNodeTarget(message.context_snapshot?.focus, historicalNode)).map(message => <article key={message.id} className={`domain-message message-${message.role}`} data-message-id={message.id}>
       <div className="domain-message-meta"><strong>{message.role === "user" ? "你" : "AI 导师"}</strong><small>{time(message.created_at)}</small></div>
       {message.role === "assistant" ? <Markdown>{message.content}</Markdown> : <p className="pre-wrap">{message.content}</p>}
       <ReferenceChips references={message.source_references || []} spaceId={spaceId} />
@@ -180,7 +213,7 @@ export function ActivityDiscussion({activity, spaceId, title, watchRun, onWritab
         "本轮未检索到可用记忆。"
       }</p>}
       {message.future_context?.available === false && <p className="fine-print">此回答保留供历史查看；来源已失效或无法核实，将不用于后续请求。</p>}
-      {detail?.session.id === sessionId && <MemoryConfirmation session={detail.session} message={message} />}
+      {!historicalNode && detail?.session.id === sessionId && <MemoryConfirmation session={detail.session} message={message} />}
     </article>)}</div>
     {sessionId && <>{practice ? <p className="fine-print">在练习区输入问题并点击解释、提示或修改建议，消息会持续保存在此讨论。</p> : <form className="composer-form" onSubmit={event => {event.preventDefault(); void send();}}>
       <ReferenceChips references={draft?.references || []} spaceId={spaceId} disabled={!writable || sending || pendingSend} onRemove={async index => {

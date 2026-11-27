@@ -221,11 +221,12 @@ async def start_planning(graph_id: str, payload: PlanningStart, session: Session
     return await _pack(session, graph, refs)
 
 
-async def _save(session, graph, workspace, payload, *, source="manual"):
+async def _save(session, graph, workspace, payload, *, source="manual", source_version=None):
     from src.learning.router import GraphCandidate, create_graph_candidate
     raw = GraphCandidate(base_version_id=workspace.base_active_version_id,
         nodes=[item.model_dump() for item in payload.nodes], edges=[item.model_dump() for item in payload.edges])
-    detail = await create_graph_candidate(graph.id, raw, session, source=source, commit=False)
+    detail = await create_graph_candidate(graph.id, raw, session, source=source, commit=False,
+                                          source_version=source_version)
     version = await session.get(LearningGraphVersion, detail["id"])
     version.goal = payload.goal
     await _advance(session, workspace, candidate_version_id=version.id)
@@ -241,8 +242,8 @@ async def save_candidate(graph_id: str, payload: PlanningCandidate, session: Ses
     workspace = await session.get(LearningPlanWorkspace, graph.id)
     _check(workspace, graph, payload.expected_revision)
     await _theme(session, workspace, graph, write=True)
-    await _version(session, graph, payload.source_candidate_version_id, reference=True)
-    await _save(session, graph, workspace, payload)
+    source = await _version(session, graph, payload.source_candidate_version_id, reference=True)
+    await _save(session, graph, workspace, payload, source_version=source)
     refs = _refs(workspace)
     _receipt(session, graph, workspace, "candidate", payload, refs)
     await session.commit()
@@ -339,7 +340,7 @@ async def apply_generated_candidate(session, run, parsed):
     if theme.id != run.session_id or run.input_data["base_version_id"] != graph.active_version_id:
         _conflict(workspace, "Planning Session or active baseline changed after generation.")
     await require_run_access(session, run, action="reference")
-    await _version(session, graph, run.input_data.get("candidate_version_id"), reference=True)
+    source = await _version(session, graph, run.input_data.get("candidate_version_id"), reference=True)
     if not isinstance(parsed, dict) or set(parsed) - {"goal", "nodes", "edges"}:
         raise AppError("MODEL_OUTPUT_INVALID", "模型路线包含未支持的字段。", 502)
     try:
@@ -348,7 +349,7 @@ async def apply_generated_candidate(session, run, parsed):
             goal=parsed.get("goal", run.input_data["goal"]), nodes=parsed.get("nodes"), edges=parsed.get("edges", []))
     except ValidationError as exc:
         raise AppError("MODEL_OUTPUT_INVALID", "模型路线不符合有界节点/关系合同。", 502) from exc
-    version = await _save(session, graph, workspace, payload, source="model")
+    version = await _save(session, graph, workspace, payload, source="model", source_version=source)
     _receipt(session, graph, workspace, "model-result", payload, _refs(workspace))
     return {"graph_id": graph.id, "graph_version_id": version.id, "goal": version.goal,
             "status": "draft", "planning_revision": workspace.revision}

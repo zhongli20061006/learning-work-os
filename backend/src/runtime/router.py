@@ -127,12 +127,14 @@ async def events(run_id: str, request: Request, after: int = 0):
     if after < 0:
         raise AppError("invalid_cursor", "Event cursor cannot be negative.")
     async with request.app.state.db.session() as session:
+        session.info["data_dir"] = request.app.state.settings.data_dir
         await _owned_run(session, run_id)
 
     async def stream():
         cursor = after
         while not await request.is_disconnected():
             async with request.app.state.db.session() as session:
+                session.info["data_dir"] = request.app.state.settings.data_dir
                 current = await session.get(ExecutionRun, run_id)
                 if current:
                     try:

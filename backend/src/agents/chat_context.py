@@ -41,6 +41,12 @@ async def chat_payload(session, snapshot, *, trigger_message_id=None, pending_co
     # Audit/closure metadata remains local and is validated from the snapshot.
     # It is not additional language-model context or a second reference body.
     resolved = strip_memory_arrays(resolved)
+    if resolved.get("learning_handoff"):
+        from src.learning.handoffs import validate_adopted_context
+
+        handoff = await validate_adopted_context(session, snapshot, data_dir=data_dir)
+        resolved["learning_handoff"] = {key: value for key, value in handoff.items() if key != "run_id"}
+    resolved.pop("learning_handoff_unavailable", None)
     for key in ("conversation_context", "source_dependencies", "reference_plan", "message_request_signature"):
         resolved.pop(key, None)
     if "memory_coverage" in resolved:

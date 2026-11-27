@@ -1,5 +1,13 @@
 # Learning OS v0.3 API 契约
 
+## B7 学习交接与跨版继续（2026-11-27）
+
+`GET /spaces/{id}/learning-handoffs/sources?target=<NodeTarget JSON>` 返回同 Space 可选原讨论及该准确新目标的未采用 Run 元数据。可附 `source_session_id` 查看来源选项，包括消息、笔记、已完成提交记录、步骤检查、已确认评阅及公开工作区的已保存文件。`POST /spaces/{id}/learning-handoffs/preview` 接收目标、原讨论及其修订和所选来源标识，返回本次内容、目标及预览凭据。预览不入队。最多 100 条消息、120 个来源、48,000 字节。
+
+`POST /spaces/{id}/learning-handoffs` 在同一选择上携带 `preview_token`、`request_id`，复核边界和预算后建立 `learning_handoff` Run。`GET /spaces/{id}/learning-handoffs/{run_id}` 复核来源后返回结果。`POST /spaces/{id}/learning-activities/sessions` 的节点 `new_round` 可携带 `handoff={run_id,sections}`。确认前可编辑小结文字并引用所选来源。只允许采用一次，原请求重放返回原讨论。旧目标、正文、评阅权限或文件版本失配会拒绝旧预览或停止消费既有小结。
+
+`GET /spaces/{id}/learning-activities/transfer?target=<NodeTarget JSON>` 返回同能力可继续讨论。对应 POST 携带目标、原讨论、讨论修订、原活动修订、目标活动修订和 request_id。源、目标节点目标与知识点须一致并属于同一能力版本。目标须为已启用的新版本，成功时两处指针和续学位置同事务更新。旧版本返回历史只读投影，Run 继续按冻结版本定位。
+
 ## B6-C 续学与历史深化（2026-11-05，已接原验收入口）
 
 `GET /spaces/{id}/learning-resume` 纯读返回 revision、target、node_target、locator、sessions、available/reason、legal_actions。无记录为 revision=0/target=null。sessions 按 node/practice/discussion 分角色，读取投影带当前 Session 修订与状态。历史/恢复查询保持只读。

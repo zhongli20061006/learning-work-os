@@ -3,7 +3,7 @@
 import hashlib
 import json
 
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 
 from src.agents.context import freeze_context
 from src.content_sharing import require_owned_space, retain_content
@@ -32,6 +32,8 @@ from src.models import (
 )
 from src.projects.service import lock_project
 from src.serialization import normalize_focus, serialize
+
+TRANSFER_ORIGIN = "transfer-origin"
 
 
 def _hash(value):
@@ -152,6 +154,15 @@ async def _actions(session, space, activity, pointer, theme):
     return actions
 
 
+def _activity_view(value, activity, pointer):
+    if value["learning_activity_id"] == activity.id:
+        return value
+    return {**value, "activity_target": activity.canonical_target,
+            "activity_revision": pointer.revision if pointer else 0,
+            "current_session_id": pointer.current_session_id if pointer else None,
+            "is_current_activity_session": False, "legal_actions": []}
+
+
 async def _pack(session, space, activity, theme_id=None, *, replayed=False, omit_closed_current=False):
     pointer = await session.get(LearningActivityCurrent, activity.id, populate_existing=True) if activity else None
     current_id = pointer.current_session_id if pointer else None
@@ -167,16 +178,26 @@ async def _pack(session, space, activity, theme_id=None, *, replayed=False, omit
             # historical Session. Explicit selections and receipt replays still fail.
             theme = None
             closed_current = True
-    history = list(await session.scalars(select(Session).where(
-        Session.learning_activity_id == activity.id).order_by(Session.created_at, Session.id))) if activity else []
+    history = []
+    if activity:
+        transferred = select(LearningActivityRequest.session_id).where(
+            LearningActivityRequest.space_id == space.id, LearningActivityRequest.activity_id == activity.id,
+            LearningActivityRequest.operation == TRANSFER_ORIGIN)
+        history = list(await session.scalars(select(Session).where(
+            Session.space_id == space.id, Session.project_id == space.project_id,
+            or_(Session.learning_activity_id == activity.id, Session.id.in_(transferred)),
+        ).order_by(Session.created_at, Session.id)))
+        if theme and theme.learning_activity_id != activity.id and not any(row.id == theme.id for row in history):
+            raise AppError("ACTIVITY_SESSION_MISMATCH", "Selected Session does not belong to this activity.", 409)
     history = await visible_content(session, "session", history)
-    actions = await _actions(session, space, activity, pointer, theme)
+    active_theme = theme if not activity or not theme or theme.learning_activity_id == activity.id else None
+    actions = await _actions(session, space, activity, pointer, active_theme)
     if closed_current:
         actions = [action for action in actions if action != "reuse_or_start"]
     return {"activity": serialize(activity) if activity else None,
-            "session": await session_value(session, theme) if theme else None,
+            "session": _activity_view(await session_value(session, theme), activity, pointer) if theme else None,
             "current_session_id": current_id, "revision": pointer.revision if pointer else 0,
-            "history": [await session_value(session, row) for row in history],
+            "history": [_activity_view(await session_value(session, row), activity, pointer) for row in history],
             "legal_actions": actions, "replayed": replayed}
 
 
@@ -198,7 +219,7 @@ async def _advance(session, pointer, theme_id, expected):
     await session.refresh(pointer)
 
 
-async def choose_activity_session(session, space_id, payload: ActivitySessionInput):
+async def choose_activity_session(session, space_id, payload: ActivitySessionInput, *, data_dir=None):
     """One atomic explicit action: identity, optional resume, pointer and receipt."""
     try:
         space = await require_owned_space(session, space_id, active=True)
@@ -264,6 +285,10 @@ async def choose_activity_session(session, space_id, payload: ActivitySessionInp
             await retain_content(session, "session", theme)
             snapshot = await freeze_context(session, space.project_id, space_id, theme.id, theme.current_focus)
             theme.current_focus = snapshot.focus
+            if payload.handoff:
+                from src.learning.handoffs import adopt_handoff
+
+                await adopt_handoff(session, space, theme, canonical, payload.handoff, data_dir=data_dir)
             if pointer:
                 await _advance(session, pointer, theme.id, revision)
             else:
@@ -328,7 +353,25 @@ async def activity_session_metadata(session, theme):
         raise AppError("ACTIVITY_SESSION_MISMATCH", "Activity binding is unavailable.", 409)
     pointer = await session.get(LearningActivityCurrent, activity.id, populate_existing=True)
     current_id = pointer.current_session_id if pointer else None
-    return {"activity_target": activity.canonical_target,
-            "activity_revision": pointer.revision if pointer else 0, "current_session_id": current_id,
-            "is_current_activity_session": current_id == theme.id,
-            "legal_actions": await _actions(session, space, activity, pointer, theme)}
+    value = {"activity_target": activity.canonical_target,
+             "activity_revision": pointer.revision if pointer else 0, "current_session_id": current_id,
+             "is_current_activity_session": current_id == theme.id,
+             "legal_actions": await _actions(session, space, activity, pointer, theme)}
+    if activity.kind == "node":
+        origins = await session.scalars(select(LearningActivity.canonical_target).join(LearningActivityRequest).where(
+            LearningActivityRequest.operation == TRANSFER_ORIGIN, LearningActivityRequest.session_id == theme.id,
+            LearningActivityRequest.space_id == space.id, LearningActivity.space_id == space.id,
+            LearningActivity.project_id == space.project_id, LearningActivity.kind == "node",
+        ).order_by(LearningActivityRequest.created_at, LearningActivityRequest.id))
+        prior = []
+        for origin in origins:
+            try:
+                await validate_target(session, space, origin)
+            except AppError as exc:
+                if exc.status not in {404, 409, 410}:
+                    raise
+                continue
+            prior.append(origin)
+        if prior:
+            value["prior_activity_targets"] = prior
+    return value

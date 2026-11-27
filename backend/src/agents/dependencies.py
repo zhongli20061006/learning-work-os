@@ -79,6 +79,13 @@ async def _validate_direct_sources(session, snapshot, *, data_dir, cache):
     dependencies = resolved.get("source_dependencies") or {}
     if dependencies.get("version") != 1:
         raise AppError("DEPENDENCIES_UNVERIFIABLE", "Historical source coverage is unavailable.", 409)
+    if resolved.get("learning_handoff") or resolved.get("learning_handoff_source"):
+        from src.learning.handoffs import validate_adopted_context, validated_preview
+
+        if resolved.get("learning_handoff_source"):
+            await validated_preview(session, snapshot, data_dir=data_dir, require_latest=True)
+        else:
+            await validate_adopted_context(session, snapshot, data_dir=data_dir)
     if resolved.get("confirmed_memory") and "memory_refs" not in resolved:
         raise AppError("DEPENDENCIES_UNVERIFIABLE", "Historical memory identity is unavailable.", 409)
     nested = list(resolved.values())

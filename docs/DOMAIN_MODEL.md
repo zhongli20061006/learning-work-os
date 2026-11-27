@@ -1,5 +1,11 @@
 # Learning OS v0.3 领域模型真源
 
+## B7 学习交接与路线能力基准（2026-11-27）
+
+0025 新增 `learning_handoff_adoption`。每个交接 Run 最多绑定一个新讨论，每个新讨论最多采用一份小结。生成 Run 持原始小结，采用记录持用户确认版，后续对话的快照仅持交接身份与摘要。冻结选取核对原讨论、节点、来源版本及内容摘要。降级前检查交接 Run 和采用记录，存在数据时拒绝降级。
+
+路线候选按明确基线成员和同基线选定草案的能力语义比较。能力变化时从历史最大值分配编号，保留已有版本和掌握记录。跨版确认沿现有 `LearningActivityRequest` 记录原活动与目标活动，原讨论同一身份继续。此前的 Message 与 Run 快照保留原版本定位，原活动可只读投影其历史。
+
 ## B6-C 续学元数据（2026-11-05）
 
 0024 由 0023 接续。`learning_resume_state` 以 space_id 唯一持有 project_id、target、locator、node_target、分角色 sessions、revision 与 updated_at。目标和讨论角色在服务层核准确归属和版本。`learning_resume_request` 以 Space/request_id 唯一持请求签名与结果修订，近 256 条回执有界保留。正文、答案、草稿及 current 指针仍由原领域持有。新增表有事实时拒绝有损降级。

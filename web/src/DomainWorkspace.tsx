@@ -105,6 +105,11 @@ function normalizeSavedNodeSession(
   };
 }
 
+function allowsHistoricalNodeSession(session: Session, version: GraphVersion, node: GraphVersion["nodes"][number]) {
+  return Boolean(session.learning_activity_id && session.prior_activity_targets?.some(target =>
+    target.graph_version_id === version.id && target.node_id === node.node_id && target.node_revision_id === node.node_revision_id));
+}
+
 const masteryLevels: MasteryLevel[] = [
   "unknown",
   "learning",
@@ -468,8 +473,10 @@ export function DomainWorkspace({
     return version && node ? { version, node } : undefined;
   })();
   const nodeBinding = nodeRestoring;
-  const nodeSession = nodeLearning && focusMatchesNode(activeSession?.focus, nodeLearning.version, nodeLearning.node) &&
-    (!routeSessionId || activeSession?.session.id === routeSessionId) ? activeSession : undefined;
+  const nodeSession = nodeLearning && activeSession &&
+    (focusMatchesNode(activeSession.focus, nodeLearning.version, nodeLearning.node) ||
+      (routeSessionId && allowsHistoricalNodeSession(activeSession.session, nodeLearning.version, nodeLearning.node))) &&
+    (!routeSessionId || activeSession.session.id === routeSessionId) ? activeSession : undefined;
   const nodeInteractivePractice = nodeLearning && selectedPractice?.interaction_config &&
     selectedPractice.id === initialPracticeId && selectedPractice.node_id === nodeLearning.node.node_id &&
     selectedPractice.node_revision_id === nodeLearning.node.node_revision_id &&
@@ -865,15 +872,15 @@ export function DomainWorkspace({
           locationCallback.current?.({session: undefined, practiceSession: routed.id}, true);
           return;
         }
-        const candidates = sessions.filter((entry) => matchesSavedNodeFocus(entry.current_focus, version, node));
-        const existing = candidates.find((entry) => entry.id === routeSessionId);
-        if (!existing) throw new Error("会话不属于此节点的指定版本，无法恢复。");
-        const loaded = await domainApi.session(existing.id);
+        if (!routed || !(matchesSavedNodeFocus(routed.current_focus, version, node) || allowsHistoricalNodeSession(routed, version, node)))
+          throw new Error("会话不属于此节点的指定版本，无法恢复。");
+        const loaded = await domainApi.session(routed.id);
         if (!isCurrent()) return;
-        const detail = normalizeSavedNodeSession(loaded, version, node);
+        const detail = normalizeSavedNodeSession(loaded, version, node) ||
+          (allowsHistoricalNodeSession(loaded.session, version, node) ? loaded : undefined);
         if (loaded.session.project_id !== project.id || loaded.session.space_id !== space.id || !detail)
           throw new Error("节点会话上下文不匹配，无法恢复。");
-        const rows = await domainApi.messages(existing.id);
+        const rows = await domainApi.messages(routed.id);
         if (isCurrent()) {setActiveSession(detail);setMessages(rows);}
       } catch (failure) {if (isCurrent()) setRestoreError(humanError(failure));}
       finally {if (isCurrent()) setNodeRestoring(false);}
@@ -1666,6 +1673,8 @@ export function DomainWorkspace({
           onLeave={closeNodeLearning}
           leaveGuard={nodeLeaveGuard}
           onStartDiscussion={() => void openNodeLearning(nodeLearning.version, nodeLearning.node, true)}
+          handoffEnabled={nodeLearning.version.id === graph?.graph.active_version_id}
+          onHandoffSession={sessionId => locationCallback.current?.({session: sessionId}, true)}
           onChanged={() => void refreshNodeEvidence()}
         />
       )}
