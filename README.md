@@ -4,7 +4,7 @@
 
 ## 当前开发与验收：v0.3.3
 
-当前固定主项目目录为 `E:\learning work`，分支为 `codex/v033-learning-experience`。原 `E:\learning-work-v032` 保留为归并前参考，日常开发使用主目录。当前B0—B6已完成相关技术交付，B5与B6-A/B/C已接入原长期验收入口，仍待统一产品验收，范围见 [v0.3.3 总计划](docs/superpowers/plans/2026-10-25-v0.3.3-master-plan.md)。
+当前固定主项目目录为 `E:\learning work`，分支为 `codex/v033-learning-experience`。原 `E:\learning-work-v032` 保留为归并前参考，日常开发使用主目录。B5/B6 已获用户验收。B7 已接入原长期验收入口，待用户体验验收。进入当前路线的节点导师，可打开「带着已有进度继续」或「继续旧路线讨论」。阶段范围见 [v0.3.3 总计划](docs/superpowers/plans/2026-10-25-v0.3.3-master-plan.md)。
 
 桌面 **Learning OS v0.3.3 启动.cmd** 与 **Learning OS 启动.cmd** 均已指向主目录的v0.3.3入口；旧入口脚本已另行保护。命令行使用：
 
@@ -14,9 +14,9 @@ Set-Location 'E:\learning work'
 .\scripts\start-v033.ps1 -Detached
 ```
 
-`-Check` 只读显示工作区、数据目录、版本和端口，不显示凭据、不启动服务。启动使用原B2持久验收数据集（B5/B6经授权由0018经0022升级0024）和 `http://127.0.0.1:18770`，复用原 API/Worker、私有浏览器连接和程序内退出协议；缺少验收记录、库或版本不匹配时拒绝启动，不自动建库/迁移。安装或恢复新桌面入口用 `.\scripts\install-v033-desktop.ps1`，不会覆盖旧名字或同名的不同脚本。
+`-Check` 只读显示工作区、数据目录、版本和端口。启动使用原 B2 持久验收数据集，B5、B6、B7 已按授权依次升级到 0022、0024、0025，入口为 `http://127.0.0.1:18770`，继续使用原 API/Worker 和私有浏览器连接。缺少验收记录、库或版本不匹配时拒绝启动，迁移通过独立维护步骤完成。安装或恢复桌面入口用 `.\scripts\install-v033-desktop.ps1`，同名不同脚本会触发碰撞保护。
 
-原正式库 `E:\learning work\data\learning.db`（0015）原样保留，未迁移、未覆盖、未并入开发数据。最近一次持久接入记录为主目录 `data/control/b2-acceptance-8c8be864c0c44ccbbb50e1cf7dcad8e8/learning.db`（0024，原数据集经明确授权升级）；旧worktree默认0017及原0018均保留。使用 `start-v033.ps1`；默认 `start.ps1` 不能用于将0015库配合新版源码启动。旧正式历史接入新版仍需另行授权迁移。
+原正式库 `E:\learning work\data\learning.db` 仍为 0015。当前长期验收库为 `data/control/b2-acceptance-8c8be864c0c44ccbbb50e1cf7dcad8e8/learning.db`，版本 0025，由 `start-v033.ps1` 绑定。旧 worktree 默认0017及原0018保留。新版源码要求匹配的数据库结构，正式历史接入新版仍需另行授权迁移。
 
 前端开发使用 `.\scripts\start-v033.ps1 -DevFrontend`：先复用/启动同一 18770 后端，再在当前终端运行 5183 前端。待 Vite 就绪，打开命令输出的私有 HTML 路径；该入口带本机凭据，不分享其内容。关闭前端终端后，API/Worker 仍须从应用内明确退出。直接 `npm run dev` 必须显式提供 `LEARNING_OS_API_ORIGIN`，不再默认连接 8000；Playwright 仍使用自己的隔离绑定。
 
