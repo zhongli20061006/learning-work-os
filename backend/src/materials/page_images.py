@@ -13,7 +13,6 @@ from typing import Literal
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import Response
 from pydantic import ValidationError
-from pypdf import PdfReader
 from sqlalchemy import func, select
 
 from src.agents.context import freeze_context
@@ -26,7 +25,9 @@ from src.learning.resume import checkpoint_discussion
 from src.lifecycle.access import public_message, require_content_access
 from src.materials import access, library, parse_state
 from src.materials.b2_router import bounded_request_body
-from src.materials.references import ImageRegionLocator, PdfPageLocator, SourceReferenceInput, verify_source_references
+from src.materials.references import (
+    ImageRegionLocator, PdfPageLocator, SourceReferenceInput, original_pdf_page_locator, verify_source_references,
+)
 from src.materials.service import is_reparse
 from src.model_gateway.service import (
     MAX_PROVIDER_PAYLOAD_BYTES,
@@ -93,13 +94,17 @@ def inspect_image_bytes(data: bytes) -> tuple[str, int, int]:
 def safe_page_image_path(data_dir: Path, material_id: str, relpath: str) -> Path:
     if not SAFE_RELPATH_PATTERN.fullmatch(relpath or ""):
         raise AppError("UNSAFE_PATH", "Controlled page image path is invalid.", 409)
-    material_root = (data_dir / "materials" / material_id).resolve()
-    if not material_root.is_relative_to(data_dir.resolve()):
-        raise AppError("UNSAFE_PATH", "Material storage escaped the data directory.", 409)
-    images_root = (material_root / "page_images").resolve()
-    target = (material_root / relpath).resolve()
-    if not target.is_relative_to(images_root) or target.parent != images_root:
+    materials_root = data_dir.resolve() / "materials"
+    images_root = materials_root / material_id / "page_images"
+    target = images_root.parent / relpath
+    if images_root.parent.parent != materials_root or target.parent != images_root:
         raise AppError("UNSAFE_PATH", "Page image path escaped its controlled directory.", 409)
+    for path in (materials_root, images_root.parent, images_root, target):
+        try:
+            if is_reparse(path):
+                raise AppError("UNSAFE_PATH", "Page image storage contains a reparse point.", 409)
+        except FileNotFoundError:
+            continue
     return target
 
 
@@ -108,20 +113,19 @@ def _write_page_image_file(data_dir: Path, material_id: str, attachment_id: str,
     relpath = f"page_images/{attachment_id}{ext}"
     target = safe_page_image_path(data_dir, material_id, relpath)
     target.parent.mkdir(parents=True, exist_ok=True)
-    if is_reparse(target.parent):
-        raise AppError("UNSAFE_PATH", "Page image storage contains a reparse point.", 409)
     temporary = target.with_suffix(ext + ".tmp")
-    temporary.write_bytes(data)
-    os.replace(temporary, target)
-    return relpath, target
-
-
-def _pdf_page_count_from_original(original: Path) -> int:
+    with temporary.open("xb") as output:
+        try:
+            output.write(data)
+        except BaseException:
+            output.close()
+            temporary.unlink(missing_ok=True)
+            raise
     try:
-        reader = PdfReader(str(original))
-        return len(reader.pages)
-    except Exception as exc:
-        raise AppError("REFERENCE_UNAVAILABLE", "无法从原 PDF 核对页数。", 409) from exc
+        os.replace(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return relpath, target
 
 
 def _page_image_projection(attachment: MaterialPageImage, material_title: str, *, hidden: bool = False) -> dict:
@@ -190,22 +194,11 @@ async def _verified_pdf_page(session, data_dir: Path, material, document, page: 
         page_count = int(block.get("page_count") or 0)
         if page < 1 or page > page_count:
             raise AppError("REFERENCE_UNAVAILABLE", "所选 PDF 页码超出冻结解析结果的页数范围。", 409)
-        verified_refs = await verify_source_references(
-            session,
-            project_id=material.project_id,
-            space_id=None,
-            references=None,
-            data_dir=data_dir,
-        )
-        _ = verified_refs
         label = next((item.get("label") for item in block.get("pages") or [] if isinstance(item, dict) and item.get("page") == page), None)
         locator = {"kind": "pdf_page", "page": page, "page_count": page_count, "label": label}
         return locator, result.id, []
     original = library.safe_original_path(data_dir, document)
-    page_count = await asyncio.to_thread(_pdf_page_count_from_original, original)
-    if page < 1 or page > page_count:
-        raise AppError("REFERENCE_UNAVAILABLE", "所选 PDF 页码超出原文件实际页数。", 409)
-    return {"kind": "pdf_page", "page": page, "page_count": page_count, "label": None}, None, []
+    return await asyncio.to_thread(original_pdf_page_locator, original, page), None, []
 
 
 async def validate_page_image_attachment(session, snapshot, *, data_dir: Path | None) -> tuple[MaterialPageImage, bytes]:
@@ -353,6 +346,8 @@ async def get_page_image_bytes(
     data_dir = Path(request.app.state.settings.data_dir)
     if document.source_sha256 != attachment.source_sha256:
         raise AppError("REFERENCE_CHANGED", "资料原件已变更，无法读取旧页面图片。", 409)
+    theme = await require_entity(session, Session, attachment.session_id)
+    await require_content_access(session, "session", theme)
     await asyncio.to_thread(library.verify_original_files, data_dir, document, material.manifest or {})
     target = safe_page_image_path(data_dir, material.id, attachment.image_relpath)
     if not target.is_file() or target.is_symlink():
@@ -383,6 +378,7 @@ async def ask_page_image_question(
     parse_result_id = str(form.get("parse_result_id") or "").strip() or None
     source_kind: Literal["pdf_page", "image_full", "image_region"] | str = str(form.get("source_kind") or "").strip()
     detail = str(form.get("detail") or "high").strip()
+    expected_model = str(form.get("expected_model") or "").strip()
     raw_locator = str(form.get("locator") or "{}").strip()
     raw_session_rev = form.get("expected_session_revision")
     raw_activity_rev = form.get("expected_activity_revision")
@@ -543,15 +539,14 @@ async def ask_page_image_question(
         if stored_sig != signature or existing_message.content != question:
             raise AppError("REQUEST_ID_CONFLICT", "同一请求标识已被用于不同的发图提问。", 409)
         existing_run = await session.get(ExecutionRun, existing_message.run_id) if existing_message.run_id else None
-        existing_img = await session.scalar(
-            select(MaterialPageImage).where(
-                MaterialPageImage.session_id == theme.id, MaterialPageImage.request_id == request_id
-            )
-        )
+        original_model = (existing_run.input_data or {}).get("page_image_model") if existing_run else None
+        if expected_model and original_model and expected_model != original_model:
+            raise AppError("REQUEST_ID_CONFLICT", "同一请求标识已被用于不同的发图提问。", 409)
+        projected_message = await public_message(session, existing_message)
         return {
-            "message": await public_message(session, existing_message),
+            "message": projected_message,
             "run": serialize(existing_run) if existing_run else None,
-            "page_image": _page_image_projection(existing_img, material.title) if existing_img else None,
+            "page_image": projected_message.get("page_image"),
             "replayed": True,
         }
 
@@ -562,9 +557,12 @@ async def ask_page_image_question(
     activity = await require_current_session(session, theme, expected_activity_revision)
     if activity and activity.kind == "practice":
         raise AppError("PRACTICE_ASSIST_REQUIRED", "练习讨论请使用原练习协作入口。", 409)
+    config = await provider_config(session)
+    if expected_model and expected_model != config.model:
+        raise AppError("PAGE_IMAGE_MODEL_CHANGED", "目标模型已变更，请重新打开图片预览后确认。", 409)
 
     verified_refs: list[dict] = []
-    if source_kind == "pdf_page" and resolved_parse_result_id:
+    if source_kind == "pdf_page":
         ref_input = SourceReferenceInput(
             material_id=material.id,
             source_sha256=document.source_sha256,
@@ -688,6 +686,7 @@ async def ask_page_image_question(
                 "content": question,
                 "page_image_id": attachment.id,
                 "gateway_purpose": PAGE_IMAGE_PURPOSE,
+                "page_image_model": config.model,
             },
             session_id=theme.id,
             context_snapshot_id=snapshot.id,
@@ -701,11 +700,11 @@ async def ask_page_image_question(
 
             await record_retrieval(session, run, snapshot)
         await checkpoint_discussion(session, theme)
-        await session.commit()
-        return {
-            "message": await public_message(session, message),
+        projected_message = await public_message(session, message)
+        result = {
+            "message": projected_message,
             "run": serialize(run),
-            "page_image": page_image_meta,
+            "page_image": projected_message["page_image"],
             "replayed": False,
         }
     except BaseException:
@@ -713,3 +712,7 @@ async def ask_page_image_question(
         if written_path is not None:
             written_path.unlink(missing_ok=True)
         raise
+    # An interrupted commit can have an unknown outcome. Do not remove a file
+    # that the database may already reference.
+    await session.commit()
+    return result

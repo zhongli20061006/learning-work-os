@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { ApiError, api } from "../api";
 import { domainApi } from "../domainApi";
 import type { SessionMessage } from "../domainTypes";
@@ -32,6 +32,7 @@ type PendingSubmit = {
   activityRevision?: number | null;
   question: string;
   detail: "high" | "low";
+  model: string;
   capture: PageImageCapture;
 };
 
@@ -68,9 +69,20 @@ export function PageImageQuestion({
   const [detail, setDetail] = useState<"high" | "low">("high");
   const [question, setQuestion] = useState("请解释这一页图片中的关键内容。");
   const [sending, setSending] = useState(false);
+  const [checkingSession, setCheckingSession] = useState(false);
   const [pending, setPending] = useState<PendingSubmit>();
   const [error, setError] = useState("");
   const busy = useRef(false);
+  const sessionLookup = useRef<AbortController | undefined>(undefined);
+
+  useLayoutEffect(() => () => {
+    sessionLookup.current?.abort();
+  }, [spaceId, materialId, sourceSha, parseResultId, capture, targetSessionId]);
+
+  const close = () => {
+    sessionLookup.current?.abort();
+    onClose();
+  };
 
   useEffect(() => {
     setCurrent(capture);
@@ -86,6 +98,7 @@ export function PageImageQuestion({
 
   useEffect(() => {
     const controller = new AbortController();
+    setPreflight(undefined);
     setLoading(true);
     setError("");
     const page = current.sourceKind === "pdf_page" ? Number(current.locator.page) : undefined;
@@ -144,6 +157,7 @@ export function PageImageQuestion({
       data.set("source_kind", submission.capture.sourceKind);
       data.set("locator", JSON.stringify(submission.capture.locator));
       data.set("detail", submission.detail);
+      data.set("expected_model", submission.model);
       const ext =
         submission.capture.blob.type === "image/jpeg"
           ? "jpg"
@@ -174,10 +188,16 @@ export function PageImageQuestion({
   };
 
   const submit = async () => {
-    if (busy.current || !targetSessionId || !question.trim() || !preflight?.vision_supported) return;
+    if (busy.current || sessionLookup.current || !canSend || !targetSessionId || !preflight) return;
+    const controller = new AbortController();
+    sessionLookup.current = controller;
+    setCheckingSession(true);
     setError("");
     try {
-      const detailSession = await domainApi.session(targetSessionId);
+      const detailSession = await domainApi.session(targetSessionId, controller.signal);
+      if (controller.signal.aborted) return;
+      sessionLookup.current = undefined;
+      setCheckingSession(false);
       await execute({
         requestId: crypto.randomUUID(),
         sessionId: targetSessionId,
@@ -185,10 +205,16 @@ export function PageImageQuestion({
         activityRevision: detailSession.session.activity_revision,
         question: question.trim(),
         detail,
+        model: preflight.model,
         capture: current,
       });
     } catch (failure) {
-      setError(humanError(failure));
+      if (!controller.signal.aborted) setError(humanError(failure));
+    } finally {
+      if (sessionLookup.current === controller) {
+        sessionLookup.current = undefined;
+        setCheckingSession(false);
+      }
     }
   };
 
@@ -199,6 +225,7 @@ export function PageImageQuestion({
       preflight?.vision_supported &&
       !loading &&
       !switching &&
+      !checkingSession &&
       !sending &&
       !oversized &&
       question.trim() &&
@@ -210,7 +237,7 @@ export function PageImageQuestion({
     <section className="page-image-question" aria-labelledby={titleId}>
       <div className="page-image-question-head">
         <strong id={titleId}>确认发送页面图片提问 · {materialTitle}</strong>
-        <button type="button" disabled={sending} onClick={onClose}>
+        <button type="button" disabled={sending} onClick={close}>
           收起
         </button>
       </div>
@@ -226,14 +253,14 @@ export function PageImageQuestion({
             <div className="row-actions">
               <button
                 type="button"
-                disabled={switching || sending || Boolean(pending) || current.sourceKind === "image_region"}
+                disabled={switching || checkingSession || sending || Boolean(pending) || current.sourceKind === "image_region"}
                 onClick={() => void toggleImageMode("region")}
               >
                 发送框选区域
               </button>
               <button
                 type="button"
-                disabled={switching || sending || Boolean(pending) || current.sourceKind === "image_full"}
+                disabled={switching || checkingSession || sending || Boolean(pending) || current.sourceKind === "image_full"}
                 onClick={() => void toggleImageMode("full")}
               >
                 发送整张图片
@@ -277,11 +304,11 @@ export function PageImageQuestion({
             <select
               aria-label="图像清晰度"
               value={detail}
-              disabled={sending || Boolean(pending)}
+              disabled={checkingSession || sending || Boolean(pending)}
               onChange={(event) => setDetail(event.target.value as "high" | "low")}
             >
               <option value="high">高清原尺寸（high，默认）</option>
-              <option value="low">快速省流（low，512×512）</option>
+              <option value="low">低清识别（模型端缩放至 512×512）</option>
             </select>
           </label>
           <label>
@@ -289,7 +316,7 @@ export function PageImageQuestion({
             <textarea
               rows={3}
               value={question}
-              disabled={sending || Boolean(pending)}
+              disabled={checkingSession || sending || Boolean(pending)}
               onChange={(event) => setQuestion(event.target.value)}
             />
           </label>
@@ -310,10 +337,10 @@ export function PageImageQuestion({
               </button>
             ) : (
               <button type="button" className="primary" disabled={!canSend} onClick={() => void submit()}>
-                {sending ? "发送中…" : "确认发送本页并提问"}
+                {checkingSession ? "核对讨论中…" : sending ? "发送中…" : "确认发送本页并提问"}
               </button>
             )}
-            <button type="button" disabled={sending} onClick={onClose}>
+            <button type="button" disabled={sending} onClick={close}>
               取消
             </button>
           </div>

@@ -1,5 +1,9 @@
 # Learning OS Implementation Plan（当前 v0.3）
 
+## 当前：B8 发图整改已完成源码验证，B7/B8 待统一验收（2026-11-28）
+
+本轮修复发图取消、预览来源绑定、发送状态、附件事务与讨论隐藏边界，并补齐未解析扫描 PDF 的原页定位。整改候选构建仍在隔离目录，原 18770 运行本批前的 B7/B8 版本。B7/B8 保持 `WAITING_FOR_USER_ACCEPTANCE`，两者通过后再进入 B9。见 [验证记录](VERIFICATION.md) 和 [总计划](superpowers/plans/2026-10-25-v0.3.3-master-plan.md)。
+
 ## 当前：B8 受控页面图片提问已接入长期验收环境（2026-11-28，WAITING_FOR_USER_ACCEPTANCE）
 
 用户确认 B8 方案并将每日页面图片独立预算调整为 `1,000,000` tokens / `300` 次，随后明确“迁入吧然后可以开始开工了”完成 B8 源码交付（检查点 `63f8bef`）与 12 项 Codex Skill 迁入本地插件 `codex-skills`；接着明确授权“直接改吧我一起看”。

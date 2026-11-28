@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {ReactNode} from "react";
 import { ApiError, api } from "./api";
 import type { MaterialUploadResponse } from "./api";
@@ -79,7 +79,7 @@ export function MaterialLibraryPanel({spaceId, compact = false, onReferencesSave
   const [officeBody, setOfficeBody] = useState<Record<string, unknown>>();
   const [message, setMessage] = useState("");
   const [reference, setReference] = useState<PendingReference>();
-  const [pageImageCapture, setPageImageCapture] = useState<PageImageCapture>();
+  const [pageImagePreview, setPageImagePreview] = useState<{ source: object; capture: PageImageCapture }>();
   const [materialTutorId, setMaterialTutorId] = useState<string>();
   const [referenceDraftUpdate, setReferenceDraftUpdate] = useState<{sessionId: string; draft: Draft; focusTutor?: boolean}>();
   const [pageImageUpdate, setPageImageUpdate] = useState<{sessionId: string; message: SessionMessage; run: Run | null}>();
@@ -106,6 +106,18 @@ export function MaterialLibraryPanel({spaceId, compact = false, onReferencesSave
   const savingReference = useRef(false);
   const textPreview = useRef<HTMLPreElement>(null);
   const selected = items.find(item => item.id === selectedId);
+  const pageImageSource = useMemo(() => ({spaceId, materialId: selected?.id, sha: document?.source_sha256,
+    parseResultId: document?.current_parse_result_id, lifecycle: selected?.lifecycle_state}),
+    [spaceId, selected?.id, selected?.lifecycle_state, document?.source_sha256, document?.current_parse_result_id]);
+  const currentImageSource = useRef<object | undefined>(undefined);
+  useLayoutEffect(() => {
+    currentImageSource.current = pageImageSource;
+    return () => {currentImageSource.current = undefined;};
+  }, [pageImageSource]);
+  const openPageImage = (capture: PageImageCapture) => {
+    if (currentImageSource.current === pageImageSource) setPageImagePreview({source: pageImageSource, capture});
+  };
+  const pageImageCapture = pageImagePreview?.source === pageImageSource ? pageImagePreview.capture : undefined;
   const restoredLocator = restore?.id === selectedId ? restore.locator : undefined;
   const initialLocatorKey = JSON.stringify(initialLocator || null);
   useEffect(() => {
@@ -169,7 +181,7 @@ export function MaterialLibraryPanel({spaceId, compact = false, onReferencesSave
     const ticket = ++detailTicket.current;
     parseTicket.current += 1;
     setParsing(false); setRunStatus(""); setParseResult(undefined); setResultBody(undefined);
-    setReference(undefined); setPageImageCapture(undefined); setWriteMessage("");
+    setReference(undefined); setPageImagePreview(undefined); setWriteMessage("");
     if (!selected) {
       setDocument(undefined); setFiles([]); setText("");
       return;
@@ -604,12 +616,12 @@ export function MaterialLibraryPanel({spaceId, compact = false, onReferencesSave
         {selected.lifecycle_state === "deleted" && <p className="notice">此资料已标记删除。原件、解析结果和节点链接审计保留；恢复前不读取正文。</p>}
         {selected.lifecycle_state !== "deleted" && document?.media_kind === "pdf" && <Suspense fallback={<p className="fine-print">正在加载 PDF 阅读器…</p>}>
           <PdfReader materialId={selected.id} spaceId={spaceId} title={selected.title} sourceSha={document.source_sha256} parseResultId={document.current_parse_result_id || ""} onSelect={buildReference} onAskTutor={askTutor} askTutorDisabled={writing || busy || tutorBusy}
-            onAskPageImage={setPageImageCapture} askPageImageDisabled={writing || busy || tutorBusy}
+            onAskPageImage={openPageImage} askPageImageDisabled={writing || busy || tutorBusy}
             initialPage={restoredLocator?.kind === "pdf_page" ? restoredLocator.page : undefined}
             onNavigatePage={page => rememberPosition({kind: "pdf_page", page})} />
         </Suspense>}
         {selected.lifecycle_state !== "deleted" && document?.media_kind === "image" && <Suspense fallback={<p className="fine-print">正在加载图片阅读器…</p>}>
-          <ImageReader materialId={selected.id} spaceId={spaceId} title={selected.title} onSelect={buildReference} onAskPageImage={setPageImageCapture} askPageImageDisabled={writing || busy || tutorBusy} />
+          <ImageReader key={`${spaceId}:${selected.id}:${document.source_sha256}`} materialId={selected.id} spaceId={spaceId} title={selected.title} onSelect={buildReference} onAskPageImage={openPageImage} askPageImageDisabled={writing || busy || tutorBusy} />
         </Suspense>}
         {text && <pre ref={textPreview} className="material-library-text" aria-label="资料文本预览">{text}</pre>}
         {document?.media_kind === "directory" && !text && <p className="muted">目录已保存；其中没有可内嵌的文本文件。</p>}
@@ -630,11 +642,10 @@ export function MaterialLibraryPanel({spaceId, compact = false, onReferencesSave
           parseResultId={document.current_parse_result_id || null}
           capture={pageImageCapture}
           targetSessionId={tutorSessionId || materialTutorId}
-          onClose={() => setPageImageCapture(undefined)}
+          onClose={() => setPageImagePreview(previous => previous?.capture === pageImageCapture ? undefined : previous)}
           onSubmitted={(sessionId, result) => {
             onPageImageSent?.(sessionId, {message: result.message, run: result.run});
             setPageImageUpdate({sessionId, message: result.message, run: result.run});
-            setPageImageCapture(undefined);
           }}
         />
       )}

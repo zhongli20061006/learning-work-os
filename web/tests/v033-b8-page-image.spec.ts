@@ -87,6 +87,7 @@ async function mountReader(page: Page, options: { visionSupported?: boolean; sou
           image_sha256: "b".repeat(64),
           pixel_provenance: "client_canvas_export",
           hidden: false,
+          delivery_status: "sent",
         },
       };
       messages.push(userMessage);
@@ -133,6 +134,29 @@ async function mountReader(page: Page, options: { visionSupported?: boolean; sou
   await page.goto(`/tests/v033-b8-page-image-harness.html?view=reader&source=${source}`);
   return { posts };
 }
+
+test("讨论版本尚在读取时，关闭预览会取消待提交图片", async ({ page }) => {
+  const { posts } = await mountReader(page);
+  const send = page.getByRole("button", { name: "确认发送本页并提问", exact: true });
+  await expect(send).toBeEnabled();
+  let release!: () => void;
+  let started!: () => void;
+  const ready = new Promise<void>(resolve => {started = resolve;});
+  const wait = new Promise<void>(resolve => {release = resolve;});
+  await page.route(`**/sessions/${session.id}`, async route => {
+    started();
+    await wait;
+    await route.fulfill({json: {session, drafts: [], runs: [], evidence: []}}).catch(() => undefined);
+  });
+  await send.click();
+  await ready;
+  await page.getByRole("button", { name: "取消", exact: true }).click();
+  release();
+  await expect(page.getByText("确认发送页面图片提问 · 几何示意图.png")).toHaveCount(0);
+  await expect(page.getByTestId("local-reading-anchor")).toBeVisible();
+  await page.waitForTimeout(400);
+  expect(posts).toHaveLength(0);
+});
 
 test("预览图片与额度，切换框选/整图，失败响应未知时幂等重试并在讨论区显示已发图标识", async ({ page }) => {
   const { posts } = await mountReader(page, { visionSupported: true, source: "image", failFirstPost: true });

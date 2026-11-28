@@ -22,6 +22,7 @@ from src.materials.references import (
     MAX_TOTAL_QUOTE_CHARS,
     SourceReferenceInput,
     canonical_reference_key,
+    snapshot_source_references,
     verify_reference_fragments,
 )
 from src.models import ContextSnapshot, Message, SessionDraft
@@ -75,7 +76,7 @@ async def _collect(session, theme, explicit_references):
     ).order_by(Message.seq, Message.id))).all())
     entries = []
     for message, snapshot in history:
-        values = snapshot.resolved_context.get("source_references") or []
+        values = snapshot_source_references(snapshot.resolved_context)
         if isinstance(values, list):
             entries.extend((value if isinstance(value, dict) else {}, "inherited") for value in values)
     drafts = list(await session.scalars(select(SessionDraft).where(

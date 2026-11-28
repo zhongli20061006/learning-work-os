@@ -213,7 +213,7 @@ export function ActivityDiscussion({activity, spaceId, title, watchRun, onWritab
       matchesNodeTarget(message.context_snapshot?.focus, historicalNode)).map(message => <article key={message.id} className={`domain-message message-${message.role}`} data-message-id={message.id}>
       <div className="domain-message-meta"><strong>{message.role === "user" ? "你" : "AI 导师"}</strong><small>{time(message.created_at)}</small></div>
       {message.page_image && <div className="page-image-badge">
-        <strong>已发送页面图片</strong>
+        <strong>{({pending: "页面图片待发送", sent: "已发送页面图片", not_sent: "页面图片未发送", unknown: "页面图片发送结果未知"})[message.page_image.delivery_status || "unknown"]}</strong>
         <span>{message.page_image.material_title} · {message.page_image.source_kind === "pdf_page"
           ? `第 ${String(message.page_image.locator.page)} 页`
           : message.page_image.source_kind === "image_region" ? "框选区域" : "整张图片"} · {message.page_image.width}×{message.page_image.height}</span>

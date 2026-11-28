@@ -5,7 +5,7 @@ from typing import Literal
 from sqlalchemy import select
 
 from src.errors import AppError
-from src.models import Assessment, ContentLifecycle, ContextSnapshot, ExecutionRun, Material, Proposal, Task
+from src.models import Assessment, ContentLifecycle, ContextSnapshot, ExecutionRun, Material, Proposal, Task, UsageRecord
 from src.projects.service import lock_project
 from src.serialization import serialize
 
@@ -214,7 +214,7 @@ async def public_snapshot(session, snapshot):
         resolved = {key: field for key, field in resolved.items()
                     if key not in {"confirmed_memory", "memory_refs"}}
         value["resolved_context"] = resolved
-    if isinstance(resolved, dict) and isinstance(resolved.get("source_references"), list):
+    if isinstance(resolved, dict) and ("source_references" in resolved or "page_image_attachment" in resolved):
         from src.materials.references import hidden_material_ids, public_references
 
         hidden_materials: set[str] = set()
@@ -254,6 +254,20 @@ async def public_snapshot(session, snapshot):
     return value
 
 
+async def _page_image_delivery_status(session, run_id: str | None) -> str:
+    run = await session.get(ExecutionRun, run_id) if run_id else None
+    if not run:
+        return "unknown"
+    usage = await session.scalar(select(UsageRecord).where(UsageRecord.request_id == f"run:{run_id}"))
+    if usage and (usage.status == "settled" or (usage.response_payload or {}).get("id")):
+        return "sent"
+    if run.status in {"queued", "running", "awaiting_approval"}:
+        return "pending"
+    if (usage and usage.status in {"reserved", "unknown_usage"}) or run.status == "succeeded":
+        return "unknown"
+    return "not_sent"
+
+
 async def public_message(session, message, *, context=None):
     value = serialize(message)
     if context is None:
@@ -262,8 +276,8 @@ async def public_message(session, message, *, context=None):
     value["context_snapshot"] = context
     value["source_references"] = ((context or {}).get("resolved_context") or {}).get("source_references", [])
     page_image = ((context or {}).get("resolved_context") or {}).get("page_image_attachment")
-    if page_image is not None:
-        value["page_image"] = page_image
+    if page_image is not None and message.role == "user":
+        value["page_image"] = {**page_image, "delivery_status": await _page_image_delivery_status(session, message.run_id)}
     if message.role == "user":
         coverage = ((context or {}).get("resolved_context") or {}).get("memory_coverage")
         if coverage is not None:

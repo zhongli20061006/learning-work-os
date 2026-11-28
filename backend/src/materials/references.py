@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Annotated, Literal, Union
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pypdf import PdfReader
 from sqlalchemy.ext.asyncio import AsyncSession  # noqa: F401  (typing aid for readers)
 
 from src.errors import AppError
@@ -341,6 +342,17 @@ async def _verified_pdf(material, document, result, reference: SourceReferenceIn
     }
 
 
+def original_pdf_page_locator(original: Path, page: int) -> dict:
+    try:
+        with original.open("rb") as source:
+            page_count = len(PdfReader(source).pages)
+    except Exception as exc:
+        raise AppError("REFERENCE_UNAVAILABLE", "无法从原 PDF 核对页数。", 409) from exc
+    if not 1 <= page <= page_count:
+        raise AppError("REFERENCE_UNAVAILABLE", "所选 PDF 页码超出原文件实际页数。", 409)
+    return {"kind": "pdf_page", "page": page, "page_count": page_count, "label": None}
+
+
 async def _verified_image(material, document, reference: SourceReferenceInput, data_dir: Path) -> dict:
     original = library.safe_original_path(data_dir, document)
     dimensions = await asyncio.to_thread(library.image_dimensions, original)
@@ -406,6 +418,13 @@ async def verify_source_references(session, *, project_id: str, space_id: str | 
             if result.source_sha256 != reference.source_sha256:
                 raise AppError("REFERENCE_CHANGED", "The frozen result belongs to another source digest.", 409)
         if reference.locator.kind == "pdf_page":
+            if result is None and not reference.quote and document.media_kind == "pdf":
+                locator = await asyncio.to_thread(original_pdf_page_locator,
+                    library.safe_original_path(data_dir, document), reference.locator.page)
+                verified.append({"kind": "pdf_page", "material_id": material.id, "material_title": material.title,
+                    "source_sha256": document.source_sha256, "parse_result_id": None, "locator": locator,
+                    "quote": "", "text_verified": False, "source_text": None})
+                continue
             _require_result(result, "page")
             verified.append(await _verified_pdf(material, document, result, reference, data_dir))
         elif reference.locator.kind == "image_region":
@@ -443,19 +462,27 @@ async def revalidate_frozen_source_references(session, *, project_id: str, space
             raise AppError("REFERENCE_CHANGED", "The frozen source text no longer matches its result.", 409)
 
 
-def hidden_material_ids(snapshot_value: dict) -> set[str]:
-    references = snapshot_value.get("source_references")
+def snapshot_source_references(snapshot_value: dict) -> list[dict]:
+    references = snapshot_value.get("source_references") or []
     if not isinstance(references, list):
-        return set()
+        return []
+    # Existing 0026 snapshots recorded original-only PDF locations on the attachment.
+    image = snapshot_value.get("page_image_attachment")
+    if not references and isinstance(image, dict) and image.get("source_kind") == "pdf_page" and not image.get("parse_result_id"):
+        return [{key: image.get(key) for key in ("material_id", "material_title", "source_sha256", "locator")}
+                | {"kind": "pdf_page", "parse_result_id": None, "quote": "", "source_text": None, "text_verified": False}]
+    return references
+
+
+def hidden_material_ids(snapshot_value: dict) -> set[str]:
+    references = snapshot_source_references(snapshot_value)
     return {str(reference.get("material_id")) for reference in references
             if isinstance(reference, dict) and reference.get("material_id")}
 
 
 def public_references(snapshot_value: dict, *, hidden: set[str]) -> list[dict]:
     """Projection that never returns controlled source text for a closed material."""
-    references = snapshot_value.get("source_references")
-    if not isinstance(references, list):
-        return []
+    references = snapshot_source_references(snapshot_value)
     projected = []
     for reference in references:
         if not isinstance(reference, dict):

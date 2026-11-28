@@ -484,6 +484,9 @@ class Gateway:
             if not run or run.status not in {"running", "awaiting_approval"} or run.cancel_requested:
                 raise AppError("run_unavailable", "Model calls require an active, uncancelled run.", 409)
             config = await provider_config(session)
+            confirmed_model = (run.input_data or {}).get("page_image_model") if purpose == PAGE_IMAGE_PURPOSE else None
+            if confirmed_model and confirmed_model != config.model:
+                raise AppError("PAGE_IMAGE_MODEL_CHANGED", "目标模型已变更，请重新确认页面图片。", 409)
             prepared, content = prepare_payload(payload, purpose, config)
             outbound, audit, payload_bytes, estimate, _image_count = _prepare_outbound_and_audit(
                 prepared, purpose, config

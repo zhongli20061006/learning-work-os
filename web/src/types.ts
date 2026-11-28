@@ -357,6 +357,7 @@ export interface PageImageAttachment {
   byte_size: number;
   detail: string;
   pixel_provenance: string;
+  delivery_status?: "pending" | "sent" | "not_sent" | "unknown";
   hidden?: boolean;
 }
 export interface PageImagePreflight {

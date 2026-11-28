@@ -152,7 +152,15 @@ async def test_b8_pdf_page_image_end_to_end_independent_budget_zero_base64_audit
                 "source_kind": "pdf_page",
                 "locator": json.dumps({"kind": "pdf_page", "page": 2}),
                 "detail": "high",
+                "expected_model": "deepseek-flash",
             }
+            wrong_model = await client.post(
+                f"/api/v1/spaces/{space['id']}/materials/{material['id']}/page-image/question",
+                data={**form_data, "expected_model": "deepseek-v4-flash"},
+                files={"image": ("page2.png", png, "image/png")}, headers=headers,
+            )
+            assert wrong_model.status_code == 409
+            assert wrong_model.json()["error"]["code"] == "PAGE_IMAGE_MODEL_CHANGED"
             asked = await client.post(
                 f"/api/v1/spaces/{space['id']}/materials/{material['id']}/page-image/question",
                 data=form_data,
@@ -165,6 +173,9 @@ async def test_b8_pdf_page_image_end_to_end_independent_budget_zero_base64_audit
             assert body["page_image"]["pixel_provenance"] == "client_rendered_pdf_page"
             assert body["page_image"]["image_sha256"] == hashlib.sha256(png).hexdigest()
             assert body["page_image"]["source_sha256"] == doc["source_sha256"]
+            assert body["message"]["page_image"]["delivery_status"] == "pending"
+            assert body["message"]["source_references"][0]["locator"]["page"] == 2
+            assert body["message"]["source_references"][0]["text_verified"] is False
             run_id = body["run"]["id"]
 
             replay = await client.post(
@@ -199,6 +210,8 @@ async def test_b8_pdf_page_image_end_to_end_independent_budget_zero_base64_audit
                 run.status = "running"
                 await db.commit()
             await handle_model(worker, run)
+            delivered = (await client.get(f"/api/v1/sessions/{sess['id']}/messages", headers=headers)).json()
+            assert delivered[0]["page_image"]["delivery_status"] == "sent"
 
             assert len(captured) == 1
             wire_user = captured[0]["input"][-1]
@@ -255,12 +268,56 @@ async def test_b8_pdf_page_image_end_to_end_independent_budget_zero_base64_audit
             assert len(captured) == 2
             assert expected_b64 not in json.dumps(captured[1])
             assert "input_image" not in json.dumps(captured[1])
+            assert '"page": 2' in captured[1]["input"][0]["content"]
 
             # 6. GET /usage exposes independent page_image_budget.
             usage_api = (await client.get("/api/v1/usage", headers=headers)).json()
             assert usage_api["page_image_budget"]["used_calls"] == 1
             assert usage_api["page_image_budget"]["used_tokens"] == 1320
             assert usage_api["page_image_budget"]["remaining_calls"] == 299
+
+
+@pytest.mark.asyncio
+async def test_page_image_projection_failure_and_hidden_discussion(tmp_path, monkeypatch):
+    from src.materials import page_images
+    from src.models import ContentLifecycle, MaterialPageImage
+
+    cfg = Settings(data_dir=tmp_path / "data")
+    app = create_app(cfg)
+    async with app.router.lifespan_context(app):
+        headers = {CONTROL_HEADER: app.state.control_capability}
+        async with AsyncClient(transport=ASGITransport(app=app, raise_app_exceptions=False), base_url="http://127.0.0.1") as client:
+            _, space, material, doc, discussion = await _setup_space_and_material(
+                client, headers, filename="geometry.png", content=_png_bytes(64, 48), mime="image/png"
+            )
+            resource = f"/api/v1/spaces/{space['id']}/materials/{material['id']}"
+            form = {
+                "session_id": discussion["id"], "expected_session_revision": str(discussion["revision"]),
+                "request_id": "projection-fails", "question": "这幅图画了什么？", "source_kind": "image_full",
+                "source_sha256": doc["source_sha256"],
+            }
+
+            async def fail_projection(*args):
+                raise RuntimeError("synthetic response projection failure")
+
+            with monkeypatch.context() as patch:
+                patch.setattr(page_images, "public_message", fail_projection)
+                failed = await client.post(f"{resource}/page-image/question", data=form, headers=headers)
+            assert failed.status_code == 500
+            async with app.state.db.session() as db:
+                assert await db.scalar(select(MaterialPageImage)) is None
+            assert not list(cfg.data_dir.glob("materials/*/page_images/*"))
+
+            response = await client.post(f"{resource}/page-image/question", data=form, headers=headers)
+            assert response.status_code == 201, response.text
+            attachment = response.json()["page_image"]["attachment_id"]
+            attachment_path = f"{resource}/page-images/{attachment}"
+            assert (await client.get(attachment_path, headers=headers)).status_code == 200
+            async with app.state.db.session() as db:
+                db.add(ContentLifecycle(kind="session", content_id=discussion["id"], state="redacted",
+                                        dependency_digest="a" * 64))
+                await db.commit()
+            assert (await client.get(attachment_path, headers=headers)).status_code == 410
 
 
 @pytest.mark.asyncio
@@ -380,6 +437,8 @@ async def test_b8_unsupported_model_budgets_limits_unknown_usage_and_material_cl
                 img_budget = await db.scalar(select(PageImageBudget))
                 assert img_budget.reserved_calls == 1
                 assert img_budget.reserved_tokens > 0
+            delivered = (await client.get(f"/api/v1/sessions/{sess['id']}/messages", headers=headers)).json()
+            assert delivered[0]["page_image"]["delivery_status"] == "unknown"
 
             # Second page-image request blocked by daily_page_image_call_limit = 1 (unknown_usage held the slot!).
             blocked_budget = await client.post(

@@ -6,7 +6,9 @@
 
 `POST /spaces/{id}/materials/{material_id}/page-image/question` 接收受限 `multipart/form-data`（单请求 ≤ 2 MiB，含 `session_id`、`expected_session_revision`、可选 `expected_activity_revision`、`request_id`、`question`、`source_sha256`、`source_kind=pdf_page|image_full|image_region`、`locator`、`detail=high|low` 及图片字节；`image_full` 省略上传时直接使用已核验原件字节）。服务端核验文件头（PNG/JPEG/WebP）、尺寸/体积、来源哈希与页/区域边界，检查视觉模型支持（不支持返回 `409 MODEL_VISION_UNSUPPORTED`）及独立图片预算（不足返回 `429`），同 `request_id` 幂等重放（异载荷 `409`），单事务写入用户消息、受控附件记录与 `ExecutionRun(kind="chat", input_data.gateway_purpose="chat_page_image")`。
 
-`GET /spaces/{id}/materials/{material_id}/page-images/{attachment_id}` 沿管理认证与资料活跃边界提供受控图像读取（`no-store`/`nosniff`）；资料删除后返回 `410`，消息投影隐藏受控图片元信息（`hidden=true`），已排队 Run 在出站前被 `410 CONTENT_LIFECYCLE_CLOSED` 阻断。`PUT /settings` 新增 `daily_page_image_token_limit`（默认 `1,000,000`）与 `daily_page_image_call_limit`（默认 `300`）；`GET /settings` 新增 `vision_supported`；`GET /usage` 新增 `page_image_budget`。
+`GET /spaces/{id}/materials/{material_id}/page-images/{attachment_id}` 沿管理认证、资料与所属讨论的生命周期边界提供受控图像读取（`no-store`/`nosniff`）。资料删除或讨论正文隐藏后返回 `410`。资料关闭时消息投影标记 `hidden=true`，已排队 Run 在出站前被 `410 CONTENT_LIFECYCLE_CLOSED` 阻断。`PUT /settings` 新增 `daily_page_image_token_limit`（默认 `1,000,000`）与 `daily_page_image_call_limit`（默认 `300`）；`GET /settings` 新增 `vision_supported`；`GET /usage` 新增 `page_image_budget`。
+
+发图表单可附确认卡展示的 `expected_model`。模型变化时要求重新确认，已排队请求也会对照提交时的模型。发图用户消息的 `page_image.delivery_status` 可为 `pending`、`sent`、`not_sent` 或 `unknown`，依据 Run 及供应商回执投影。未解析 PDF 允许绑定原件摘要与已核对页码的空文本引用。历史回查与后续引用规划复用该定位信息，后续文字轮不重复附送图片像素。
 
 ## B7 学习交接与跨版继续（2026-11-27）
 
