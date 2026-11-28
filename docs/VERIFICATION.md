@@ -1,5 +1,15 @@
 # Learning OS 验证与验收记录
 
+## B8 原长期验收库接入（2026-11-28，WAITING_FOR_USER_ACCEPTANCE）
+
+用户明确授权“直接改吧我一起看”，要求将原 18770 长期验收环境升级接入 B8，与 B7 一并体验验收。开发分支 `63f8bef` 保存 B8 源码、测试与相关合同文档。接入前核对原 18770 验收库待处理 Run 为 0，经受控接口 `POST /api/v1/runtime/shutdown`（202）优雅停机，正式库 `0015` 与长期验收库 `0025` 完整性及外键均正常。
+
+受保护备份位于 `E:\learning-os-protection\v033-b8-20261128-104739`，ACL 限定当前用户和 `SYSTEM`。内含 SQLite Backup API 一致性快照、79 个关联验收文件、旧 `web/dist` 及校验清单。先从备份恢复至隔离演练目录，核对 76 张旧表全部列与行及关联文件一致后，演练升至 `20261128_0026_page_images`；全部旧表数据一致、`provider_config` 写入默认 `1,000,000` / `300`、新增 `material_page_image` 与 `page_image_budget` 为空。随后原长期验收库通过同样校验并升级至 `0026`，同步 74 个已验证候选前端文件至 `web/dist`（资产先行，最后原子替换 `index.html`）。
+
+沿原 `scripts/start-v033.ps1` 入口核对 `-Check` 通过并启动 `18770` API/Worker（实例 `8f60dd5e63294405a737784f2acd776f`）。实测 `/api/v1/health` 200、匿名 `/api/v1/projects` 401、Worker 在线、`/api/v1/settings` 与 `/api/v1/usage` 正确返回 `deepseek-flash`、`vision_supported=true` 及 `1,000,000` tokens / `300` 次独立页面图片预算、既有 PDF 资料 `/page-image/preflight` 200、首页与 PDF worker `.mjs` 字节及 `text/javascript` MIME 均匹配。启动后核对 75 张非心跳旧业务表逐列逐行不变、21 个业务关联文件与浏览器控制凭据哈希不变、派生 FTS 索引 `quick_check=ok`、正式库 `0015` SHA-256 保持不变。Chromium 只读检查 `18770` 设置页「模型与 API」及首页通过（`1000000` / `300` 及「今日页面图片独立预算」可见，写请求尝试、页面异常与服务端 500 均为 0）。
+
+当前沿原 v0.3.3 桌面入口（`http://127.0.0.1:18770`）可一并体验 B7 与 B8；两者均保持 `WAITING_FOR_USER_ACCEPTANCE`。恢复旧版前须先保全接入后新增业务与费用，再按备份与源码匹配边界演练恢复。接入证据位于 `.task-temp/b8-20261128/` 的 `cutover-*.json`。
+
 ## B8 源码技术交付与有界合成试调（2026-11-28，WAITING_FOR_USER_ACCEPTANCE）
 
 用户确认 B8 产品与预算方案（独立页面图片每日上限 `1,000,000` tokens / `300` 次、阅读器一步式预览确认卡、支持 PDF 当前整页与图片整图/框选切换、仅本轮外发像素、允许纯合成图最多 3 次 / `<= $0.02` 有界试调），明确“迁入吧然后可以开始开工了”。本轮同步将 12 个 Codex Skill 迁入 `C:\Users\g\.gemini\config\plugins\codex-skills`（12/12 `SKILL.md` 及 `plugin.json` 校验通过，原 `~/.codex` 未改）。
