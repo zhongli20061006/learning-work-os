@@ -3,6 +3,7 @@ import type {
   Material,
   MemoryCandidate,
   MemoryEntry,
+  PageImageAttachment,
   Project,
   Proposal,
   Run,
@@ -119,6 +120,7 @@ export interface SessionMessage extends Entity {
   memory_coverage?: {status: "matched" | "no_match" | "no_valid_match" | "unavailable"; included_count: number};
   future_context?: {available: boolean; reason?: string | null};
   source_references?: SourceReference[];
+  page_image?: PageImageAttachment | null;
   session_id: string;
   seq: number;
   role: string;

@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { domainApi } from "./domainApi";
-import type { Draft, LearningNodeResource } from "./domainTypes";
-import type { Material, NodeMaterialLink } from "./types";
+import type { Draft, LearningNodeResource, SessionMessage } from "./domainTypes";
+import type { Material, NodeMaterialLink, Run } from "./types";
 import { humanError } from "./ui";
 import { MaterialLibraryPanel } from "./MaterialLibraryPanel";
 import type {ReadingLocator} from "./learning/resumeApi";
@@ -10,10 +10,11 @@ import type {ActivityTarget} from "./learning/activityApi";
 
 import { learningResourceTarget } from "./learningResources";
 
-export function NodeResourcePanel({nodeId, spaceId, selectedId, onSelect, onReferencesSaved, tutorSessionId, tutorBusy, managementOpen, onManagementOpenChange, focusReading, initialMaterialId, initialLocator, nodeTarget}: {
+export function NodeResourcePanel({nodeId, spaceId, selectedId, onSelect, onReferencesSaved, onPageImageSent, tutorSessionId, tutorBusy, managementOpen, onManagementOpenChange, focusReading, initialMaterialId, initialLocator, nodeTarget}: {
   nodeId: string; spaceId: string; selectedId: string; onSelect: (id: string) => void;
   tutorSessionId?: string; tutorBusy?: boolean; managementOpen: boolean; focusReading?: boolean; onManagementOpenChange: (open: boolean) => void;
   onReferencesSaved?: (sessionId: string, draft: Draft, focusTutor?: boolean) => void;
+  onPageImageSent?: (sessionId: string, result: {message: SessionMessage; run: Run | null}) => void;
   initialMaterialId?: string; initialLocator?: ReadingLocator; nodeTarget?: Extract<ActivityTarget, {kind: "node"}>;
 }) {
   const [showLink, setShowLink] = useState(false);
@@ -190,7 +191,7 @@ export function NodeResourcePanel({nodeId, spaceId, selectedId, onSelect, onRefe
         initialMaterialId={initialMaterialId} initialLocator={initialLocator} nodeTarget={nodeTarget}
         managementOpen={managementOpen} focusReading={focusReading} onManagementOpenChange={onManagementOpenChange}
         managementContent={management} onSelectMaterial={() => setShowLink(false)}
-        onReferencesSaved={onReferencesSaved} tutorSessionId={tutorSessionId} tutorBusy={tutorBusy} />
+        onReferencesSaved={onReferencesSaved} onPageImageSent={onPageImageSent} tutorSessionId={tutorSessionId} tutorBusy={tutorBusy} />
     </div>
 
     <p className="fine-print node-resource-footnote">链接保存于当前节点；上传文件属于当前 Space，关联关系见资料管理。跨域阅读位置与视频进度不自动同步，视频不自动播放。</p>

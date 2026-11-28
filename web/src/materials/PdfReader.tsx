@@ -3,11 +3,28 @@ import * as pdfjs from "pdfjs-dist";
 import type {PDFDocumentProxy, RenderTask} from "pdfjs-dist";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import {controlHeaders, materialOriginalUrl} from "../api";
+import type {PageImageCapture} from "./PageImageQuestion";
 import "./readers.css";
 
 const moduleWorkerUrl = new URL(workerUrl, window.location.href);
 moduleWorkerUrl.searchParams.set("module", "javascript-v1");
 pdfjs.GlobalWorkerOptions.workerSrc = moduleWorkerUrl.href;
+
+const MAX_PAGE_IMAGE_BYTES = 1024 * 1024;
+const MAX_PAGE_IMAGE_PIXELS = 4_000_000;
+const MAX_PAGE_IMAGE_EDGE = 2048;
+
+async function canvasToBoundedBlob(canvas: HTMLCanvasElement): Promise<Blob> {
+  const encode = (type: string, quality?: number) =>
+    new Promise<Blob | null>(resolve => canvas.toBlob(resolve, type, quality));
+  const png = await encode("image/png");
+  if (png && png.size <= MAX_PAGE_IMAGE_BYTES) return png;
+  for (const quality of [0.88, 0.75]) {
+    const jpeg = await encode("image/jpeg", quality);
+    if (jpeg && jpeg.size <= MAX_PAGE_IMAGE_BYTES) return jpeg;
+  }
+  throw new Error("此页图像在安全清晰度下超过 1,024 KiB 上限，密集扫描页暂不压缩成模糊图；请改用文字引用。");
+}
 
 export type PdfSelection = {page: number; quote: string};
 type ZoomMode = "width" | "page" | "manual";
@@ -16,10 +33,13 @@ type Position = {page: number; mode: ZoomMode; scale: number};
 const readingPositions = new Map<string, Position>();
 
 export function PdfReader({materialId, spaceId, title, onSelect, onAskTutor, askTutorDisabled = false,
+  onAskPageImage, askPageImageDisabled = false,
   initialPage, sourceSha = "", parseResultId = "", onNavigatePage}: {
   materialId: string; spaceId: string; title: string;
   onSelect?: (selection: PdfSelection | null) => void;
-  onAskTutor?: (selection: PdfSelection) => void; askTutorDisabled?: boolean; initialPage?: number;
+  onAskTutor?: (selection: PdfSelection) => void; askTutorDisabled?: boolean;
+  onAskPageImage?: (capture: PageImageCapture) => void; askPageImageDisabled?: boolean;
+  initialPage?: number;
   sourceSha?: string; parseResultId?: string;
   onNavigatePage?: (page: number) => void;
 }) {
@@ -30,6 +50,7 @@ export function PdfReader({materialId, spaceId, title, onSelect, onAskTutor, ask
   const [displayScale, setDisplayScale] = useState(1);
   const [size, setSize] = useState({width: 0, height: 0});
   const [loading, setLoading] = useState(true);
+  const [capturing, setCapturing] = useState(false);
   const [error, setError] = useState("");
   const [selectionError, setSelectionError] = useState("");
   const [selectedText, setSelectedText] = useState<PdfSelection>();
@@ -151,6 +172,38 @@ export function PdfReader({materialId, spaceId, title, onSelect, onAskTutor, ask
     if (total && next !== position.page) onNavigatePage?.(next);
   };
   const zoom = (scale: number) => {clearSelection(); setPosition(value => ({...value, mode: "manual", scale: Math.min(4, Math.max(.25, scale))}));};
+  const capturePageImage = async () => {
+    if (!document || !onAskPageImage || capturing) return;
+    setCapturing(true); setError("");
+    try {
+      const page = await document.getPage(position.page);
+      const natural = page.getViewport({scale: 1});
+      const edgeScale = MAX_PAGE_IMAGE_EDGE / Math.max(natural.width, natural.height);
+      const areaScale = Math.sqrt(MAX_PAGE_IMAGE_PIXELS / Math.max(1, natural.width * natural.height));
+      const scale = Math.min(2, edgeScale, areaScale);
+      const viewport = page.getViewport({scale});
+      const offscreen = window.document.createElement("canvas");
+      offscreen.width = Math.max(1, Math.ceil(viewport.width));
+      offscreen.height = Math.max(1, Math.ceil(viewport.height));
+      const context = offscreen.getContext("2d");
+      if (!context) throw new Error("浏览器无法创建 PDF 页面画布。");
+      await page.render({canvas: offscreen, canvasContext: context, viewport}).promise;
+      const blob = await canvasToBoundedBlob(offscreen);
+      onAskPageImage({
+        sourceKind: "pdf_page",
+        label: `第 ${position.page} / ${document.numPages} 页`,
+        blob,
+        width: offscreen.width,
+        height: offscreen.height,
+        scaled: scale < 2,
+        locator: {kind: "pdf_page", page: position.page},
+      });
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "无法生成本页图片预览；仍可继续本地阅读。");
+    } finally {
+      setCapturing(false);
+    }
+  };
   return <div className="pdf-reader" aria-label={"PDF 阅读器：" + title} data-zoom-mode={position.mode}>
     <div className="pdf-reader-toolbar">
       <button type="button" disabled={position.page <= 1} onClick={() => go(position.page - 1)}>上一页</button>
@@ -167,6 +220,8 @@ export function PdfReader({materialId, spaceId, title, onSelect, onAskTutor, ask
       <button type="button" aria-label="放大 PDF" disabled={displayScale >= 4} onClick={() => zoom(displayScale + .15)}>+</button>
       {onAskTutor && <button type="button" disabled={!selectedText || askTutorDisabled} onPointerDown={event => event.preventDefault()}
         onClick={() => selectedText && onAskTutor(selectedText)}>询问导师</button>}
+      {onAskPageImage && <button type="button" disabled={loading || !document || capturing || askPageImageDisabled}
+        onClick={() => void capturePageImage()}>{capturing ? "生成预览中…" : "发本页图提问"}</button>}
     </div>
     {error && <p className="error-text" role="alert">{error}</p>}
     {selectionError && <p className="error-text" role="alert">{selectionError}</p>}

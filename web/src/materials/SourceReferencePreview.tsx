@@ -28,6 +28,8 @@ export function SourceReferencePreview({reference, spaceId, onClose}: {reference
         if (reference.kind === "image_region") {
           const response = await api.materialOriginal(reference.material_id, spaceId);
           url = URL.createObjectURL(response.blob); if (alive) setImage(url);
+        } else if (reference.kind === "pdf_page" && !reference.parse_result_id) {
+          // Unparsed scanned PDFs can still jump back to their verified original page.
         } else {
           if (!reference.parse_result_id) throw new Error("缺少原始解析版本。");
           const result = await api.materialParseResult(reference.material_id, reference.parse_result_id, spaceId);

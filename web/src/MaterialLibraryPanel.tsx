@@ -6,12 +6,13 @@ import { domainApi } from "./domainApi";
 import {LearningActivityPanel} from "./learning/ActivityDiscussion";
 import type {ActivityTarget} from "./learning/activityApi";
 import {useLearningResumeWriter, type ReadingLocator} from "./learning/resumeApi";
-import type { Draft, Session } from "./domainTypes";
+import type { Draft, Session, SessionMessage } from "./domainTypes";
 import type { ImageRegion } from "./materials/ImageReader";
 import type { OfficeSelection } from "./materials/OfficeReader";
+import { PageImageQuestion, type PageImageCapture } from "./materials/PageImageQuestion";
 import type { PdfSelection } from "./materials/PdfReader";
 import { referenceInput } from "./materials/references";
-import type { Material, MaterialDocument, MaterialParseResult, SourceReferenceInput, UploadedMaterialFile } from "./types";
+import type { Material, MaterialDocument, MaterialParseResult, Run, SourceReferenceInput, UploadedMaterialFile } from "./types";
 import { humanError, time } from "./ui";
 import "./materialLibrary.css";
 
@@ -48,11 +49,12 @@ function parseStatusName(value: string) {
   } as Record<string, string>)[value] || value;
 }
 
-export function MaterialLibraryPanel({spaceId, compact = false, onReferencesSaved, tutorSessionId, tutorBusy = false,
+export function MaterialLibraryPanel({spaceId, compact = false, onReferencesSaved, onPageImageSent, tutorSessionId, tutorBusy = false,
   presentation = "default", managementOpen, onManagementOpenChange, managementContent, onSelectMaterial, focusReading = false,
   initialMaterialId, initialLocator, initialDiscussionSessionId, nodeTarget}: {
   spaceId: string; compact?: boolean; tutorSessionId?: string; tutorBusy?: boolean;
   onReferencesSaved?: (sessionId: string, draft: Draft, focusTutor?: boolean) => void;
+  onPageImageSent?: (sessionId: string, result: {message: SessionMessage; run: Run | null}) => void;
   presentation?: "default" | "workspace"; managementOpen?: boolean;
   onManagementOpenChange?: (open: boolean) => void; managementContent?: ReactNode;
   onSelectMaterial?: () => void; focusReading?: boolean;
@@ -77,8 +79,10 @@ export function MaterialLibraryPanel({spaceId, compact = false, onReferencesSave
   const [officeBody, setOfficeBody] = useState<Record<string, unknown>>();
   const [message, setMessage] = useState("");
   const [reference, setReference] = useState<PendingReference>();
+  const [pageImageCapture, setPageImageCapture] = useState<PageImageCapture>();
   const [materialTutorId, setMaterialTutorId] = useState<string>();
   const [referenceDraftUpdate, setReferenceDraftUpdate] = useState<{sessionId: string; draft: Draft; focusTutor?: boolean}>();
+  const [pageImageUpdate, setPageImageUpdate] = useState<{sessionId: string; message: SessionMessage; run: Run | null}>();
   const [sessions, setSessions] = useState<Session[]>([]);
   const [targetSession, setTargetSession] = useState("");
   const [writing, setWriting] = useState(false);
@@ -165,7 +169,7 @@ export function MaterialLibraryPanel({spaceId, compact = false, onReferencesSave
     const ticket = ++detailTicket.current;
     parseTicket.current += 1;
     setParsing(false); setRunStatus(""); setParseResult(undefined); setResultBody(undefined);
-    setReference(undefined); setWriteMessage("");
+    setReference(undefined); setPageImageCapture(undefined); setWriteMessage("");
     if (!selected) {
       setDocument(undefined); setFiles([]); setText("");
       return;
@@ -600,11 +604,12 @@ export function MaterialLibraryPanel({spaceId, compact = false, onReferencesSave
         {selected.lifecycle_state === "deleted" && <p className="notice">此资料已标记删除。原件、解析结果和节点链接审计保留；恢复前不读取正文。</p>}
         {selected.lifecycle_state !== "deleted" && document?.media_kind === "pdf" && <Suspense fallback={<p className="fine-print">正在加载 PDF 阅读器…</p>}>
           <PdfReader materialId={selected.id} spaceId={spaceId} title={selected.title} sourceSha={document.source_sha256} parseResultId={document.current_parse_result_id || ""} onSelect={buildReference} onAskTutor={askTutor} askTutorDisabled={writing || busy || tutorBusy}
+            onAskPageImage={setPageImageCapture} askPageImageDisabled={writing || busy || tutorBusy}
             initialPage={restoredLocator?.kind === "pdf_page" ? restoredLocator.page : undefined}
             onNavigatePage={page => rememberPosition({kind: "pdf_page", page})} />
         </Suspense>}
         {selected.lifecycle_state !== "deleted" && document?.media_kind === "image" && <Suspense fallback={<p className="fine-print">正在加载图片阅读器…</p>}>
-          <ImageReader materialId={selected.id} spaceId={spaceId} title={selected.title} onSelect={buildReference} />
+          <ImageReader materialId={selected.id} spaceId={spaceId} title={selected.title} onSelect={buildReference} onAskPageImage={setPageImageCapture} askPageImageDisabled={writing || busy || tutorBusy} />
         </Suspense>}
         {text && <pre ref={textPreview} className="material-library-text" aria-label="资料文本预览">{text}</pre>}
         {document?.media_kind === "directory" && !text && <p className="muted">目录已保存；其中没有可内嵌的文本文件。</p>}
@@ -615,7 +620,24 @@ export function MaterialLibraryPanel({spaceId, compact = false, onReferencesSave
             ? "原阅读位置尚未绑定解析结果，请明确选择此资料的当前版本或重新解析。"
             : "Office 原件已保存；解析完成后可在此阅读和引用正文。"}</p>)}
       </div>
-      {document?.media_kind === "image" && <p className="fine-print">图片引用只发送位置与尺寸，不发送图片或裁剪图。</p>}
+      {document?.media_kind === "image" && <p className="fine-print">「引用到讨论」只发送位置与尺寸；如需发送图像像素提问，请点击「发本页图提问」预览并确认。</p>}
+      {pageImageCapture && selected && document && selected.lifecycle_state !== "deleted" && (
+        <PageImageQuestion
+          spaceId={spaceId}
+          materialId={selected.id}
+          materialTitle={selected.title}
+          sourceSha={document.source_sha256}
+          parseResultId={document.current_parse_result_id || null}
+          capture={pageImageCapture}
+          targetSessionId={tutorSessionId || materialTutorId}
+          onClose={() => setPageImageCapture(undefined)}
+          onSubmitted={(sessionId, result) => {
+            onPageImageSent?.(sessionId, {message: result.message, run: result.run});
+            setPageImageUpdate({sessionId, message: result.message, run: result.run});
+            setPageImageCapture(undefined);
+          }}
+        />
+      )}
       {reference && <section ref={referencePanel} className="source-picker" aria-label="引用到讨论">
         <div className="source-picker-heading"><strong>已选资料引用</strong><button type="button" onClick={() => setReference(undefined)}>移除</button></div>
         <div className="source-picker-chip"><code>{selected.title} · {reference.label}</code>{reference.input.quote && <small>选文将在服务端与冻结结果核对</small>}</div>
@@ -627,7 +649,7 @@ export function MaterialLibraryPanel({spaceId, compact = false, onReferencesSave
         {!sessions.length && <p className="fine-print">没有可用讨论时，请从原讨论入口手动开始或选择一个已有讨论，再回来引用；引用本身不会创建或恢复会话。</p>}
       </section>}
       {writeMessage && <p className="notice" role="status">{writeMessage}</p>}
-      {!compact && selected.lifecycle_state !== "deleted" && <LearningActivityPanel key={selected.id} spaceId={spaceId} target={{kind: "material", material_id: selected.id}} title={`${selected.title} · 阅读讨论`} selectedSessionId={initialDiscussionSessionId} onWritableSession={setMaterialTutorId} referenceDraftUpdate={referenceDraftUpdate} />}
+      {!compact && selected.lifecycle_state !== "deleted" && <LearningActivityPanel key={selected.id} spaceId={spaceId} target={{kind: "material", material_id: selected.id}} title={`${selected.title} · 阅读讨论`} selectedSessionId={initialDiscussionSessionId} onWritableSession={setMaterialTutorId} referenceDraftUpdate={referenceDraftUpdate} pageImageUpdate={pageImageUpdate} />}
     </div>}
   </section>;
 }

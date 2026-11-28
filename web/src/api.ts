@@ -15,6 +15,8 @@ import type {
   MemoryCandidateInput,
   MemoryWriteMeta,
   Overview,
+  PageImageAttachment,
+  PageImagePreflight,
   Project,
   Proposal,
   Roadmap,
@@ -383,6 +385,30 @@ export const api = {
     request<{ link_id: string; material_id: string; unlinked: boolean; replayed: boolean }>(
       `/nodes/${id(nodeId)}/materials/${id(linkId)}/unlink`, "POST", data,
     ),
+  pageImagePreflight: (
+    spaceId: string,
+    materialId: string,
+    params?: { page?: number; parse_result_id?: string },
+    signal?: AbortSignal,
+  ) => {
+    const query = new URLSearchParams();
+    if (params?.page !== undefined) query.set("page", String(params.page));
+    if (params?.parse_result_id) query.set("parse_result_id", params.parse_result_id);
+    const suffix = query.toString() ? `?${query.toString()}` : "";
+    return request<PageImagePreflight>(
+      `/spaces/${id(spaceId)}/materials/${id(materialId)}/page-image/preflight${suffix}`,
+      "GET",
+      undefined,
+      signal,
+    );
+  },
+  askPageImageQuestion: (spaceId: string, materialId: string, data: FormData) =>
+    requestForm<{
+      message: import("./domainTypes").SessionMessage;
+      run: Run | null;
+      page_image: PageImageAttachment | null;
+      replayed: boolean;
+    }>(`/spaces/${id(spaceId)}/materials/${id(materialId)}/page-image/question`, data),
 };
 
 // Parse persisted SSE events with an abortable same-origin fetch. Event names and

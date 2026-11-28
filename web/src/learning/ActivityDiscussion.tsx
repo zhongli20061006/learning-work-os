@@ -39,6 +39,7 @@ export function LearningActivityPanel({spaceId, target, selectedSessionId, onSes
   spaceId: string; target: ActivityTarget; title: string; watchRun?: (run: Run | string) => void;
   onWritableSession?: (sessionId?: string) => void;
   referenceDraftUpdate?: {sessionId: string; draft: Draft; focusTutor?: boolean};
+  pageImageUpdate?: {sessionId: string; message: SessionMessage; run: Run | null};
   practice?: boolean;
   selectedSessionId?: string;
   onSessionChange?: (sessionId: string) => void;
@@ -66,11 +67,12 @@ export function LearningActivityPanel({spaceId, target, selectedSessionId, onSes
   return <ActivityDiscussion {...props} spaceId={spaceId} activity={activity}
     nodeTarget={target.kind === "node" ? target : undefined} enableHandoff={enableHandoff} />;
 }
-export function ActivityDiscussion({activity, spaceId, title, watchRun, onWritableSession, referenceDraftUpdate, leaveGuard, practice = false,
+export function ActivityDiscussion({activity, spaceId, title, watchRun, onWritableSession, referenceDraftUpdate, pageImageUpdate, leaveGuard, practice = false,
   nodeTarget, enableHandoff, onHandoffSession}: {
   activity: ActivityController; spaceId: string; title: string; watchRun?: (run: Run | string) => void;
   onWritableSession?: (sessionId?: string) => void; practice?: boolean;
   referenceDraftUpdate?: {sessionId: string; draft: Draft; focusTutor?: boolean};
+  pageImageUpdate?: {sessionId: string; message: SessionMessage; run: Run | null};
   leaveGuard?: {current: () => boolean};
   nodeTarget?: HandoffTarget;
   enableHandoff?: boolean;
@@ -122,6 +124,11 @@ export function ActivityDiscussion({activity, spaceId, title, watchRun, onWritab
     void read(true); const timer = window.setInterval(() => {void read(); void activity.refresh().catch(() => undefined);}, 1800);
     return () => {alive = false; epoch.current++; window.clearInterval(timer);};
   }, [sessionId]);
+  useEffect(() => {
+    if (!pageImageUpdate || pageImageUpdate.sessionId !== sessionId) return;
+    setMessages(rows => rows.some(item => item.id === pageImageUpdate.message.id) ? rows : [...rows, pageImageUpdate.message]);
+    if (pageImageUpdate.run) watchRun?.(pageImageUpdate.run);
+  }, [pageImageUpdate, sessionId]);
   useEffect(() => {
     if (referenceDraftUpdate?.sessionId !== sessionId || !draft) return;
     const next = referenceDraftUpdate.draft;
@@ -205,6 +212,13 @@ export function ActivityDiscussion({activity, spaceId, title, watchRun, onWritab
     <div className="domain-messages" aria-live="polite">{messages.filter(message => !historicalNode ||
       matchesNodeTarget(message.context_snapshot?.focus, historicalNode)).map(message => <article key={message.id} className={`domain-message message-${message.role}`} data-message-id={message.id}>
       <div className="domain-message-meta"><strong>{message.role === "user" ? "你" : "AI 导师"}</strong><small>{time(message.created_at)}</small></div>
+      {message.page_image && <div className="page-image-badge">
+        <strong>已发送页面图片</strong>
+        <span>{message.page_image.material_title} · {message.page_image.source_kind === "pdf_page"
+          ? `第 ${String(message.page_image.locator.page)} 页`
+          : message.page_image.source_kind === "image_region" ? "框选区域" : "整张图片"} · {message.page_image.width}×{message.page_image.height}</span>
+        {message.page_image.hidden && <span>· 来源已关闭</span>}
+      </div>}
       {message.role === "assistant" ? <Markdown>{message.content}</Markdown> : <p className="pre-wrap">{message.content}</p>}
       <ReferenceChips references={message.source_references || []} spaceId={spaceId} />
       {message.role === "user" && message.memory_coverage && <p className="fine-print">{

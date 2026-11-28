@@ -11,8 +11,14 @@ from starlette.concurrency import run_in_threadpool
 from src.dependencies import SessionDep
 from src.errors import AppError
 from src.model_gateway.secrets import SecretStore, masked_key
-from src.model_gateway.service import Gateway, budget_day, credential_run, provider_config
-from src.models import Budget, UsageRecord
+from src.model_gateway.service import (
+    Gateway,
+    budget_day,
+    credential_run,
+    model_vision_capability,
+    provider_config,
+)
+from src.models import Budget, PageImageBudget, UsageRecord
 from src.serialization import serialize
 
 router = APIRouter()
@@ -24,6 +30,8 @@ class SettingsUpdate(BaseModel):
     daily_token_limit: int | None = Field(default=None, ge=1, le=1_000_000_000)
     run_token_limit: int | None = Field(default=None, ge=1, le=100_000_000)
     max_output_tokens: int | None = Field(default=None, ge=1, le=32768)
+    daily_page_image_token_limit: int | None = Field(default=None, ge=1, le=1_000_000_000)
+    daily_page_image_call_limit: int | None = Field(default=None, ge=1, le=10_000)
     input_price: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     cached_price: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     output_price: float | None = Field(default=None, ge=0, allow_inf_nan=False)
@@ -49,6 +57,7 @@ async def settings_view(session, configuration) -> dict:
         api_key_source="environment" if configuration.deepseek_api_key else "encrypted_store",
         price_unit="per_million_tokens",
         currency="configured",
+        vision_supported=model_vision_capability(config.model) is not None,
     )
     return result
 
@@ -68,7 +77,14 @@ async def put_settings(body: SettingsUpdate, request: Request, session: SessionD
     update_key = "api_key" in changes
     new_key = changes.pop("api_key", None)
     for key, value in changes.items():
-        if value is None and key in {"model", "daily_token_limit", "run_token_limit", "max_output_tokens"}:
+        if value is None and key in {
+            "model",
+            "daily_token_limit",
+            "run_token_limit",
+            "max_output_tokens",
+            "daily_page_image_token_limit",
+            "daily_page_image_call_limit",
+        }:
             raise AppError("invalid_settings", f"{key} cannot be null.")
         setattr(config, key, value)
     if config.max_output_tokens > config.run_token_limit:
@@ -90,7 +106,10 @@ async def put_settings(body: SettingsUpdate, request: Request, session: SessionD
 @router.get("/usage")
 async def get_usage(session: SessionDep):
     records = list(await session.scalars(select(UsageRecord).order_by(UsageRecord.created_at.desc())))
-    budget = await session.scalar(select(Budget).where(Budget.day == budget_day()))
+    day = budget_day()
+    budget = await session.scalar(select(Budget).where(Budget.day == day))
+    image_budget = await session.scalar(select(PageImageBudget).where(PageImageBudget.day == day))
+    config = await provider_config(session)
     # History is persisted for replay but is not exposed through billing APIs.
     public_records = [
         {
@@ -115,12 +134,27 @@ async def get_usage(session: SessionDep):
         "known_cost": sum(r.cost for r in records if r.cost is not None),
         "unknown_cost_records": sum(r.cost is None for r in records),
     }
+    used_img_tokens = image_budget.used_tokens if image_budget else 0
+    reserved_img_tokens = image_budget.reserved_tokens if image_budget else 0
+    used_img_calls = image_budget.used_calls if image_budget else 0
+    reserved_img_calls = image_budget.reserved_calls if image_budget else 0
     return {
         "totals": totals,
         "records": public_records,
         "budget": serialize(budget)
         if budget
-        else {"day": budget_day(), "used_tokens": 0, "reserved_tokens": 0},
+        else {"day": day, "used_tokens": 0, "reserved_tokens": 0},
+        "page_image_budget": {
+            "day": image_budget.day if image_budget else day,
+            "token_limit": config.daily_page_image_token_limit,
+            "used_tokens": used_img_tokens,
+            "reserved_tokens": reserved_img_tokens,
+            "remaining_tokens": max(0, config.daily_page_image_token_limit - used_img_tokens - reserved_img_tokens),
+            "call_limit": config.daily_page_image_call_limit,
+            "used_calls": used_img_calls,
+            "reserved_calls": reserved_img_calls,
+            "remaining_calls": max(0, config.daily_page_image_call_limit - used_img_calls - reserved_img_calls),
+        },
     }
 
 

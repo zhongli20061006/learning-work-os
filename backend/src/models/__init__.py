@@ -2,6 +2,7 @@
 
 from .ai import AgentDefinition as AgentDefinition
 from .ai import Budget as Budget
+from .ai import PageImageBudget as PageImageBudget
 from .ai import PromptVersion as PromptVersion
 from .ai import ProviderConfig as ProviderConfig
 from .ai import UsageRecord as UsageRecord
@@ -50,6 +51,7 @@ from .memory import MemoryAuditEvent as MemoryAuditEvent
 from .memory import MemoryCandidate as MemoryCandidate
 from .memory import MemoryEntry as MemoryEntry
 from .memory import MemoryOperationRequest as MemoryOperationRequest
+from .page_images import MaterialPageImage as MaterialPageImage
 from .practices import Practice as Practice
 from .practices import PracticeAttempt as PracticeAttempt
 from .practices import PracticeCodingConfig as PracticeCodingConfig

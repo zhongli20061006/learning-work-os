@@ -26,6 +26,8 @@ class ProviderConfig(Entity, Base):
     daily_token_limit: Mapped[int] = mapped_column(Integer, default=1000000)
     run_token_limit: Mapped[int] = mapped_column(Integer, default=100000)
     max_output_tokens: Mapped[int] = mapped_column(Integer, default=4096)
+    daily_page_image_token_limit: Mapped[int] = mapped_column(Integer, default=1000000)
+    daily_page_image_call_limit: Mapped[int] = mapped_column(Integer, default=300)
     input_price: Mapped[float | None] = mapped_column(Float, nullable=True)
     cached_price: Mapped[float | None] = mapped_column(Float, nullable=True)
     output_price: Mapped[float | None] = mapped_column(Float, nullable=True)
@@ -65,3 +67,12 @@ class Budget(Entity, Base):
     day: Mapped[str] = mapped_column(String, unique=True)
     used_tokens: Mapped[int] = mapped_column(Integer, default=0)
     reserved_tokens: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class PageImageBudget(Entity, Base):
+    __tablename__ = "page_image_budget"
+    day: Mapped[str] = mapped_column(String, unique=True)
+    used_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    reserved_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    used_calls: Mapped[int] = mapped_column(Integer, default=0)
+    reserved_calls: Mapped[int] = mapped_column(Integer, default=0)

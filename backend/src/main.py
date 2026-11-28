@@ -101,6 +101,7 @@ def create_app(configuration: Settings | None = None, database: Database | None 
     from src.identity.router import router as identity_router
     from src.learning.router import router as learning_router
     from src.materials.b2_router import router as materials_b2_router
+    from src.materials.page_images import router as page_images_router
     from src.materials.router import router as materials_router
     from src.memory.router import router as memory_router
     from src.model_gateway.router import router as gateway_router
@@ -113,8 +114,8 @@ def create_app(configuration: Settings | None = None, database: Database | None 
     from src.work.router import router as work_router
 
     for router in (identity_router, history_router, projects_router, spaces_router, sessions_router, learning_router,
-                   practices_router, materials_router, materials_b2_router, memory_router, work_router, navigator_router,
-                   runtime_router, gateway_router, content_sharing_router):
+                   practices_router, materials_router, materials_b2_router, page_images_router, memory_router,
+                   work_router, navigator_router, runtime_router, gateway_router, content_sharing_router):
         app.include_router(router, prefix="/api/v1")
 
     web_dist = ROOT / "web" / "dist"

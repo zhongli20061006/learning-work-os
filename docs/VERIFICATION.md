@@ -1,5 +1,27 @@
 # Learning OS 验证与验收记录
 
+## B8 源码技术交付与有界合成试调（2026-11-28，WAITING_FOR_USER_ACCEPTANCE）
+
+用户确认 B8 产品与预算方案（独立页面图片每日上限 `1,000,000` tokens / `300` 次、阅读器一步式预览确认卡、支持 PDF 当前整页与图片整图/框选切换、仅本轮外发像素、允许纯合成图最多 3 次 / `<= $0.02` 有界试调），明确“迁入吧然后可以开始开工了”。本轮同步将 12 个 Codex Skill 迁入 `C:\Users\g\.gemini\config\plugins\codex-skills`（12/12 `SKILL.md` 及 `plugin.json` 校验通过，原 `~/.codex` 未改）。
+
+**源码与架构增量。** 冻结迁移 `20261128_0026_page_images` 新增 `material_page_image` 与独立 `page_image_budget` 表（原 `budget` 表结构保持不变），并在 `provider_config` 增加 `daily_page_image_token_limit`（默认 `1,000,000`）与 `daily_page_image_call_limit`（默认 `300`），含数据存在时拒绝有损降级守卫 `PAGE_IMAGE_DOWNGRADE_LOSS`。后端新增 `materials/page_images.py`（预检、受控上传与受控读取）、扩展 `model_gateway/service.py`（`VISION_MODELS` 白名单、`chat_page_image` 专用通道、出站/审计负载分离、完整请求 `2,000,000` 字节上限、独立预算预留/结算/保留 `unknown_usage`）、`security.py`（`data:image/...;base64,...` 脱敏）、`agents/chat_context.py` 与 `agents/dependencies.py`（仅触发轮外发像素、出站前复核来源生命周期与文件双哈希）。前端新增 `PageImageQuestion.tsx`、更新 `PdfReader` / `ImageReader` / `MaterialLibraryPanel` / `NodeResourcePanel` / `LearningNode` / `ActivityDiscussion` / `SourceReferencePreview` / `Settings`。
+
+**隔离自动化验证。**
+- 迁移套件（`test_b8_page_image_migration.py`、`test_domain_migrations.py`、`test_b7_handoff_migration.py`、`test_b6_resume_migration.py`）：**39 passed**，覆盖 0025→0026 升级、旧表行与 `budget` 列保留、空库可降级及含图片事实时拒绝降级。
+- B8 专项后端套件（`test_b8_page_image_migration.py`、`test_learning_page_images.py`）：**4 passed / 4.75s**，覆盖 PDF 整页/未解析扫描 PDF/图片整图与框选校验、幂等重放与冲突、不支持模型 `409 MODEL_VISION_UNSUPPORTED`、伪造 PNG 与越界裁切拒绝、~720 KiB 大图按图像 token 计量且不扣普通文本 `Budget`、完整 JSON `> 2,000,000` 字节 `413` 拒绝、普通聊天夹带 Base64 不绕过文本预算、`unknown_usage` 保留独立图片配额、材料关闭后出站前 `410 CONTENT_LIFECYCLE_CLOSED` 阻断与消息隐藏、以及 `UsageRecord`/`ContextSnapshot`/`RunEvent`/`ArtifactVersion`/日志零 Base64。
+- 关联后端回归（15 个测试文件）：总计 **215 passed** + 修正后 B8 大图用例 **1 passed**（相关 B8/迁移/网关/资料/引用/活动/交接/转移全部通过）；另观察到 3 项既有非 B8 历史失败（未改动源码或断言）：`test_lifecycle.py::test_session_detail_cannot_reveal_run_from_deleted_material`（既知 B5/历史读取合同冲突，200 vs 410）及 `test_runtime_handlers.py` 中 2 项 2026-10-15 旧用例（早于 B5 `context_egress_started` 事件与冻结历史上下文合同）。
+- TypeScript 与构建：`tsc --noEmit --incremental false` 退出 0；隔离生产构建输出至 `.task-temp/b8-20261128/web-candidate` 退出 0（402 modules，2.58s），未改写 `web/dist`。
+- 隔离浏览器回归（Playwright + 独立临时后端/Vite，`v033-b8-page-image.spec.ts` + `v033-b7-handoff.spec.ts`）：**6 passed / 13.2s**。覆盖图片预览与模型/额度展示、框选/整图切换、网络中止后同 `request_id` 幂等重试并显示「已发送页面图片」标识、不支持模型禁用发送且取消不中断本地阅读、以及设置页默认 `1,000,000` / `300` 独立预算展示与保存。初轮捕获 `PageImageQuestion` 预检字段与 `SettingsView` 汇总 mock 差异，修正后全绿。
+- Ruff：本机 `.venv` 仍缺失 `ruff` 可执行文件（`RuffNotFound`），本轮未获得 Ruff 结果。
+
+**有界真实模型合成试调（`.task-temp/b8-20261128/poc-result.json`）。** 使用程序生成的 400×240 纯合成几何 PNG（左红正方形、右蓝圆形，1,945 字节，零用户资料）与隔离临时库调用真实 `https://api.deepseek.com/responses`（`deepseek-flash`）：
+- 全程共发出 3 次真实请求（均在批准的 ≤ 3 次上限内）：第 1 次试调因脚本解析 SSE 块方式缺陷中断，顺带实证 `Gateway` 在异常中断时正确保留 `PageImageBudget` 预留且不泄露 Base64；修正解析后完成 2 次完整结算调用：
+  - `detail="low"`：`settled`，`input_tokens=408`（`cached=256`），`output_tokens=49`，按峰值单价保守估算 `$0.000181`。
+  - `detail="high"`：`settled`，`input_tokens=408`（`cached=256`），`output_tokens=107`，按峰值单价保守估算 `$0.000251`，模型准确回答“图片左侧是红色的正方形，右侧是蓝色的圆形。”
+- 合计估算峰值成本约 `$0.000432`（远低于 `$0.02` 上限）；对临时 SQLite 数据库原字节扫描确认 `zero_base64_in_db=true`，`page_image_budget` 独立计数 `used_calls=2, used_tokens=972`。
+
+**未触碰与停止边界。** 原长期验收库 `0025`、正式库 `0015`、运行中的 `18770` 入口、`web/dist` 及工作树既有两张设计图未暂存删除均保持原状；未回写 B7 验收状态。B8 源码与文档保存为开发分支本地检查点，当前状态 `WAITING_FOR_USER_ACCEPTANCE`；持久化验收库 `0025→0026` 升级同步、真实个人文档体验、合并 `main` 或进入 B9 均待对应明确授权。
+
 ## B7 原长期验收库接入（2026-11-27，WAITING_FOR_USER_ACCEPTANCE）
 
 用户明确要求“提交，更新验收库库”。开发分支 `42c67c7` 保存 B7 源码、测试与相关文档。接入前核对原18770实例已停止、正式0015与长期验收0024的完整性及外键均正常，原验收库待处理 Run 为0。

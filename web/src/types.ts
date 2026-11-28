@@ -316,6 +316,9 @@ export interface Settings {
   daily_token_limit: number;
   run_token_limit: number;
   max_output_tokens: number;
+  daily_page_image_token_limit?: number;
+  daily_page_image_call_limit?: number;
+  vision_supported?: boolean;
   input_price: number | null;
   cached_price: number | null;
   output_price: number | null;
@@ -326,6 +329,56 @@ export interface Settings {
   api_key_set?: boolean;
   api_key_masked?: string;
   has_api_key?: boolean;
+}
+export interface PageImageBudget {
+  day: string;
+  token_limit: number;
+  used_tokens: number;
+  reserved_tokens: number;
+  remaining_tokens: number;
+  call_limit: number;
+  used_calls: number;
+  reserved_calls: number;
+  remaining_calls: number;
+  run_token_limit?: number;
+}
+export interface PageImageAttachment {
+  attachment_id: string;
+  material_id: string;
+  material_title: string;
+  source_kind: "pdf_page" | "image_full" | "image_region";
+  locator: Record<string, unknown>;
+  source_sha256: string;
+  parse_result_id: string | null;
+  image_sha256: string;
+  mime_type: string;
+  width: number;
+  height: number;
+  byte_size: number;
+  detail: string;
+  pixel_provenance: string;
+  hidden?: boolean;
+}
+export interface PageImagePreflight {
+  model: string;
+  vision_supported: boolean;
+  supported_details: string[];
+  limits: {
+    max_image_bytes: number;
+    max_image_pixels: number;
+    max_payload_bytes: number;
+    reserved_image_tokens: number | null;
+    max_image_tokens: number | null;
+  };
+  budget: PageImageBudget;
+  material: {
+    id: string;
+    title: string;
+    media_kind: string;
+    source_sha256: string;
+    parse_result_id: string | null;
+    page_count: number | null;
+  };
 }
 export interface UsageRecord extends Entity {
   model: string;
@@ -342,6 +395,7 @@ export interface Usage {
   totals: Record<string, number | null>;
   records: UsageRecord[];
   budget: Record<string, number | string>;
+  page_image_budget?: PageImageBudget;
 }
 export interface RuntimeStatus {
   available?: boolean;

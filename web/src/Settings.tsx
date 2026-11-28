@@ -116,6 +116,8 @@ export function SettingsView({
                   daily_token_limit: settings.daily_token_limit,
                   run_token_limit: settings.run_token_limit,
                   max_output_tokens: settings.max_output_tokens,
+                  daily_page_image_token_limit: settings.daily_page_image_token_limit,
+                  daily_page_image_call_limit: settings.daily_page_image_call_limit,
                   input_price: settings.input_price,
                   cached_price: settings.cached_price,
                   output_price: settings.output_price,
@@ -149,7 +151,14 @@ export function SettingsView({
                   placeholder={configured ? "留空保留已有密钥" : "输入 API Key"}
                 />
               </Field>
-              <Field label="模型名称" hint="填写 DeepSeek 当前支持的模型标识。">
+              <Field
+                label="模型名称"
+                hint={
+                  settings.vision_supported === false
+                    ? "填写 DeepSeek 模型标识；当前模型未核实支持页面图片输入（支持视觉模型如 deepseek-flash）。"
+                    : "填写 DeepSeek 当前支持的模型标识（deepseek-flash 已核实支持页面图片输入）。"
+                }
+              >
                 <input
                   required
                   value={settings.model}
@@ -164,6 +173,8 @@ export function SettingsView({
                     "daily_token_limit",
                     "run_token_limit",
                     "max_output_tokens",
+                    "daily_page_image_token_limit",
+                    "daily_page_image_call_limit",
                   ] as const
                 ).map((key) => (
                   <Field
@@ -173,6 +184,8 @@ export function SettingsView({
                         daily_token_limit: "每日 Token 上限",
                         run_token_limit: "单次 Token 上限",
                         max_output_tokens: "最大输出 Token",
+                        daily_page_image_token_limit: "每日页面图片 Token 上限",
+                        daily_page_image_call_limit: "每日页面图片次数上限",
                       }[key]
                     }
                   >
@@ -184,11 +197,20 @@ export function SettingsView({
                       max={
                         key === "max_output_tokens"
                           ? 32768
-                          : key === "run_token_limit"
-                            ? 100000000
-                            : 1000000000
+                          : key === "daily_page_image_call_limit"
+                            ? 10000
+                            : key === "run_token_limit"
+                              ? 100000000
+                              : 1000000000
                       }
-                      value={settings[key]}
+                      value={
+                        settings[key] ??
+                        (key === "daily_page_image_token_limit"
+                          ? 1000000
+                          : key === "daily_page_image_call_limit"
+                            ? 300
+                            : 0)
+                      }
                       onChange={(event) =>
                         setSettings({
                           ...settings,
@@ -320,6 +342,31 @@ export function SettingsView({
                 <p className="fine-print">
                   每日上限 {settings.daily_token_limit.toLocaleString()}
                   。尚未结算的调用保留预算；未知用量不会被当作零费用。
+                </p>
+              </Panel>
+            )}
+            {usage?.page_image_budget && (
+              <Panel title="今日页面图片独立预算">
+                <span className="eyebrow">
+                  {String(usage.page_image_budget.day || "Asia/Shanghai")}
+                </span>
+                <div className="budget-values">
+                  <div>
+                    <strong>
+                      {usage.page_image_budget.used_calls} / {usage.page_image_budget.call_limit}
+                    </strong>
+                    <span>已用次数（预留 {usage.page_image_budget.reserved_calls}）</span>
+                  </div>
+                  <div>
+                    <strong>
+                      {usage.page_image_budget.used_tokens.toLocaleString()}
+                    </strong>
+                    <span>已用图片 Token（预留 {usage.page_image_budget.reserved_tokens.toLocaleString()}）</span>
+                  </div>
+                </div>
+                <p className="fine-print">
+                  页面图片独立上限 {usage.page_image_budget.token_limit.toLocaleString()} tokens /{" "}
+                  {usage.page_image_budget.call_limit} 次，不挤占普通文字对话额度。
                 </p>
               </Panel>
             )}

@@ -1,5 +1,9 @@
 # Learning OS Technical Architecture v0.3
 
+## B8 页面图片提问与脱敏审计责任（2026-11-28）
+
+`materials/page_images.py` 唯一持有页面图片预检、受控上传校验（文件头、像素/字节上限、PDF 页界与图片区域边界）、受控磁盘落盘与受控读取。`agents/chat_context.py` 仅在触发轮组装 Responses API `input_image` 块，并附内部 `_audit` 元信息；后续轮次只延续已核验定位与文字上下文。`agents/dependencies.py` 与 `lifecycle/access.py` 在排队、Worker 与出站前复核来源生命周期及文件双哈希，材料删除后立即阻止未外发请求并隐藏历史展示。`model_gateway/service.py` 在 `chat_page_image` 专用通道中拆分 wire 负载与去 Base64 的审计负载，剥离 `_audit`、校验 `VISION_MODELS` 白名单与完整请求 `<= 2,000,000` 字节硬上限，并在 `page_image_budget` 中独立预留、结算及保留 `unknown_usage`；`security.redact_text` 同步脱敏 `data:image/...;base64,...`。前端由 `PageImageQuestion` 与现有 `PdfReader`/`ImageReader`/`MaterialLibraryPanel`/`ActivityDiscussion`/`Settings` 协作完成预览、幂等提交与预算管理。
+
 ## B7 学习交接责任（2026-11-27）
 
 学习域解析并核验所选来源，沿现有 Run、Worker、Gateway 和用量记录生成一次带出处的小结。预览后的发起、Worker 输入、出站和采用均重新核验，确认后的模型上下文按原来源核验。派生消息、Run 正文与成果读取沿生命周期边界保护。确认采用复用活动新轮事务。同能力迁移由活动模块统一处理旧指针、绑定、目标指针、续学和请求回执，历史消费精确版本快照。

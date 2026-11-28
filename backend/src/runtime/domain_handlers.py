@@ -436,10 +436,13 @@ async def _save_artifact(session, run, kind: str, title: str, content: str, visi
 async def handle_model(worker, run: ExecutionRun) -> None:
     gateway = worker.gateway or Gateway(worker.db, configuration=worker.settings)
     payload = await model_input(worker, run)
+    purpose = run.kind
+    if run.kind == "chat" and (run.input_data or {}).get("gateway_purpose") == "chat_page_image":
+        purpose = "chat_page_image"
     if run.kind in {"exercise_generate", "graph_generate", "mastery_assess", "navigator", "proposal"}:
         payload.update(reasoning={"effort": "low"}, max_output_tokens=4096)
     result = None
-    async for block in gateway.stream(run.id, run.kind, payload, request_id="run:" + run.id):
+    async for block in gateway.stream(run.id, purpose, payload, request_id="run:" + run.id):
         for line in block.splitlines():
             if not line.startswith("data:"):
                 continue

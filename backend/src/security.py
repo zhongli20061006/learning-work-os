@@ -21,9 +21,14 @@ SECRET_VALUE = re.compile(
     r"(?:api[_-]?key|password|secret|(?:access|auth)[_-]?token|authorization|bearer)"
     r"['\"]?\s*[:=]\s*['\"]?[A-Za-z0-9/+_=.-]{12,})"
 )
+DATA_URL_BASE64 = re.compile(
+    r"data:[a-zA-Z0-9.+-]+/[a-zA-Z0-9.+-]+(?:;[a-zA-Z0-9.=+-]+)*;base64,[A-Za-z0-9+/=\s]{32,}",
+    re.IGNORECASE,
+)
 
 
 def redact_text(value: str) -> str:
+    value = DATA_URL_BASE64.sub("[REDACTED_DATA_URL]", value)
     value = SECRET_ASSIGNMENT.sub(REDACTED, value)
     return SECRET_VALUE.sub(REDACTED, value)
 

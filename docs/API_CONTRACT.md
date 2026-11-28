@@ -1,5 +1,13 @@
 # Learning OS v0.3 API 契约
 
+## B8 受控页面图片提问（2026-11-28）
+
+`GET /spaces/{id}/materials/{material_id}/page-image/preflight` 纯读校验资料归属、活跃状态、PDF 页范围（支持冻结解析结果与未解析原件页数核验），返回当前配置模型、视觉白名单支持状态（`vision_supported`）、单图/整请求限制（`1,024 KiB` / `4,000,000` px / `2,000,000` 字节）及今日独立图片预算（`page_image_budget`）。
+
+`POST /spaces/{id}/materials/{material_id}/page-image/question` 接收受限 `multipart/form-data`（单请求 ≤ 2 MiB，含 `session_id`、`expected_session_revision`、可选 `expected_activity_revision`、`request_id`、`question`、`source_sha256`、`source_kind=pdf_page|image_full|image_region`、`locator`、`detail=high|low` 及图片字节；`image_full` 省略上传时直接使用已核验原件字节）。服务端核验文件头（PNG/JPEG/WebP）、尺寸/体积、来源哈希与页/区域边界，检查视觉模型支持（不支持返回 `409 MODEL_VISION_UNSUPPORTED`）及独立图片预算（不足返回 `429`），同 `request_id` 幂等重放（异载荷 `409`），单事务写入用户消息、受控附件记录与 `ExecutionRun(kind="chat", input_data.gateway_purpose="chat_page_image")`。
+
+`GET /spaces/{id}/materials/{material_id}/page-images/{attachment_id}` 沿管理认证与资料活跃边界提供受控图像读取（`no-store`/`nosniff`）；资料删除后返回 `410`，消息投影隐藏受控图片元信息（`hidden=true`），已排队 Run 在出站前被 `410 CONTENT_LIFECYCLE_CLOSED` 阻断。`PUT /settings` 新增 `daily_page_image_token_limit`（默认 `1,000,000`）与 `daily_page_image_call_limit`（默认 `300`）；`GET /settings` 新增 `vision_supported`；`GET /usage` 新增 `page_image_budget`。
+
 ## B7 学习交接与跨版继续（2026-11-27）
 
 `GET /spaces/{id}/learning-handoffs/sources?target=<NodeTarget JSON>` 返回同 Space 可选原讨论及该准确新目标的未采用 Run 元数据。可附 `source_session_id` 查看来源选项，包括消息、笔记、已完成提交记录、步骤检查、已确认评阅及公开工作区的已保存文件。`POST /spaces/{id}/learning-handoffs/preview` 接收目标、原讨论及其修订和所选来源标识，返回本次内容、目标及预览凭据。预览不入队。最多 100 条消息、120 个来源、48,000 字节。

@@ -121,3 +121,14 @@
 .docx-toolbar-slot{flex:none;position:relative}
 .docx-reader-toolbar.has-selection{position:absolute;top:0;inset-inline:8px;z-index:6;border:1px solid var(--green,#2f6f4f);border-radius:8px}
 .docx-unsupported{font-size:.85em;color:var(--muted);user-select:none}
+.page-image-question{display:grid;gap:10px;border:1px solid var(--green,#2f6f4f);border-radius:10px;padding:12px;background:#f8faf7}
+.page-image-question-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.page-image-question-body{display:grid;grid-template-columns:minmax(140px,220px) minmax(0,1fr);gap:12px;align-items:start}
+.page-image-thumb{margin:0;display:grid;gap:6px}
+.page-image-thumb img{display:block;max-width:100%;max-height:220px;object-fit:contain;border:1px solid var(--line);border-radius:6px;background:#fff}
+.page-image-thumb figcaption{font-size:.78rem;color:var(--muted)}
+.page-image-controls{display:grid;gap:8px;min-width:0}
+.page-image-controls textarea{width:100%;box-sizing:border-box}
+.page-image-meta p{margin:0 0 4px}
+.page-image-badge{display:inline-flex;align-items:center;gap:6px;padding:4px 8px;border:1px solid var(--line);border-radius:6px;background:var(--surface-2,#f4f5f1);font-size:.8rem;color:var(--muted);margin-bottom:6px}
+@media(max-width:680px){.page-image-question-body{grid-template-columns:1fr}}

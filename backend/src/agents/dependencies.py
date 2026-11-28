@@ -33,6 +33,9 @@ def snapshot_material_ids(snapshot, *, focus=None) -> set[str]:
     for reference in value.get("source_references") or []:
         if isinstance(reference, dict) and reference.get("material_id"):
             identifiers.add(str(reference["material_id"]))
+    page_image = value.get("page_image_attachment") or {}
+    if isinstance(page_image, dict) and page_image.get("material_id"):
+        identifiers.add(str(page_image["material_id"]))
     dependencies = value.get("source_dependencies") or {}
     if isinstance(dependencies, dict) and dependencies.get("version") == 1:
         identifiers.update(str(identifier) for identifier in dependencies.get("material_ids", []) if identifier)
@@ -117,6 +120,10 @@ async def _validate_direct_sources(session, snapshot, *, data_dir, cache):
             session, project_id=snapshot.project_id, space_id=snapshot.space_id,
             references=references, data_dir=data_dir,
         )
+    if resolved.get("page_image_attachment"):
+        from src.materials.page_images import validate_page_image_attachment
+
+        await validate_page_image_attachment(session, snapshot, data_dir=data_dir)
     material_value = resolved.get("material") or {}
     if material_value.get("id") and material_value.get("path"):
         from src.materials.service import read_snapshot_file

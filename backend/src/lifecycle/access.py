@@ -233,6 +233,24 @@ async def public_snapshot(session, snapshot):
             **resolved,
             "source_references": public_references(resolved, hidden=hidden_materials),
         }
+        resolved = value["resolved_context"]
+    if isinstance(resolved, dict) and isinstance(resolved.get("page_image_attachment"), dict):
+        attachment = dict(resolved["page_image_attachment"])
+        material_id = str(attachment.get("material_id") or "")
+        hidden_img = not material_id
+        if material_id:
+            material = await session.get(Material, material_id)
+            if material is None:
+                hidden_img = True
+            else:
+                try:
+                    await require_content_access(session, "material", material)
+                except AppError as error:
+                    if error.code != "CONTENT_LIFECYCLE_CLOSED":
+                        raise
+                    hidden_img = True
+        attachment["hidden"] = hidden_img
+        value["resolved_context"] = {**resolved, "page_image_attachment": attachment}
     return value
 
 
@@ -243,6 +261,9 @@ async def public_message(session, message, *, context=None):
         context = await public_snapshot(session, snapshot) if snapshot else None
     value["context_snapshot"] = context
     value["source_references"] = ((context or {}).get("resolved_context") or {}).get("source_references", [])
+    page_image = ((context or {}).get("resolved_context") or {}).get("page_image_attachment")
+    if page_image is not None:
+        value["page_image"] = page_image
     if message.role == "user":
         coverage = ((context or {}).get("resolved_context") or {}).get("memory_coverage")
         if coverage is not None:

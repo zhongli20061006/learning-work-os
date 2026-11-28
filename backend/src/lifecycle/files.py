@@ -59,6 +59,20 @@ def material_file_observations(material) -> list[dict[str, Any]]:
                 "exists": True,
                 "source": "material_parse_result",
             })
+    images_root = material_root / "page_images"
+    if images_root.is_dir() and not images_root.is_symlink():
+        for target in sorted(images_root.iterdir()):
+            if not target.is_file() or target.is_symlink():
+                continue
+            observations.append({
+                "owner_kind": "material_page_image",
+                "owner_id": material.id,
+                "safe_path": f"page_images/{target.name}",
+                "sha256": hashlib.sha256(target.read_bytes()).hexdigest(),
+                "manifest_sha256": None,
+                "exists": True,
+                "source": "material_page_image",
+            })
     return observations
 
 

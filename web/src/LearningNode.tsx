@@ -143,6 +143,7 @@ export function LearningNode(
   const [notes, setNotes] = useState("");
   const [saving, setSaving] = useState(false);
   const [referenceDraftUpdate, setReferenceDraftUpdate] = useState<{sessionId: string; draft: Draft; focusTutor?: boolean}>();
+  const [pageImageUpdate, setPageImageUpdate] = useState<{sessionId: string; message: SessionMessage; run: Run | null}>();
   const [activityTutorSessionId, setActivityTutorSessionId] = useState<string>();
   const tutorLeaveGuard = useRef<() => boolean>(() => true);
   const savedNotes = useRef({notes: "", level: node.mastery.level});
@@ -234,7 +235,8 @@ export function LearningNode(
         selectedId={selectedId} onSelect={onSelect} managementOpen={controls.managementOpen}
         onManagementOpenChange={controls.onManagementOpenChange} focusReading={controls.focusReading}
         tutorSessionId={tutorSessionId} tutorBusy={binding || busy}
-        onReferencesSaved={(sessionId, draft, focusTutor) => setReferenceDraftUpdate({sessionId, draft, focusTutor})} />}
+        onReferencesSaved={(sessionId, draft, focusTutor) => setReferenceDraftUpdate({sessionId, draft, focusTutor})}
+        onPageImageSent={(sessionId, result) => {setPageImageUpdate({sessionId, ...result}); if (result.run) watchRun?.(result.run);}} />}
       tutor={legacyTutor ? <NodeTutorPane
         key={session?.session.id || "unbound"}
         nodeTitle={node.title}
@@ -252,7 +254,7 @@ export function LearningNode(
         node_id: node.node_id, node_revision_id: node.node_revision_id}} title={`${node.title} · 节点导师`}
         selectedSessionId={session?.session.id}
         enableHandoff={props.handoffEnabled} onHandoffSession={props.onHandoffSession}
-        watchRun={watchRun} onWritableSession={setActivityTutorSessionId} referenceDraftUpdate={referenceDraftUpdate} leaveGuard={tutorLeaveGuard} />}
+        watchRun={watchRun} onWritableSession={setActivityTutorSessionId} referenceDraftUpdate={referenceDraftUpdate} pageImageUpdate={pageImageUpdate} leaveGuard={tutorLeaveGuard} />}
       notes={<>
       <Panel
         title="当前节点目标"

@@ -1,5 +1,9 @@
 # Learning OS v0.3 领域模型真源
 
+## B8 页面图片附件与独立图片预算（2026-11-28）
+
+0026 新增 `material_page_image` 与 `page_image_budget`，并在 `provider_config` 增加 `daily_page_image_token_limit`（默认 `1,000,000`）与 `daily_page_image_call_limit`（默认 `300`）；既有 `budget` 表列与历史行保持不变。`material_page_image` 绑定 Space、Material、Session、Message、`request_id`（`(session_id, request_id)` 唯一），持原件摘要 `source_sha256`、实际发送图像摘要 `image_sha256`、`pixel_provenance`、`detail`、`locator`、MIME、宽高、字节数及受控相对路径 `image_relpath`；像素不进入 `ContextSnapshot`、`UsageRecord`、`RunEvent` 或 `ArtifactVersion`。`page_image_budget` 按日独立追踪图片提问的 `used_tokens`/`reserved_tokens`/`used_calls`/`reserved_calls`，不与普通文字预算混账；降级前检查新增表及 `usage_record(purpose='chat_page_image')`，有数据时拒绝降级（`PAGE_IMAGE_DOWNGRADE_LOSS`）。
+
 ## B7 学习交接与路线能力基准（2026-11-27）
 
 0025 新增 `learning_handoff_adoption`。每个交接 Run 最多绑定一个新讨论，每个新讨论最多采用一份小结。生成 Run 持原始小结，采用记录持用户确认版，后续对话的快照仅持交接身份与摘要。冻结选取核对原讨论、节点、来源版本及内容摘要。降级前检查交接 Run 和采用记录，存在数据时拒绝降级。
