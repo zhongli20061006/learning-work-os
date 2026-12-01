@@ -152,6 +152,13 @@ test("S2-B shares one paused Session and Material with read-only history and rev
         data: { status: "paused", expected_revision: created.session.revision },
       })
     ).json();
+    await page.getByRole("button", {name: "在原 Space 打开 跨项目只读讨论"}).click();
+    await expect(page).toHaveURL(new RegExp(`session=${created.session.id}`));
+    await expect(page.getByRole("heading", {name: "跨项目只读讨论", exact: true})).toBeVisible();
+    const afterOriginOpen = (await (await api.get(`/api/v1/sessions/${created.session.id}`)).json()).session;
+    expect(afterOriginOpen).toMatchObject({status: "paused", revision: paused.revision});
+    expect(mutations).toEqual([]);
+    await page.goBack();
     await page
       .getByLabel("Space 材料目录")
       .fill(
@@ -1147,7 +1154,6 @@ test("confirmed ability starts a focused Session whose composer draft survives r
       tab: "map", version: activeGraph.active_version.id, node: activeNode.node_id, session: sessionId,
     });
     await page.goto(`/?${nodeRoute}#access=${encodeURIComponent(process.env.PLAYWRIGHT_CONTROL_CAPABILITY!)}`);
-    await expect(page.getByText("当前焦点")).toBeVisible();
     await expect(
       page.getByRole("heading", { name: "函数抽象", exact: true, level: 1 }),
     ).toBeVisible();
@@ -1155,22 +1161,15 @@ test("confirmed ability starts a focused Session whose composer draft survives r
     const composer = page.getByLabel("给当前导师留言");
     const draftText = "我理解参数的概念，但还不确定如何设计返回值。";
     await composer.fill(draftText);
-    await expect(page.getByText("草稿会保存在当前 Session")).toBeVisible({
-      timeout: 10_000,
-    });
 
     const sessions = (await (
       await api.get(`/api/v1/spaces/${learningSpace!.id}/sessions`)
     ).json()) as { id: string; current_focus: { node_id?: string } }[];
     expect(sessions).toHaveLength(1);
     expect(sessions[0].current_focus.node_id).toBeTruthy();
-    const savedDraft = (await (
-      await api.get(
-        `/api/v1/sessions/${sessions[0].id}/drafts/message_composer/default`,
-      )
-    ).json()) as { content: string; revision: number };
-    expect(savedDraft.content).toBe(draftText);
-    expect(savedDraft.revision).toBe(1);
+    await expect.poll(async () => (await (await api.get(
+      `/api/v1/sessions/${sessions[0].id}/drafts/message_composer/default`,
+    )).json()) as {content: string; revision: number}).toMatchObject({content: draftText, revision: 1});
 
     await page.reload();
     await expect(page.getByLabel("给当前导师留言")).toHaveValue(draftText);

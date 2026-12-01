@@ -24,6 +24,7 @@ export type OpenOriginSession = (
   projectId: string,
   spaceId: string,
   sessionId: string,
+  intent: "view" | "continue",
 ) => Promise<void>;
 
 export function SharedContentPanel({
@@ -315,6 +316,7 @@ export function SharedContentPanel({
                           detail.origin.project_id,
                           detail.origin.space_id!,
                           detail.content.id,
+                          "continue",
                         );
                         close();
                       } catch (failure) {

@@ -50,7 +50,9 @@ def test_new_database_can_bootstrap_the_current_schema(tmp_path):
     assert migrate is not None, "startup schema upgrade must have a shared guarded owner"
     migrate(f"sqlite+aiosqlite:///{path.as_posix()}")
     with sqlite3.connect(path) as connection:
-        assert connection.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "20261025_0018_material_library"
+        assert connection.execute("SELECT version_num FROM alembic_version").fetchall() == [
+            ("20261128_0026_page_images",),
+        ]
         assert connection.execute("SELECT count(*) FROM local_user").fetchone()[0] == 1
     migrate(f"sqlite+aiosqlite:///{path.as_posix()}")
 

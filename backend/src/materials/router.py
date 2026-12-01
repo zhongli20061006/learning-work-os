@@ -7,7 +7,7 @@ from sqlalchemy import select
 
 from src.agents.context import freeze_context
 from src.agents.registry import resolve_agent
-from src.config import settings
+from src.config import ROOT, settings
 from src.content_sharing import require_owned_project, require_owned_space, retain_content
 from src.dependencies import SessionDep
 from src.errors import AppError
@@ -70,13 +70,13 @@ async def import_material(
     project_id: str, payload: ImportInput, request: Request, session: SessionDep
 ) -> dict:
     await require_owned_project(session, project_id, active=True)
-    source = await run_in_threadpool(service.safe_root, payload.path)
+    source = await run_in_threadpool(service.safe_root, payload.path, require_absolute=True)
     material_id = new_id()
     configuration = getattr(request.app.state, "settings", settings)
     data_dir = Path(configuration.data_dir)
     destination = data_dir / "materials" / material_id
     manifest, analysis = await run_in_threadpool(
-        service.snapshot, source, destination, excluded_roots=(data_dir,)
+        service.snapshot, source, destination, excluded_roots=(data_dir, ROOT / "data")
     )
     material = Material(
         id=material_id,
@@ -103,14 +103,14 @@ async def import_space_material(
     space_id: str, payload: ImportInput, request: Request, session: SessionDep,
 ) -> dict:
     space = await require_owned_space(session, space_id, active=True)
-    source = await run_in_threadpool(service.safe_root, payload.path)
+    source = await run_in_threadpool(service.safe_root, payload.path, require_absolute=True)
     material_id = new_id()
     configuration = getattr(request.app.state, "settings", settings)
     data_dir = Path(configuration.data_dir)
     destination = data_dir / "materials" / material_id
     try:
         manifest, analysis = await run_in_threadpool(
-            service.snapshot, source, destination, excluded_roots=(data_dir,)
+            service.snapshot, source, destination, excluded_roots=(data_dir, ROOT / "data")
         )
         material = Material(id=material_id, project_id=space.project_id, title=source.name,
                             source_path=str(source), snapshot_path=str(destination),

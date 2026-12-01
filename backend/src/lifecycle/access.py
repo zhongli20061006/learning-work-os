@@ -5,11 +5,28 @@ from typing import Literal
 from sqlalchemy import select
 
 from src.errors import AppError
-from src.models import Assessment, ContentLifecycle, ContextSnapshot, ExecutionRun, Material, Proposal, Task, UsageRecord
+from src.models import (
+    Assessment,
+    ContentLifecycle,
+    ContextSnapshot,
+    ExecutionRun,
+    Material,
+    Proposal,
+    Task,
+    UsageRecord,
+)
 from src.projects.service import lock_project
 from src.serialization import serialize
 
 Access = Literal["read", "write", "reference", "share"]
+MATERIAL_RUN_BODY_KINDS = frozenset({"explain", "material_parse", "exercise_generate"})
+
+
+class MaterialRunBodyClosed(AppError):
+    """The Run may be listed in history, but its body must stay closed."""
+
+    def __init__(self):
+        super().__init__("CONTENT_LIFECYCLE_CLOSED", "原资料已关闭，仅保留运行索引和用量。", 410)
 
 
 async def _require_handoff_read(session, snapshot):
@@ -51,6 +68,16 @@ async def require_lifecycle_access(session, kind: str, identifier: str, *, actio
         raise AppError("CONTENT_LIFECYCLE_CLOSED", "此内容已撤回当前共享可见性，历史审计仍保留。", 410)
 
 
+async def _require_material_run_body(session, run, snapshot=None):
+    if run.kind not in MATERIAL_RUN_BODY_KINDS:
+        return
+    from src.agents.dependencies import run_material_ids
+
+    for material_id in await run_material_ids(session, run, snapshot):
+        if await content_state(session, "material", material_id) == "deleted":
+            raise MaterialRunBodyClosed()
+
+
 async def _content_sources(session, kind: str, item, *, verify_handoff=False):
     """Resolve persisted Origin fields and frozen Evidence, never caller text."""
     source_sessions = {getattr(item, "session_id", None)}
@@ -75,6 +102,8 @@ async def _content_sources(session, kind: str, item, *, verify_handoff=False):
         )))
     snapshot_ids = {getattr(item, "context_snapshot_id", None)}
     for run in source_runs:
+        if verify_handoff and kind == "artifact":
+            await _require_material_run_body(session, run)
         source_sessions.add(run.session_id)
         snapshot_ids.add(run.context_snapshot_id)
     for snapshot_id in snapshot_ids - {None}:
@@ -173,6 +202,8 @@ async def require_run_access(session, run, *, action: Access = "read"):
             if evidence:
                 await require_content_access(session, "evidence", evidence,
                                              action="reference" if action in {"write", "reference"} else "read")
+    if action in {"read", "share"}:
+        await _require_material_run_body(session, run, snapshot)
 
 
 async def visible_runs(session, items):

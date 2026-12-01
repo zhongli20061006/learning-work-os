@@ -263,11 +263,22 @@ def test_rehearsal_and_verifier_preserve_legacy_content_and_detect_tampering(old
     seed(old_database)
     with sqlite3.connect(old_database) as db:
         db.execute("DELETE FROM learning_state")
+        db.executemany(
+            "INSERT INTO execution_run(id, project_id, kind, status, input_data, result, "
+            "permission_level, cancel_requested, created_at, updated_at) "
+            "VALUES (?, 'p1', 'chat', 'succeeded', '{}', '{}', 0, 0, 't', 't')",
+            [("run-1",), ("run-2",)],
+        )
+        db.execute(
+            "INSERT INTO artifact(id, run_id, kind, path, content, created_at, updated_at) "
+            "VALUES ('art', 'run-1', 'answer', 'legacy/output.txt', ?, 't', 't')", (SECRET,)
+        )
     before = old_database.read_bytes()
     target = tmp_path / "isolated" / "learning.db"
     result = cli("domain_migrate.py", "--source", old_database, "--data-dir", target.parent)
     assert result.returncode == 0, result.stdout + result.stderr
     assert json.loads(result.stdout)["status"] == "verified"
+    assert json.loads(result.stdout)["destination_revision"] == ["20261025_0018_material_library"]
     assert old_database.read_bytes() == before
     assert SECRET not in result.stdout + result.stderr
     checked = cli("verify_domain_upgrade.py", "--source", old_database, "--destination", target)
@@ -278,6 +289,18 @@ def test_rehearsal_and_verifier_preserve_legacy_content_and_detect_tampering(old
     assert rejected.returncode != 0
     assert "message" in json.loads(rejected.stdout)["failed_checks"]
     assert SECRET not in rejected.stdout + rejected.stderr
+    for index, change in enumerate((
+        "UPDATE artifact SET source_run_id='run-2' WHERE id='art'",
+        "UPDATE artifact_version SET source_run_id='run-2' WHERE artifact_id='art'",
+        "UPDATE domain_import_map SET details='{}' WHERE source_table='artifact' AND source_key='art'",
+    )):
+        changed = tmp_path / f"artifact-{index}.db"
+        shutil.copyfile(target, changed)
+        with sqlite3.connect(changed) as db:
+            db.execute(change)
+        rejected = cli("verify_domain_upgrade.py", "--source", old_database, "--destination", changed)
+        assert rejected.returncode != 0
+        assert "artifact_provenance" in json.loads(rejected.stdout)["failed_checks"]
 
 
 def test_verifier_rejects_unmigrated_copy(old_database, tmp_path):

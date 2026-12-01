@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 const webDir = dirname(fileURLToPath(import.meta.url));
 const backendDir = resolve(webDir, "../backend");
 const backendPython = resolve(backendDir, ".venv", "Scripts", "python.exe");
+const basePython = process.env.PLAYWRIGHT_BASE_PYTHON;
 const testBackendServer = resolve(webDir, "tests", "test_backend_server.py");
 
 const testDataDir = process.env.PLAYWRIGHT_TEST_DATA_DIR;
@@ -41,12 +42,13 @@ export default defineConfig({
   },
   webServer: [
     {
-      command: `"${backendPython}" "${testBackendServer}" --port ${apiPort}`,
+      command: `"${basePython || backendPython}" -B "${testBackendServer}" --port ${apiPort}`,
       cwd: backendDir,
       url: `http://127.0.0.1:${apiPort}/api/v1/health`,
       env: {
         PLAYWRIGHT_CONTROL_CAPABILITY: capability,
         PLAYWRIGHT_TEST_DATA_DIR: testDataDir,
+        ...(basePython ? { __PYVENV_LAUNCHER__: backendPython } : {}),
       },
       reuseExistingServer: false,
       timeout: 120_000,

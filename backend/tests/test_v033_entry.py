@@ -12,6 +12,8 @@ import pytest
 from src.config import ROOT
 from src.database import migrate_database
 
+ACCEPTANCE_REVISION = "20261128_0026_page_images"
+
 
 def vite_config(api_origin=None, command="serve"):
     environment = dict(os.environ)
@@ -67,7 +69,7 @@ def binding(tmp_path):
 def test_binding_uses_existing_acceptance_and_never_copies_old_environment(binding):
     root, data, manifest, _record = binding
     before = (data / "learning.db").read_bytes()
-    result = entry_owner().validate_binding(root, manifest, "20261025_0018_material_library")
+    result = entry_owner().validate_binding(root, manifest, ACCEPTANCE_REVISION)
     assert result["data_dir"] == str(data.resolve())
     assert result["port"] == 18770
     assert result["gateway_url"] == "http://127.0.0.1:18770/api/v1/gateway"
@@ -113,7 +115,7 @@ def test_binding_rejects_wrong_worktree_database_and_port_without_migrating(bind
     manifest.write_text(json.dumps(record), encoding="utf-8")
     before = (data / "learning.db").read_bytes() if (data / "learning.db").exists() else None
     with pytest.raises(ValueError):
-        entry_owner().validate_binding(root, manifest, "20261025_0018_material_library")
+        entry_owner().validate_binding(root, manifest, ACCEPTANCE_REVISION)
     after = (data / "learning.db").read_bytes() if (data / "learning.db").exists() else None
     assert after == before
 
@@ -152,7 +154,7 @@ def test_shell_check_reports_binding_and_restores_inherited_environment():
         "$env:LEARNING_OS_PORT -ne '8000' -or "
         "$env:DEEPSEEK_API_KEY -ne 'synthetic-value'){exit 9}"
     )
-    result = subprocess.run(["powershell.exe", "-NoProfile", "-Command", source],
+    result = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", source],
                             capture_output=True, text=True, encoding="utf-8", timeout=30)
     assert result.returncode == 0, result.stderr
     plan = json.loads(result.stdout)

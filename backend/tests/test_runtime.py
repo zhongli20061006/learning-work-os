@@ -105,6 +105,7 @@ async def test_worker_redacts_error_before_persistence_and_api(runtime_db, tmp_p
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
 
+    from src.config import Settings
     from src.runtime import handlers
     from src.runtime.queue import create_run
     from src.runtime.router import router
@@ -130,6 +131,7 @@ async def test_worker_redacts_error_before_persistence_and_api(runtime_db, tmp_p
         assert secret not in str(event.payload)
     app = FastAPI()
     app.state.db = db
+    app.state.settings = Settings(data_dir=tmp_path, deepseek_api_key="")
     app.include_router(router)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.get(f"/runs/{run.id}")
@@ -139,10 +141,11 @@ async def test_worker_redacts_error_before_persistence_and_api(runtime_db, tmp_p
         assert response.json()["error"] == persisted.error
 
 
-async def test_historical_run_error_is_redacted_in_responses_without_rewriting_database(runtime_db):
+async def test_historical_run_error_is_redacted_in_responses_without_rewriting_database(runtime_db, tmp_path):
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
 
+    from src.config import Settings
     from src.runtime.queue import create_run
     from src.runtime.router import router
 
@@ -158,6 +161,7 @@ async def test_historical_run_error_is_redacted_in_responses_without_rewriting_d
         await session.commit()
     app = FastAPI()
     app.state.db = db
+    app.state.settings = Settings(data_dir=tmp_path, deepseek_api_key="")
     app.include_router(router)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         for path in (f"/runs/{run.id}", f"/runs/{run.id}/events"):

@@ -12,7 +12,12 @@ async function openTrackedRun(page: Page) {
   await menu.locator(".run-tray-list > button").first().click();
 }
 async function showNodePractice(page: Page) {
-  await page.getByRole("button", {name: "动手练习", exact: true}).click();
+  await page.getByRole("button", {name: /^(动手练习|生成 \/ 选择练习)$/}).click();
+}
+
+async function setNodeLayout(page: Page, label: string) {
+  await page.getByRole("button", {name: "布局", exact: true}).click();
+  await page.getByRole("button", {name: label, exact: true}).click();
 }
 
 
@@ -319,10 +324,8 @@ test("ability focus creates a learning Session and exposes its linked coding pra
     await page.goto(`/?${nodeRoute}#access=${encodeURIComponent(process.env.PLAYWRIGHT_CONTROL_CAPABILITY!)}`);
 
 
-    await expect(page.getByText("当前焦点")).toBeVisible();
-    await expect(page.locator(".session-context strong")).toContainText(
-      node.title,
-    );
+    await expect(page.getByRole("region", { name: `${node.title} · 节点导师讨论` })).toBeVisible();
+    await expect(page.getByLabel("给当前导师留言")).toBeEnabled();
     const sessionsResponse = await request.get(
       `/api/v1/spaces/${space.id}/sessions`,
     );
@@ -353,7 +356,7 @@ test("ability focus creates a learning Session and exposes its linked coding pra
 test("confirmed map node opens node learning with exercises and one node-bound Session", async ({
   page,
   request,
-}) => {
+}, testInfo) => {
   const { project, space, version } = await createLearningProject(request);
   const node = version.nodes[0];
   const practiceResponse = await request.post(
@@ -385,9 +388,8 @@ test("confirmed map node opens node learning with exercises and one node-bound S
       .filter({ hasText: node.title });
     await openMapNodeTools(page);
     await nodeCard.getByRole("button", { name: "进入节点学习" }).click();
-    await page.getByRole("button", {name: "开始节点讨论", exact: true}).click();
-    await expect.poll(() => new URL(page.url()).searchParams.get("session")).toBeTruthy();
-    const reusedSessionId = new URL(page.url()).searchParams.get("session")!;
+    await page.getByRole("button", {name: "开始讨论", exact: true}).click();
+    await expect(page.getByLabel("给当前导师留言")).toBeEnabled();
 
     // The node view renders graph-version node facts, not roadmap shapes.
     await expect(
@@ -400,9 +402,6 @@ test("confirmed map node opens node learning with exercises and one node-bound S
     await expect(page.locator(".tag-list")).toContainText("参数");
 
     // The Session focus is the node, not the current Space.
-    await expect(page.locator(".session-context strong")).toContainText(
-      node.title,
-    );
     await showNodePractice(page);
     await expect(
       page.getByRole("button", { name: "节点学习配套练习" }),
@@ -412,6 +411,7 @@ test("confirmed map node opens node learning with exercises and one node-bound S
       `/api/v1/spaces/${space.id}/sessions`,
     );
     const sessions = (await sessionsResponse.json()) as {
+      id: string;
       current_focus: {
         kind: string;
         node_id?: string;
@@ -420,6 +420,7 @@ test("confirmed map node opens node learning with exercises and one node-bound S
       };
     }[];
     expect(sessions).toHaveLength(1);
+    const reusedSessionId = sessions[0].id;
     expect(sessions[0].current_focus).toMatchObject({
       kind: "node",
       node_id: node.node_id,
@@ -429,7 +430,7 @@ test("confirmed map node opens node learning with exercises and one node-bound S
 
     // Reopening the same node reuses that Session instead of creating another.
     await page.screenshot({
-      path: "artifacts/s2r-node-learning.png",
+      path: testInfo.outputPath("node-learning.png"),
       fullPage: true,
     });
     await page.getByRole("button", { name: "返回学习地图" }).click();
@@ -438,9 +439,7 @@ test("confirmed map node opens node learning with exercises and one node-bound S
       tab: "map", version: version.id, node: node.node_id, session: reusedSessionId,
     });
     await page.goto(`/?${reuseRoute}#access=${encodeURIComponent(process.env.PLAYWRIGHT_CONTROL_CAPABILITY!)}`);
-    await expect(page.locator(".session-context strong")).toContainText(
-      node.title,
-    );
+    await expect(page.getByLabel("给当前导师留言")).toBeEnabled();
     const reopened = (await (
       await request.get(`/api/v1/spaces/${space.id}/sessions`)
     ).json()) as unknown[];
@@ -471,6 +470,7 @@ test("U5-A node resources persist by stable node, collapse without losing Tutor 
     await page.goto(`/?${route}#access=${encodeURIComponent(process.env.PLAYWRIGHT_CONTROL_CAPABILITY!)}`);
     await page.getByRole("button", {name: "资料 / 视频", exact: true}).click();
     await expect(page.getByRole("region", {name: "节点学习资料", exact: true})).toBeVisible();
+    await page.getByRole("button", {name: "切换资料 / 管理", exact: true}).click();
     await page.getByLabel("网页 URL", {exact: true}).fill(savedUrl);
     await page.getByLabel("显示名称（可选）", {exact: true}).fill("函数参考");
     await page.getByRole("button", {name: "保存链接", exact: true}).click();
@@ -479,8 +479,8 @@ test("U5-A node resources persist by stable node, collapse without losing Tutor 
     await expect(resource).toBeVisible();
     await expect(resource).toHaveAttribute("sandbox", "allow-scripts");
     await expect(resource).toHaveAttribute("referrerpolicy", "no-referrer");
-    await expect(page.getByRole("link", {name: "在外部浏览器打开：函数参考"})).toHaveAttribute("rel", "noopener noreferrer");
-    await page.getByRole("button", {name: "上下分屏", exact: true}).click();
+    await expect(page.getByRole("link", {name: "外部浏览器打开 ↗", exact: true})).toHaveAttribute("rel", "noopener noreferrer");
+    await setNodeLayout(page, "上下分屏");
     const separator = page.getByRole("separator", {name: "调整学习区域与导师的比例"});
     await expect(separator).toHaveAttribute("aria-orientation", "horizontal");
     const before = Number(await separator.getAttribute("aria-valuenow"));
@@ -489,11 +489,11 @@ test("U5-A node resources persist by stable node, collapse without losing Tutor 
 
     const tutorEditor = page.getByLabel("给当前导师留言", {exact: true});
     await tutorEditor.fill("折叠资料后仍要保留的 Tutor 草稿");
-    await page.getByRole("button", {name: "仅看 Tutor", exact: true}).click();
+    await setNodeLayout(page, "仅看 Tutor");
     await expect(tutorEditor).toHaveValue("折叠资料后仍要保留的 Tutor 草稿");
     await expect(resource).toBeHidden();
-    await page.getByRole("button", {name: "恢复默认", exact: true}).click();
-    await expect(page.getByRole("button", {name: "左右分屏", exact: true})).toHaveAttribute("aria-pressed", "true");
+    await setNodeLayout(page, "恢复默认");
+    await expect(separator).toHaveAttribute("aria-orientation", "vertical");
     await expect(page.locator(".node-resource-viewer-heading strong")).toHaveText("函数参考");
     await expect.poll(async () => {
       const response = await request.get(`/api/v1/sessions/${session.session.id}/drafts/message_composer/default`);
@@ -502,10 +502,11 @@ test("U5-A node resources persist by stable node, collapse without losing Tutor 
     }).toBe("折叠资料后仍要保留的 Tutor 草稿");
     await page.reload();
     await expect(page.getByRole("region", {name: "节点学习资料", exact: true})).toBeVisible();
-    await expect(page.getByRole("button", {name: "左右分屏", exact: true})).toHaveAttribute("aria-pressed", "true");
+    await expect(separator).toHaveAttribute("aria-orientation", "vertical");
+    await page.getByRole("button", {name: "查看链接：函数参考", exact: true}).click();
     await expect(page.getByTitle("学习资料：函数参考")).toBeVisible();
     await expect(page.getByLabel("给当前导师留言", {exact: true})).toHaveValue("折叠资料后仍要保留的 Tutor 草稿");
-    await page.getByRole("button", {name: "左右分屏", exact: true}).click();
+    await setNodeLayout(page, "左右分屏");
     await page.setViewportSize({width: 390, height: 844});
     await expect(page.getByRole("separator", {name: "调整学习区域与导师的比例"})).toBeHidden();
     await expect(page.getByRole("button", {name: "Tutor 面板", exact: true})).toBeVisible();
@@ -538,6 +539,8 @@ test("U5-B 20-turn timeline uses message IDs for hover preview and history navig
     await page.goto(`/?${route}#access=${encodeURIComponent(process.env.PLAYWRIGHT_CONTROL_CAPABILITY!)}`);
     const ticks = page.locator(".conversation-timeline-tick");
     await expect(ticks).toHaveCount(20);
+    await ticks.nth(10).scrollIntoViewIfNeeded();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     await ticks.nth(10).hover();
     await expect(page.getByRole("tooltip")).toContainText("第 11 轮的具体问题");
     await ticks.nth(10).click();
@@ -660,8 +663,20 @@ test("Session history renders safe Markdown and keeps node contexts separate", a
     secondNode,
     "集合节点历史",
   );
-  const answer =
-    "## 当前例子\n\n理解 **输入与输出**。\n\n- 参数是输入\n- 返回值是输出\n\n```python\ndef add(a, b):\n    return a + b\n```\n\n| 项目 | 含义 |\n| --- | --- |\n| 参数 | 输入 |\n\n行内公式 $x^2$。\n\n$$\nf(x)=x+1\n$$\n\n<script>window.__unsafeMarkdown=true</script>\n\n[不安全链接](javascript:alert(1))\n\n![远程图片](https://example.invalid/tracker.png)";
+  const answer = [
+    "## 当前例子\n\n理解 **输入与输出**。\n\n- 参数是输入\n- 返回值是输出\n\n```python\ndef add(a, b):\n    return a + b\n```\n\n| 项目 | 含义 |\n| --- | --- |\n| 参数 | 输入 |\n\n行内公式 $x^2$。\n\n$$\nf(x)=x+1\n$$\n\n<script>window.__unsafeMarkdown=true</script>",
+    "[不安全链接](javascript:alert(1))",
+    "[混合大小写协议](JaVaScRiPt:marker)",
+    "[实体编码协议](java&#x73;cript&#58;marker)",
+    "[数据协议](DaTa&#58;text/plain,marker)",
+    "[百分号编码冒号](javascript%3Amarker)",
+    "![远程图片](https://example.invalid/tracker.png)",
+  ].join("\n\n");
+  const remoteImages: string[] = [];
+  await page.route("https://example.invalid/tracker.png", async (route) => {
+    remoteImages.push(route.request().url());
+    await route.abort();
+  });
 
   await page.route("**/api/v1/sessions/*/messages", async (route) => {
     const sessionId = new URL(route.request().url()).pathname.split("/").at(-2);
@@ -728,6 +743,16 @@ test("Session history renders safe Markdown and keeps node contexts separate", a
     await expect(
       page.locator('.message-assistant a[href^="javascript:"]'),
     ).toHaveCount(0);
+    for (const label of ["混合大小写协议", "实体编码协议", "数据协议"]) {
+      await expect(page.getByText(label, {exact: true})).toBeVisible();
+      await expect(page.getByRole("link", {name: label, exact: true})).toHaveCount(0);
+    }
+    const encoded = page.getByText("百分号编码冒号", {exact: true});
+    await expect(encoded).toBeVisible();
+    expect(await encoded.evaluate(element => !(element instanceof HTMLAnchorElement) ||
+      new URL(element.href).origin === location.origin)).toBe(true);
+    await expect(page.locator(".message-assistant img")).toHaveCount(0);
+    expect(remoteImages).toEqual([]);
     await expect(page.locator(".message-assistant script")).toHaveCount(0);
     expect(
       await page.evaluate(
@@ -969,14 +994,20 @@ test("节点导师发送后清空已发送草稿，重开仍可继续同一 Sess
       .filter({ hasText: node.title });
     await openMapNodeTools(page);
     await nodeCard.getByRole("button", { name: "进入节点学习" }).click();
-    await page.getByRole("button", { name: "开始节点讨论", exact: true }).click();
-    await expect.poll(() => new URL(page.url()).searchParams.get("session")).toBeTruthy();
-    const createdSessionId = new URL(page.url()).searchParams.get("session")!;
-    const nodeSessionUrl = page.url();
+    await page.getByRole("button", { name: "开始讨论", exact: true }).click();
+    await expect(page.getByLabel("给当前导师留言")).toBeEnabled();
+    const currentSessions = await (await request.get(`/api/v1/spaces/${space.id}/sessions`)).json() as {id: string}[];
+    expect(currentSessions).toHaveLength(1);
+    const createdSessionId = currentSessions[0].id;
+    const reopened = new URL(page.url());
+    reopened.searchParams.set("session", createdSessionId);
+    const nodeSessionUrl = reopened.href;
 
     const composer = page.getByLabel("给当前导师留言");
     const question = "返回值为什么会影响调用方的下一步？";
+    const draftUrl = `/api/v1/sessions/${createdSessionId}/drafts/message_composer/default`;
     await composer.fill(question);
+    await expect.poll(async () => (await (await request.get(draftUrl)).json()).content).toBe(question);
     await page.route("**/api/v1/runs/*/events**", (route) =>
       route.fulfill({ status: 503, body: "temporary event interruption" }),
     );
@@ -1018,8 +1049,6 @@ test("节点导师发送后清空已发送草稿，重开仍可继续同一 Sess
       .toBe(1);
     expect(sessions[0].id).toBe(createdSessionId);
     const sessionId = createdSessionId;
-    const draftUrl =
-      `/api/v1/sessions/${sessionId}/drafts/message_composer/default`;
     await expect
       .poll(async () => {
         const response = await request.get(draftUrl);
@@ -1077,7 +1106,7 @@ test("节点导师发送后清空已发送草稿，重开仍可继续同一 Sess
       .locator(".message-assistant")
       .filter({ hasText: "关键点" });
     await expect(
-      assistantMessage.locator(".domain-message-body strong"),
+      assistantMessage.locator(".markdown-body strong"),
     ).toContainText("关键点");
     await expect(assistantMessage.locator("li")).toHaveCount(2);
     await expect(assistantMessage.locator("code")).toContainText("x + y");

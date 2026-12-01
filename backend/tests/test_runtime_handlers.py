@@ -88,56 +88,60 @@ async def test_worker_provider_timeout_fails_run_and_unblocks_next_queued_run(db
         assert "总时限" in persisted.error
         events = list(await session.scalars(select(RunEvent).where(
             RunEvent.run_id == run.id).order_by(RunEvent.seq)))
-        assert [item.type for item in events] == ["queued", "running", "failed"]
+        assert [item.type for item in events] == ["queued", "running", "context_egress_started", "failed"]
         record = await session.scalar(select(UsageRecord).where(UsageRecord.run_id == run.id))
         assert record.status == "unknown_usage"
+        assert events[2].payload["request_id"] == record.request_id
         assert record.reserved_tokens > 0
     assert worker.active is None
     assert await worker.claim() == queued.id
 
 
-async def test_worker_model_chat_persists_reply_and_full_history(db):
-    database, project, tmp_path = db
-    async with database.session() as session:
-        space = Space(project_id=project.id, name="Learning", preset="learning", capabilities=["learning"])
-        session.add(space)
-        await session.flush()
-        theme = Session(project_id=project.id, space_id=space.id, title="Chat", status="active",
-                        revision=1, current_focus={"kind": "space", "space_id": space.id})
-        session.add(theme)
-        await session.flush()
-        snapshot = await freeze_context(session, project.id, space.id, theme.id)
-        session.add_all(
-            [
-                Message(session_id=theme.id, seq=1, context_snapshot_id=snapshot.id,
-                        role="user", content="first question"),
-                Message(session_id=theme.id, seq=2, context_snapshot_id=snapshot.id,
-                        role="assistant", content="prior answer"),
-                Message(session_id=theme.id, seq=3, context_snapshot_id=snapshot.id,
-                        request_id="trigger", role="user", content="follow up"),
-            ]
-        )
-        await session.flush()
-        trigger = await session.scalar(select(Message).where(Message.request_id == "trigger"))
-        run = await create_run(session, project.id, "chat", {"message_id": trigger.id},
-                               session_id=theme.id, context_snapshot_id=snapshot.id)
-        trigger.run_id = run.id
-        await session.commit()
+async def test_worker_model_chat_persists_reply_and_full_history(b2_client):
+    database = b2_client.b2_db
+    project = await b2_client.post("/projects", json={"title": "Chat", "goal": "Freeze history"})
+    assert project.status_code == 201, project.text
+    spaces = (await b2_client.get(f"/projects/{project.json()['id']}/spaces")).json()
+    space = next(item for item in spaces if "learning" in item["capabilities"])
+    created = await b2_client.post(f"/spaces/{space['id']}/sessions", json={"title": "Chat"})
+    assert created.status_code == 201, created.text
+    theme = created.json()["session"]
+    messages_url = f"/sessions/{theme['id']}/messages"
     requests = []
 
     def response(request):
         requests.append(json.loads(request.content))
-        return httpx.Response(200, text=provider_stream("A real transport answer."))
+        answer = "prior answer" if len(requests) == 1 else "follow-up answer"
+        return httpx.Response(200, text=provider_stream(answer))
 
     gateway = Gateway(database, api_key="test", transport=httpx.MockTransport(response))
-    worker = Worker(database, data_dir=tmp_path, gateway=gateway)
-    assert await worker.claim() == run.id
-    await worker.execute(run.id)
+    worker = Worker(database, data_dir=b2_client.b2_data_dir, gateway=gateway)
+    first = await b2_client.post(messages_url, json={
+        "content": "first question", "request_id": "first", "expected_session_revision": theme["revision"],
+    })
+    assert first.status_code == 201, first.text
+    first_run = first.json()["run"]["id"]
+    assert await worker.claim() == first_run
+    await worker.execute(first_run)
+
+    follow = await b2_client.post(messages_url, json={
+        "content": "follow up", "request_id": "follow", "expected_session_revision": theme["revision"],
+    })
+    assert follow.status_code == 201, follow.text
+    run_id = follow.json()["run"]["id"]
     async with database.session() as session:
-        persisted = await session.get(ExecutionRun, run.id)
+        queued = await session.get(ExecutionRun, run_id)
+        session.add(Message(session_id=theme["id"], seq=4, context_snapshot_id=queued.context_snapshot_id,
+                            role="user", content="future question"))
+        await session.commit()
+    assert await worker.claim() == run_id
+    await worker.execute(run_id)
+    async with database.session() as session:
+        persisted = await session.get(ExecutionRun, run_id)
         assert persisted.status == "succeeded"
-        assert await session.scalar(select(Message).where(Message.run_id == run.id))
-    assert [item["content"] for item in requests[0]["input"]][1:] == [
+        reply = await session.scalar(select(Message).where(Message.run_id == run_id, Message.role == "assistant"))
+        assert reply.content == "follow-up answer"
+    assert [item["content"] for item in requests[1]["input"]][1:] == [
         "first question",
         "prior answer",
         "follow up",

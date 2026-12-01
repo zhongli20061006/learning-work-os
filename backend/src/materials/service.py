@@ -95,10 +95,11 @@ def is_reparse(path: Path) -> bool:
     return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & 0x400)
 
 
-def safe_root(raw_path: str) -> Path:
-    path = Path(raw_path).expanduser().absolute()
-    if not path.is_absolute():
+def safe_root(raw_path: str, *, require_absolute: bool = False) -> Path:
+    path = Path(raw_path).expanduser()
+    if require_absolute and not path.is_absolute():
         raise AppError("INVALID_PATH", "Use an absolute local directory path")
+    path = path.absolute()
     try:
         for part in (*reversed(path.parents), path):
             if is_reparse(part):
@@ -245,6 +246,9 @@ def snapshot(source: Path, destination: Path, *, excluded_roots: tuple[Path, ...
     total = 0
     file_count = 0
     exclude = [path.resolve() for path in excluded_roots]
+    source = safe_root(str(source), require_absolute=True)
+    if any(source.is_relative_to(root) for root in exclude):
+        raise AppError("UNSAFE_PATH", "Material source is inside protected application data.", 409)
     for parent, directories, files in os.walk(source, topdown=True, followlinks=False):
         parent_path = Path(parent)
         permitted = []

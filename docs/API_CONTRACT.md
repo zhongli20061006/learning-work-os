@@ -1,5 +1,11 @@
 # Learning OS v0.3 API 契约
 
+## B9 历史 Run 与只读查看（2026-12-01）
+
+材料删除后，材料专属 `explain`、`material_parse` 和由该材料触发的 `exercise_generate` Run 的正文读取返回 `410 CONTENT_LIFECYCLE_CLOSED`。该边界覆盖 Run 详情、事件、成果和版本正文。Session 与项目详情不展开该 Run 正文，历史仍保留安全索引，用量记录继续保留。已留存的 `chat` / `practice_assist` 历史回答按原有 Session 和来源规则展示，失效材料不会再次送入模型。Session 正文隐藏与跨 Workspace 归属规则继续适用。
+
+历史、共享详情和项目结构中的普通打开仅定位原会话。恢复暂停会话须由用户明确选择继续，沿现有版本检查和只读限制执行。续学写入按当前 Space 和 revision 保存，网络结果不确定时使用原请求参数确认后再保存较新的位置。
+
 ## B8 受控页面图片提问（2026-11-28）
 
 `GET /spaces/{id}/materials/{material_id}/page-image/preflight` 纯读校验资料归属、活跃状态、PDF 页范围（支持冻结解析结果与未解析原件页数核验），返回当前配置模型、视觉白名单支持状态（`vision_supported`）、单图/整请求限制（`1,024 KiB` / `4,000,000` px / `2,000,000` 字节）及今日独立图片预算（`page_image_budget`）。

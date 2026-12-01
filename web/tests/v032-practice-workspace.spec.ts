@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { controlledApi } from "./helpers";
 
@@ -24,7 +24,7 @@ async function fixture() {
   return { api, project, space, practice, url: `/?${new URLSearchParams({ view: "learning", project: project.id, space: space.id, tab: "practice", practice: practice.id })}#access=${encodeURIComponent(process.env.PLAYWRIGHT_CONTROL_CAPABILITY!)}` };
 }
 
-test("V4 real choices, step operations and code edits save and restore without execution or mastery writes", async ({ page }) => {
+test("V4 real choices, step operations and code edits save and restore without execution or mastery writes", async ({ page }, testInfo) => {
   const f = await fixture();
   try {
     const writes: string[] = [];
@@ -59,7 +59,7 @@ test("V4 real choices, step operations and code edits save and restore without e
     await workspace.getByRole("button", { name: "检查当前步骤", exact: true }).click();
     await expect(workspace.getByRole("region", { name: "步骤检查记录" }).locator("article")).toHaveCount(3);
     expect(writes).toEqual([]);
-    await page.screenshot({ path: "../data/control/v032-merged-20261024/v4-ui/practice-workspace.png", fullPage: true });
+    await page.screenshot({path: testInfo.outputPath("practice-workspace.png"), fullPage: true});
   } finally { await f.api.delete(`/api/v1/projects/${f.project.id}`); await f.api.dispose(); }
 });
 
@@ -99,11 +99,9 @@ test("V4 a delayed save acknowledgement and a remote CAS conflict preserve the u
   } finally { release(); await f.api.delete(`/api/v1/projects/${f.project.id}`); await f.api.dispose(); }
 });
 
-test("V4 AI collaboration selects real editor text, reviews diffs, explicitly rejects and accepts, and restores an interactive review", async ({ page }) => {
+test("V4 AI collaboration selects real editor text, reviews diffs, explicitly rejects and accepts, and restores an interactive review", async ({ page }, testInfo) => {
   test.setTimeout(90_000);
   const f = await fixture();
-  const evidenceDir = resolve("../data/control/v032-merged-20261024/v4-ai-ui");
-  mkdirSync(evidenceDir, { recursive: true });
   const runEvidence: unknown[] = [];
   const pageErrors: string[] = [];
   const forbiddenWrites: string[] = [];
@@ -112,12 +110,19 @@ test("V4 AI collaboration selects real editor text, reviews diffs, explicitly re
     if (request.method() !== "GET" && /\/runtime\/probe|\/mastery|\/self-report|\/gateway\/responses|\/execute/.test(request.url())) forbiddenWrites.push(request.url());
   });
   const drive = (runId: string) => {
-    execFileSync(resolve("../backend/.venv/Scripts/python.exe"), [resolve("tests/f2_model_fixture.py"), "--data-dir", process.env.PLAYWRIGHT_TEST_DATA_DIR!, "--run-id", runId, "--interactive"], { cwd: resolve("../backend"), encoding: "utf8", timeout: 30_000 });
+    const launcher = resolve("../backend/.venv/Scripts/python.exe");
+    const base = process.env.PLAYWRIGHT_BASE_PYTHON;
+    execFileSync(base || launcher, ["-B", resolve("tests/f2_model_fixture.py"), "--data-dir", process.env.PLAYWRIGHT_TEST_DATA_DIR!, "--run-id", runId, "--interactive"], {
+      cwd: resolve("../backend"), encoding: "utf8", timeout: 30_000,
+      env: {...process.env, ...(base ? {__PYVENV_LAUNCHER__: launcher} : {})},
+    });
     runEvidence.push(JSON.parse(readFileSync(resolve(process.env.PLAYWRIGHT_TEST_DATA_DIR!, "control", `interaction-fixture-${runId}.json`), "utf8")));
   };
   try {
     await page.goto(f.url);
     const workspace = page.getByTestId("practice-workspace");
+    await workspace.getByRole("complementary", {name: "AI 练习协作", exact: true}).getByRole("button", {name: "开始讨论", exact: true}).click();
+    await expect(workspace.getByRole("textbox", {name: "练习问题", exact: true})).toBeEditable();
     await workspace.getByRole("button", { name: "步骤 3：代码修改", exact: true }).click();
     const editor = workspace.getByRole("textbox", { name: "hello.cpp", exact: true });
     await expect(editor).toHaveText("int main(){return 5;}");
@@ -134,7 +139,8 @@ test("V4 AI collaboration selects real editor text, reviews diffs, explicitly re
     expect(explain.status()).toBe(201);
     expect(explain.request().postDataJSON()).toMatchObject({ action: "explain", file_id: "main", selected_text: "return 5", question: "请解释我选中的返回语句" });
     drive((await explain.json()).id);
-    await expect(workspace.getByText("已结合选中片段解释返回值；仅供学习参考，未执行程序。", { exact: true })).toBeVisible();
+    await expect(workspace.getByRole("region", {name: "练习持续讨论讨论"})
+      .getByText("已结合选中片段解释返回值；仅供学习参考，未执行程序。", { exact: true })).toBeVisible();
     const proposalRegion = workspace.getByRole("region", { name: "代码修改建议", exact: true });
     const requestSuggestion = async () => {
       const received = page.waitForResponse(response => response.request().method() === "POST" && response.url().endsWith(`/practices/${f.practice.id}/assist`));
@@ -190,7 +196,7 @@ test("V4 AI collaboration selects real editor text, reviews diffs, explicitly re
     expect(pageErrors).toEqual([]);
     expect(forbiddenWrites).toEqual([]);
     expect(runEvidence).toHaveLength(4);
-    await page.screenshot({ path: resolve(evidenceDir, "ai-review-restored.png"), fullPage: true });
-    writeFileSync(resolve(evidenceDir, "browser-evidence.json"), JSON.stringify({ synthetic_only: true, provider_boundary: "Gateway httpx.MockTransport", runEvidence, proposals: records.proposals.map((item: { id: string; status: string }) => ({ id: item.id, status: item.status })), final_revision: saved.revision, final_file: saved.state.files.main, pageErrors, forbiddenWrites, real_model_calls: 0, sandbox_executions: 0 }, null, 2));
+    await page.screenshot({path: testInfo.outputPath("ai-review-restored.png"), fullPage: true});
+    writeFileSync(testInfo.outputPath("browser-evidence.json"), JSON.stringify({ synthetic_only: true, provider_boundary: "Gateway httpx.MockTransport", runEvidence, proposals: records.proposals.map((item: { id: string; status: string }) => ({ id: item.id, status: item.status })), final_revision: saved.revision, final_file: saved.state.files.main, pageErrors, forbiddenWrites, real_model_calls: 0, sandbox_executions: 0 }, null, 2));
   } finally { await f.api.delete(`/api/v1/projects/${f.project.id}`); await f.api.dispose(); }
 });

@@ -405,7 +405,7 @@ function SpaceSessionList({
           <button
             disabled={busy}
             onClick={() =>
-              void openOrigin(space.project_id, space.id, session.id).catch(
+              void openOrigin(space.project_id, space.id, session.id, "view").catch(
                 (failure) => setError(humanError(failure)),
               )
             }

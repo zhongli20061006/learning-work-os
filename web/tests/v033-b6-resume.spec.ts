@@ -1,4 +1,5 @@
 import {expect, test, type Page} from "@playwright/test";
+import type {ResumeWrite} from "../src/learning/resumeApi";
 const id = (n: number) => "00000000-0000-4000-8000-" + String(n).padStart(12, "0");
 
 async function fixture(page: Page) {
@@ -68,3 +69,62 @@ test("指定练习讨论失效时给出原因，不选择另一当前轮", async
   expect(state.reads.some(path => path.includes(id(17)))).toBe(false);
   expect(state.writes).toEqual([]);
 });
+
+for (const outcome of ["saved", "unknown", "space-changed"] as const) {
+  test(`延期的续学保存有序处理后续明确位置 (${outcome})`, async ({page}) => {
+    const writes: {spaceId: string; body: ResumeWrite}[] = [];
+    const revisions = new Map<string, number>();
+    let releaseFirst!: () => void;
+    const firstResponse = new Promise<void>(resolve => {releaseFirst = resolve;});
+    await page.route("**/api/v1/spaces/*/learning-resume", async route => {
+      const request = route.request();
+      const spaceId = new URL(request.url()).pathname.split("/").at(-2)!;
+      const revision = revisions.get(spaceId) ?? 0;
+      if (request.method() === "GET") return route.fulfill({json: {revision}});
+      const body = request.postDataJSON() as ResumeWrite;
+      const replayed = writes.some(write => write.spaceId === spaceId && write.body.request_id === body.request_id);
+      writes.push({spaceId, body});
+      if (!replayed) {
+        expect(body.expected_revision).toBe(revision);
+        revisions.set(spaceId, revision + 1);
+      }
+      if (writes.length === 1) {
+        await firstResponse;
+        if (outcome === "unknown") return route.abort("connectionreset");
+      }
+      return route.fulfill({json: {revision: revisions.get(spaceId), replayed}});
+    });
+    await page.goto("/tests/v033-b6-resume-harness.html?writer");
+    const read = (number: number) => page.getByRole("button", {name: `阅读第 ${number} 页`}).click();
+    try {
+      await read(1);
+      await expect.poll(() => writes.length).toBe(1);
+      await read(2);
+      await read(3);
+      if (outcome === "space-changed") {
+        await page.getByRole("button", {name: "切换阅读空间"}).click();
+        await expect(page.getByLabel("当前阅读空间")).toHaveText("12");
+        await read(4);
+        await expect.poll(() => writes.map(write => write.spaceId)).toEqual([id(2), id(12)]);
+      } else expect(writes).toHaveLength(1);
+    } finally {releaseFirst();}
+    if (outcome === "unknown") {
+      const confirm = page.getByRole("button", {name: "确认原续学位置"});
+      await expect(confirm).toBeVisible();
+      expect(writes).toHaveLength(1);
+      await confirm.click();
+      await expect.poll(() => writes.map(write => write.body.locator?.page)).toEqual([1, 1, 3]);
+      expect(writes[1].body).toEqual(writes[0].body);
+      expect(writes[2].body.request_id).not.toBe(writes[0].body.request_id);
+    } else if (outcome === "saved") {
+      await expect.poll(() => writes.map(write => write.body.locator?.page)).toEqual([1, 3]);
+    } else {
+      await read(2);
+      await expect.poll(() => writes.map(write => [write.spaceId, write.body.locator?.page])).toEqual([
+        [id(2), 1], [id(12), 4], [id(12), 2],
+      ]);
+    }
+    expect(writes.at(-1)?.body.expected_revision).toBe(1);
+    await expect(page.getByRole("button", {name: "确认原续学位置"})).toHaveCount(0);
+  });
+}

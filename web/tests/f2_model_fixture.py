@@ -2,20 +2,22 @@
 import argparse
 import asyncio
 import json
+import os
 import sys
 from pathlib import Path
+from secrets import compare_digest
 
 import httpx
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend"))
 
-from src.config import Settings
-from src.database import Database
-from src.model_gateway.service import Gateway
-from src.models import ContextSnapshot, ExecutionRun, PracticeAttempt
-from src.runtime.queue import add_event
-from src.runtime.worker import Worker
+from src.config import Settings  # noqa: E402
+from src.database import Database  # noqa: E402
+from src.model_gateway.service import Gateway  # noqa: E402
+from src.models import ContextSnapshot, ExecutionRun, PracticeAttempt  # noqa: E402
+from src.runtime.queue import add_event  # noqa: E402
+from src.runtime.worker import Worker  # noqa: E402
 
 
 async def main():
@@ -25,8 +27,11 @@ async def main():
     parser.add_argument("--interactive", action="store_true")
     args = parser.parse_args()
     directory = args.data_dir.resolve()
-    assert directory.is_relative_to((ROOT / "data" / "control").resolve())
+    assert directory == Path(os.environ["PLAYWRIGHT_TEST_DATA_DIR"]).resolve()
+    assert any(directory.is_relative_to(root.resolve()) for root in (ROOT / "data" / "control", ROOT / ".task-temp"))
     assert directory.name.startswith("learning-os-playwright-")
+    capability = (directory / "control" / "browser-capability").read_text(encoding="ascii").strip()
+    assert compare_digest(capability, os.environ["PLAYWRIGHT_CONTROL_CAPABILITY"])
     assert (directory / "learning.db").is_file()
     settings = Settings(data_dir=directory, deepseek_api_key="")
     db = Database(f"sqlite+aiosqlite:///{directory / 'learning.db'}")

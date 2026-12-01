@@ -59,6 +59,7 @@ test("B2 上传资料库、文本原件与节点多关联/解除不触发模型"
   });
   await page.goto(`/?${nodeRoute}#access=${encodeURIComponent(token)}`);
   await expect(page.getByRole("region", { name: "节点学习工作台", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "切换资料 / 管理", exact: true }).click();
   const nodeMaterials = page.getByRole("region", { name: "节点资料库文件", exact: true });
   await expect(nodeMaterials.getByLabel("选择要关联的资料", { exact: true })).toBeVisible();
   await nodeMaterials.getByLabel("选择要关联的资料", { exact: true }).selectOption(materialId);
@@ -73,6 +74,8 @@ test("B2 上传资料库、文本原件与节点多关联/解除不触发模型"
 
   await page.reload();
   await expect(page.getByRole("region", { name: "节点学习工作台", exact: true })).toBeVisible();
+  const management = page.getByRole("button", { name: "切换资料 / 管理", exact: true });
+  if (await management.getAttribute("aria-expanded") === "false") await management.click();
   const reloaded = page.getByRole("region", { name: "节点资料库文件", exact: true });
   await expect(reloaded.getByRole("button", { name: "解除关联", exact: true })).toBeVisible();
   await reloaded.getByRole("button", { name: "解除关联", exact: true }).click();

@@ -6,7 +6,7 @@ import pytest
 from alembic import command
 from alembic.script import ScriptDirectory
 from test_b6_resume_migration import backup_database, old_facts, resume_fixture
-from test_domain_migrations import assert_valid, connect, migration_config
+from test_domain_migrations import assert_valid, connect, insert, migration_config
 
 from src.database import migrate_database
 
@@ -59,3 +59,16 @@ def test_page_image_migration_keeps_existing_facts_and_refuses_lossy_downgrade(t
         assert old_facts(connection) == before
         assert connection.execute("SELECT version_num FROM alembic_version").fetchone()[0] == PREVIOUS
         assert_valid(connection)
+
+
+@pytest.mark.parametrize("field", ["daily_page_image_token_limit", "daily_page_image_call_limit"])
+def test_custom_image_limits_refuse_downgrade_without_other_image_data(tmp_path, field):
+    candidate = tmp_path / "custom-0026.db"
+    command.upgrade(migration_config(candidate), REVISION)
+    with closing(connect(candidate)) as connection, connection:
+        insert(connection, "provider_config", id="provider", provider="deepseek", **{field: 17})
+        before = list(connection.iterdump())
+    with pytest.raises(RuntimeError, match="PAGE_IMAGE_DOWNGRADE_LOSS"):
+        command.downgrade(migration_config(candidate), PREVIOUS)
+    with closing(connect(candidate)) as connection:
+        assert list(connection.iterdump()) == before

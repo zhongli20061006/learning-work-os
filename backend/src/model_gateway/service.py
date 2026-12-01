@@ -172,6 +172,7 @@ def gateway_client(transport=None) -> dict:
     """
     return {
         "trust_env": False,
+        "follow_redirects": False,
         "timeout": httpx.Timeout(180, connect=15, write=5, pool=5),
         "transport": transport,
         "mounts": {} if transport is not None else _proxy_mounts(),
@@ -704,7 +705,7 @@ class Gateway:
                             ))
                         response_body = b"".join([chunk async for chunk in
                                                  _provider_bytes_before_deadline(response, deadline)])
-            if response.status_code >= 400:
+            if not response.is_success:
                 await self.settle(request_id, {"error": {"status": response.status_code}})
                 raise AppError(
                     "provider_error",
@@ -782,7 +783,7 @@ class Gateway:
                                 headers={"Authorization": "Bearer " + key, "Content-Type": "application/json",
                                          "Content-Length": str(len(body.body))},
                             ))
-                    if response.status_code >= 400:
+                    if not response.is_success:
                         raise AppError(
                             "provider_error", f"Provider returned HTTP {response.status_code}.", 502
                         )

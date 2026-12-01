@@ -23,11 +23,26 @@ ARCHIVED = (
     "exercise",
     "exercise_attempt",
 )
-HEAD = "20261025_0018_material_library"
+LEGACY_DOMAIN_TARGET = "20261025_0018_material_library"
 
 
 def row_hashes(records):
     return sorted(digest(row) for row in records)
+
+
+def artifact_provenance_matches(row, artifacts, versions, maps):
+    identifier, run_id = row["id"], row["run_id"]
+    artifact = artifacts.get(identifier, {})
+    version = versions.get((identifier, 1), {})
+    mapping = maps.get(("artifact", identifier, "artifact"), {})
+    details = parse_json(mapping.get("details"), dict)
+    return (
+        artifact.get("source_run_id") == run_id
+        and version.get("source_run_id") == run_id
+        and artifact.get("current_version_id") == version.get("id")
+        and mapping.get("target_id") == identifier
+        and details == {"legacy_path": row["path"], "legacy_run_id": run_id}
+    )
 
 
 def verify_upgrade(source, destination):
@@ -37,7 +52,7 @@ def verify_upgrade(source, destination):
         old_tables, new_tables = set(tables(old)), set(tables(new))
         checks = {
             "revision": before["revision"] == ["20261009_0003"]
-            and after["revision"] == [HEAD],
+            and after["revision"] == [LEGACY_DOMAIN_TARGET],
             "integrity": after["integrity_check"] == ["ok"]
             and not after["foreign_key_check"],
         }
@@ -211,6 +226,11 @@ def verify_upgrade(source, destination):
                 (row["source_table"], row["source_key"], row["target_type"]): row
                 for row in imports
             }
+            artifacts = {row["id"]: row for row in rows(new, "artifact")}
+            checks["artifact_provenance"] = all(
+                artifact_provenance_matches(row, artifacts, versions, maps)
+                for row in rows(old, "artifact")
+            )
             revisions = {row["id"]: row for row in rows(new, "learning_node_revision")}
             members = {
                 (row["graph_version_id"], row["node_id"]): row

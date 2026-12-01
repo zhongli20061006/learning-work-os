@@ -46,5 +46,7 @@ export default async function globalTeardown() {
       Buffer.from(script, "utf16le").toString("base64"),
     ]);
   }
-  rmSync(target, { recursive: true, force: true });
+  if (process.env.LEARNING_OS_KEEP_TEST_DATA !== "1") {
+    rmSync(target, { recursive: true, force: true });
+  }
 }

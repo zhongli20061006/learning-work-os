@@ -94,9 +94,13 @@ def downgrade():
             "OR reserved_tokens != 0 OR used_calls != 0 OR reserved_calls != 0 LIMIT 1"
         )
     ).scalar()
-    if has_images or has_usage or has_budget:
+    has_custom_limits = db.execute(sa.text(
+        "SELECT 1 FROM provider_config WHERE daily_page_image_token_limit != 1000000 "
+        "OR daily_page_image_call_limit != 300 LIMIT 1"
+    )).scalar()
+    if has_images or has_usage or has_budget or has_custom_limits:
         raise RuntimeError(
-            "PAGE_IMAGE_DOWNGRADE_LOSS: preserve page image attachments and provider usage before downgrade."
+            "PAGE_IMAGE_DOWNGRADE_LOSS: preserve page image attachments, provider usage and custom limits before downgrade."
         )
     op.drop_table("material_page_image")
     op.drop_table("page_image_budget")

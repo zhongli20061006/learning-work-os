@@ -1,4 +1,4 @@
-import {useEffect, useRef, useState} from "react";
+import {useLayoutEffect, useRef, useState} from "react";
 import {ApiError, request} from "../api";
 import {humanError} from "../ui";
 import type {ActivityTarget} from "./activityApi";
@@ -34,49 +34,84 @@ export const resumeApi = {
     request<ResumeState>("/spaces/" + encodeURIComponent(spaceId) + "/learning-resume", "PUT", body),
 };
 
-/** Only explicit UI handlers call write. A late GET cannot submit an older click. */
+type ResumeIntent = {
+  key: string;
+  input: Omit<ResumeWrite, "expected_revision" | "request_id">;
+};
+
+type ResumeQueue = {
+  spaceId: string;
+  reader: AbortController;
+  running: boolean;
+  latest?: ResumeIntent;
+  pending?: {key: string; body: ResumeWrite};
+};
+
+/** Keep the latest explicit reading position behind any unconfirmed write. */
 export function useLearningResumeWriter(spaceId: string) {
   const [error, setError] = useState("");
   const [pendingConfirmation, setPendingConfirmation] = useState(false);
-  const epoch = useRef(0);
-  const pending = useRef<{key: string; body: ResumeWrite} | undefined>(undefined);
-  const busy = useRef(false);
-  useEffect(() => {
-    epoch.current++; pending.current = undefined; setError(""); setPendingConfirmation(false);
-    return () => {epoch.current++;};
+  const queue = useRef<ResumeQueue | null>(null);
+  useLayoutEffect(() => {
+    const reader = new AbortController();
+    queue.current = {spaceId, reader, running: false};
+    setError("");
+    setPendingConfirmation(false);
+    return () => {
+      queue.current = null;
+      reader.abort();
+    };
   }, [spaceId]);
-  const submit = async () => {
-    if (busy.current || !pending.current) return;
-    busy.current = true;
+  const drain = async (state: ResumeQueue) => {
+    if (queue.current !== state || state.running) return;
+    state.running = true;
     try {
-      await resumeApi.put(spaceId, pending.current.body);
-      pending.current = undefined; setError(""); setPendingConfirmation(false);
-    } catch (failure) {
-      const unknown = !(failure instanceof ApiError) || failure.status >= 500;
-      if (!unknown) pending.current = undefined;
-      setPendingConfirmation(unknown);
-      setError("续学位置未确认，当前阅读和输入保留。" + humanError(failure));
-    } finally {busy.current = false;}
+      while (state.pending || state.latest) {
+        setError("");
+        if (!state.pending) {
+          try {
+            const current = await resumeApi.get(state.spaceId, state.reader.signal);
+            if (queue.current !== state || !state.latest) return;
+            const {key, input} = state.latest;
+            state.latest = undefined;
+            state.pending = {key, body: {...input, expected_revision: current.revision, request_id: crypto.randomUUID()}};
+          } catch (failure) {
+            if (queue.current === state) setError("续学位置未保存。" + humanError(failure));
+            return;
+          }
+        }
+        try {
+          const result = await resumeApi.put(state.spaceId, state.pending.body);
+          if (!Number.isSafeInteger(result?.revision)) throw new Error("本机服务未确认续学位置。");
+        } catch (failure) {
+          if (queue.current !== state) return;
+          const unknown = !(failure instanceof ApiError) || failure.status >= 500 || failure.code === "INVALID_RESPONSE";
+          setPendingConfirmation(unknown);
+          setError("续学位置未确认，当前阅读和输入保留。" + humanError(failure));
+          if (unknown) return;
+          state.pending = undefined;
+          continue;
+        }
+        if (queue.current !== state) return;
+        state.pending = undefined;
+        setPendingConfirmation(false);
+      }
+    } finally {
+      state.running = false;
+    }
   };
   const write = async (target: ActivityTarget, locator?: ReadingLocator | null, sessions?: ResumeSessions,
     nodeTarget?: Extract<ActivityTarget, {kind: "node"}>) => {
-    const key = JSON.stringify({target, locator, sessions, nodeTarget});
-    if (pending.current) {
-      if (pending.current.key === key) await submit();
-      else setError("请先确认原续学位置的保存结果，再保存新位置。");
-      return;
-    }
-    const ticket = ++epoch.current;
-    setError("");
-    try {
-      const current = await resumeApi.get(spaceId);
-      if (ticket !== epoch.current) return;
-      pending.current = {key, body: {target, locator, sessions, node_target: nodeTarget, event: "reading",
-        expected_revision: current.revision, request_id: crypto.randomUUID()}};
-      await submit();
-    } catch (failure) {
-      if (ticket === epoch.current) setError("续学位置未保存。" + humanError(failure));
-    }
+    const state = queue.current;
+    if (!state || state.spaceId !== spaceId) return;
+    const input = {target, locator, sessions, node_target: nodeTarget, event: "reading"} as const;
+    const key = JSON.stringify(input);
+    state.latest = state.pending?.key === key ? undefined : {key, input};
+    if (!state.pending) await drain(state);
   };
-  return {write, error, pendingConfirmation, retry: submit};
+  const retry = async () => {
+    const state = queue.current;
+    if (state?.spaceId === spaceId && state.pending) await drain(state);
+  };
+  return {write, error, pendingConfirmation, retry};
 }

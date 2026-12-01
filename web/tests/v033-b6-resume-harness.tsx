@@ -1,12 +1,27 @@
 import {useState} from "react";
 import {createRoot} from "react-dom/client";
 import {LearningResume} from "../src/learning/LearningResume";
+import {useLearningResumeWriter} from "../src/learning/resumeApi";
 import {LearningActivityPanel} from "../src/learning/ActivityDiscussion";
 import {PracticeWorkspace} from "../src/PracticeWorkspace";
 import {pageAddress, readPageRoute} from "../src/navigation";
 import type {Practice} from "../src/domainTypes";
 import "../src/styles.css";
 const id = (n: number) => "00000000-0000-4000-8000-" + String(n).padStart(12, "0");
+function WriterHarness() {
+  const [space, setSpace] = useState(2);
+  const writer = useLearningResumeWriter(id(space));
+  return <>
+    <button type="button" onClick={() => setSpace(12)}>切换阅读空间</button>
+    <output aria-label="当前阅读空间">{space}</output>
+    {[1, 2, 3, 4].map(page => <button key={page} type="button" onClick={() => void writer.write(
+      {kind: "material", material_id: id(space + 20)},
+      {kind: "pdf_page", source_sha256: "a".repeat(64), parse_result_id: id(space + 30), page},
+    )}>阅读第 {page} 页</button>)}
+    {writer.error && <p role="status">{writer.error}</p>}
+    {writer.pendingConfirmation && <button type="button" onClick={() => void writer.retry()}>确认原续学位置</button>}
+  </>;
+}
 function Harness() {
   const [opened, setOpened] = useState("");
   const [routeError, setRouteError] = useState("");
@@ -24,4 +39,6 @@ function Harness() {
     initialPosition={{kind: "practice", workspace_revision: 0, step_id: "edit", file_id: "main"}}
     watchRun={() => {}} openRun={() => {}} /></section></>;
 }
-createRoot(document.getElementById("root")!).render(<Harness />);
+createRoot(document.getElementById("root")!).render(
+  new URLSearchParams(location.search).has("writer") ? <WriterHarness /> : <Harness />,
+);

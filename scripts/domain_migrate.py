@@ -78,6 +78,7 @@ def upgrade(destination):
     from alembic import command
     from alembic.config import Config
     from sqlalchemy import create_engine
+    from verify_domain_upgrade import LEGACY_DOMAIN_TARGET
 
     config = Config(str(ROOT / "backend" / "alembic.ini"))
     config.set_main_option("script_location", str(ROOT / "backend" / "migrations"))
@@ -86,7 +87,7 @@ def upgrade(destination):
     try:
         with engine.connect() as connection:
             config.attributes["connection"] = connection
-            command.upgrade(config, "head")
+            command.upgrade(config, LEGACY_DOMAIN_TARGET)
     finally:
         engine.dispose()
 

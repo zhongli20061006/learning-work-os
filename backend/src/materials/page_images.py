@@ -26,7 +26,11 @@ from src.lifecycle.access import public_message, require_content_access
 from src.materials import access, library, parse_state
 from src.materials.b2_router import bounded_request_body
 from src.materials.references import (
-    ImageRegionLocator, PdfPageLocator, SourceReferenceInput, original_pdf_page_locator, verify_source_references,
+    ImageRegionLocator,
+    PdfPageLocator,
+    SourceReferenceInput,
+    original_pdf_page_locator,
+    verify_source_references,
 )
 from src.materials.service import is_reparse
 from src.model_gateway.service import (

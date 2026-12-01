@@ -458,6 +458,7 @@ export default function App() {
     originProjectId,
     originSpaceId,
     sessionId,
+    intent,
   ) => {
     if (!navigationGuard.current()) return;
     const origin = await domainApi.overview(originProjectId);
@@ -477,8 +478,9 @@ export default function App() {
     const next: View = originalSpace.capabilities.includes("work") && !originalSpace.capabilities.includes("learning") ? "work" : "learning";
     const detail = await domainApi.session(sessionId);
     if (detail.session.project_id !== originProjectId || detail.session.space_id !== originSpaceId)
-      throw new Error("会话不属于指定来源，无法继续讨论。");
-    if (detail.session.status === "paused") await domainApi.resumeSession(detail.session);
+      throw new Error("会话不属于指定来源。");
+    if (intent === "continue" && detail.session.status === "paused")
+      await domainApi.resumeSession(detail.session);
     go({view: next, project: originProjectId, space: originSpaceId, session: sessionId, tab: "session"}, false, true);
   };
   const routeAddress = JSON.stringify([route.view, route.project, route.space, route.item, route.fromProject, route.fromSpace]);

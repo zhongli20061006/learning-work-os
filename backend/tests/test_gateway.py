@@ -774,3 +774,30 @@ async def test_invalid_settings_do_not_delete_existing_encrypted_key(gateway_db,
             await put_settings(SettingsUpdate(api_key="", run_token_limit=1), request, session)
         await session.rollback()
     assert store.snapshot() == b"existing-encrypted-record"
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_provider_redirect_is_rejected_without_forwarding_credentials(gateway_db, streaming):
+    from src.errors import AppError
+    from src.model_gateway.service import Gateway
+
+    db, run = gateway_db
+    hosts = []
+
+    def redirect(request):
+        hosts.append(request.url.host)
+        return httpx.Response(307, headers={"Location": "https://different-provider.invalid/responses"},
+                              json={"output_text": "synthetic redirect body"})
+
+    gateway = Gateway(db, api_key="synthetic-key", transport=httpx.MockTransport(redirect))
+    with pytest.raises(AppError, match="307"):
+        if streaming:
+            async for _ in gateway.stream(run.id, "coding", {"input": "synthetic request"}, request_id="redirect"):
+                pass
+        else:
+            await gateway.respond(run.id, "coding", {"input": "synthetic request"}, request_id="redirect")
+    assert len(hosts) == 1
+    assert "different-provider.invalid" not in hosts
+    async with db.session() as session:
+        record = await session.scalar(select(UsageRecord).where(UsageRecord.request_id == "redirect"))
+        assert record.status == "unknown_usage"

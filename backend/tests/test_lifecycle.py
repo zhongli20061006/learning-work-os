@@ -19,11 +19,10 @@ async def lifecycle_client(tmp_path):
     app = FastAPI()
     app.state.db = db
     app.state.settings = SimpleNamespace(data_dir=tmp_path / "data")
-    for domain in ("identity", "projects", "spaces", "sessions", "learning", "practices", "materials", "memory", "work", "navigator", "runtime", "content_sharing"):
+    for domain in ("identity", "projects", "spaces", "sessions", "learning", "practices", "materials", "memory", "work", "navigator", "runtime", "content_sharing", "history", "model_gateway"):
         module_name = f"src.{domain}.router" if domain != "content_sharing" else "src.content_sharing"
         module = importlib.import_module(module_name)
         app.include_router(module.router, prefix="/api/v1")
-
     async def isolated_session():
         async with db.session() as session:
             yield session
@@ -423,23 +422,135 @@ async def test_cancel_response_cannot_reveal_hidden_session_body(lifecycle_clien
     assert "closed-body-sentinel" not in response.text
 
 
-async def test_session_detail_cannot_reveal_run_from_deleted_material(lifecycle_client, tmp_path):
-    from src.models import ExecutionRun
+@pytest.mark.parametrize("kind", ["explain", "material_parse", "exercise_generate"])
+async def test_session_detail_cannot_reveal_run_from_deleted_material(lifecycle_client, tmp_path, kind):
+    from src.agents.dependencies import content_hash
+    from src.models import Artifact, ArtifactVersion, ExecutionRun, UsageRecord
+    from src.runtime.queue import add_event
 
-    project, space, material = await _content_fixture(lifecycle_client, tmp_path)
-    theme = (await lifecycle_client.post(f"/spaces/{space['id']}/sessions", json={})).json()["session"]
-    run = (await lifecycle_client.post(f"/materials/{material['id']}/explain", json={
-        "path": "example.py", "start_line": 1, "end_line": 1, "question": "explain", "session_id": theme["id"],
-    })).json()
-    async with lifecycle_client.lifecycle_db.session() as db:
+    client = lifecycle_client
+    project, space, material = await _content_fixture(client, tmp_path)
+    theme = (await client.post(f"/spaces/{space['id']}/sessions", json={})).json()["session"]
+    if kind == "material_parse":
+        from src.materials.b2_router import router as uploaded_materials
+
+        client._transport.app.include_router(uploaded_materials, prefix="/api/v1")
+        upload = await client.post(f"/spaces/{space['id']}/materials/uploads", data={
+            "kind": "file", "request_id": "upload-parse", "name": "example.py",
+            "paths": '["example.py"]',
+        }, files={"files": ("example.py", b"answer = 42\n", "text/plain")})
+        assert upload.status_code == 201, upload.text
+        material = upload.json()["material"]
+        queued = await client.post(f"/materials/{material['id']}/parse", json={
+            "space_id": space["id"], "request_id": "parse-history",
+        })
+    elif kind == "exercise_generate":
+        queued = await client.post(f"/materials/{material['id']}/exercises/generate", json={
+            "path": "example.py", "space_id": space["id"], "session_id": theme["id"],
+        })
+    else:
+        queued = await client.post(f"/materials/{material['id']}/explain", json={
+            "path": "example.py", "start_line": 1, "end_line": 1, "question": "explain", "session_id": theme["id"],
+        })
+    assert queued.status_code == 201, queued.text
+    run = queued.json()["run"] if kind == "material_parse" else queued.json()
+    sentinel = "deleted-material-sentinel"
+    async with client.lifecycle_db.session() as db:
         row = await db.get(ExecutionRun, run["id"])
-        row.status, row.result = "succeeded", {"text": "deleted-material-sentinel"}
+        row.status, row.result = "succeeded", {"text": sentinel}
+        await add_event(db, row.id, "succeeded", row.result)
+        artifact = Artifact(project_id=project["id"], session_id=row.session_id, kind="answer",
+                            title="Material output", source_run_id=row.id)
+        db.add(artifact)
+        await db.flush()
+        version = ArtifactVersion(artifact_id=artifact.id, version=1, content=sentinel,
+                                  content_hash=content_hash(sentinel), source_run_id=row.id)
+        db.add(version)
+        await db.flush()
+        artifact.current_version_id = version.id
+        if kind != "material_parse":
+            db.add(UsageRecord(request_id=f"run:{row.id}", project_id=project["id"], run_id=row.id,
+                purpose=kind, model="mock", status="settled", input_tokens=10, output_tokens=3,
+                cost=0.001, request_payload={"input": sentinel}, response_payload={"output": sentinel}))
         await db.commit()
-    await _close_content(lifecycle_client, "material", material, "deleted")
-    assert (await lifecycle_client.get(f"/runs/{run['id']}")).status_code == 410
-    response = await lifecycle_client.get(f"/sessions/{theme['id']}")
-    assert response.status_code == 200
-    assert "deleted-material-sentinel" not in response.text
+
+    body_paths = [f"/runs/{run['id']}{suffix}" for suffix in ("", "/events", "/artifacts")]
+    body_paths.append(f"/artifacts/{artifact.id}/versions")
+    for path in body_paths:
+        response = await client.get(path)
+        assert response.status_code == 200 and sentinel in response.text, (path, response.text)
+
+    if kind == "material_parse":
+        preview = await client.get(f"/materials/{material['id']}/lifecycle-impact", params={"operation": "delete"})
+        assert preview.status_code == 200, preview.text
+        deleted = await client.post(f"/content-lifecycle/material/{material['id']}", json={
+            "state": "deleted", "expected_revision": 1, "dependency_digest": preview.json()["dependency_digest"],
+        })
+        assert deleted.status_code == 200, deleted.text
+    else:
+        await _close_content(client, "material", material, "deleted")
+    for path in body_paths:
+        response = await client.get(path)
+        assert response.status_code == 410 and sentinel not in response.text, (path, response.text)
+    for path in (f"/sessions/{theme['id']}", f"/projects/{project['id']}/overview"):
+        response = await client.get(path)
+        assert response.status_code == 200 and sentinel not in response.text, (path, response.text)
+        assert run["id"] not in {item["id"] for item in response.json()["runs"]}
+    cancelled = await client.post(f"/runs/{run['id']}/cancel")
+    assert cancelled.status_code == 200 and sentinel not in cancelled.text
+    history = await client.get("/history", params={"type": "run", "project_id": project["id"]})
+    assert history.status_code == 200 and sentinel not in history.text
+    index = next(item for item in history.json()["items"] if item["id"] == run["id"])
+    assert index["source_unavailable_reason"] == "CONTENT_LIFECYCLE_CLOSED"
+    assert not index["can_continue"] and not index["detail_target"].get("run_id")
+    usage = await client.get("/usage")
+    assert usage.status_code == 200 and sentinel not in usage.text
+    if kind != "material_parse":
+        record = next(item for item in usage.json()["records"] if item["run_id"] == run["id"])
+        assert record["cost"] == 0.001 and record["input_tokens"] == 10 and record["output_tokens"] == 3
+
+
+@pytest.mark.parametrize("kind", ["chat", "practice_assist"])
+async def test_deleted_material_keeps_completed_tutor_answer_but_blocks_reuse(lifecycle_client, tmp_path, kind):
+    from src.models import ContextSnapshot, ExecutionRun, Message, UsageRecord
+
+    client = lifecycle_client
+    project, space, material = await _content_fixture(client, tmp_path)
+    theme = (await client.post(f"/spaces/{space['id']}/sessions", json={})).json()["session"]
+    sentinel = "completed-tutor-answer"
+    async with client.lifecycle_db.session() as db:
+        frozen = ContextSnapshot(project_id=project["id"], space_id=space["id"], session_id=theme["id"],
+            scope="session", resolved_context={"source_dependencies": {
+                "version": 1, "material_ids": [material["id"]], "memory_refs": [], "snapshot_ids": [],
+            }})
+        db.add(frozen)
+        await db.flush()
+        run = ExecutionRun(project_id=project["id"], session_id=theme["id"], kind=kind,
+                           status="succeeded", context_snapshot_id=frozen.id, result={"message": sentinel})
+        db.add(run)
+        await db.flush()
+        db.add_all([
+            Message(session_id=theme["id"], context_snapshot_id=frozen.id, run_id=run.id,
+                    seq=1, role="assistant", content=sentinel),
+            UsageRecord(request_id=f"run:{run.id}", project_id=project["id"], run_id=run.id,
+                        purpose=kind, model="mock", status="settled", input_tokens=8, output_tokens=4),
+        ])
+        await db.commit()
+    await _close_content(client, "material", material, "deleted")
+    response = await client.get(f"/runs/{run.id}")
+    assert response.status_code == 200, response.text
+    response = await client.get(f"/sessions/{theme['id']}/messages")
+    assert response.status_code == 200 and response.json()[0]["content"] == sentinel
+    assert response.json()[0]["future_context"] == {"available": False, "reason": "CONTENT_LIFECYCLE_CLOSED"}
+    async with client.lifecycle_db.session() as db:
+        from src.agents.dependencies import freeze_conversation
+
+        conversation = await freeze_conversation(db, project_id=project["id"], session_id=theme["id"])
+        assert conversation["messages"] == []
+        assert [item["reason"] for item in conversation["excluded"]] == ["CONTENT_LIFECYCLE_CLOSED"]
+    usage = await client.get("/usage")
+    record = next(item for item in usage.json()["records"] if item["run_id"] == run.id)
+    assert (record["input_tokens"], record["output_tokens"]) == (8, 4)
 
 
 async def _proposal_fixture(client, tmp_path, *, confirm=False):

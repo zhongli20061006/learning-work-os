@@ -11,7 +11,12 @@ from sqlalchemy.orm import load_only
 from src.errors import AppError
 from src.identity.service import get_default_workspace
 from src.learning.activities import TRANSFER_ORIGIN
-from src.lifecycle.access import require_content_access, visible_content, visible_runs
+from src.lifecycle.access import (
+    MaterialRunBodyClosed,
+    require_content_access,
+    require_run_access,
+    visible_content,
+)
 from src.models import (
     Artifact,
     ContentLifecycle,
@@ -49,6 +54,7 @@ RUN_LABELS = {
     "proposal": "生成方案",
     "proposal_generate": "生成方案",
     "explain": "材料讲解",
+    "material_parse": "材料解析",
 }
 
 SESSION_TYPES = {"session", "learning_session", "work_session"}
@@ -566,15 +572,26 @@ async def _collect_items(session, workspace_id: str) -> list[dict]:
             search_values=(entry.creation_kind,),
         ))
 
-    runs = list(await session.scalars(select(ExecutionRun).options(load_only(
+    run_rows = await session.scalars(select(ExecutionRun).options(load_only(
         ExecutionRun.id, ExecutionRun.project_id, ExecutionRun.kind, ExecutionRun.task_id,
         ExecutionRun.session_id, ExecutionRun.context_snapshot_id, ExecutionRun.status,
         ExecutionRun.input_data, ExecutionRun.created_at, ExecutionRun.updated_at,
     )).where(
         ExecutionRun.project_id.in_(project_ids) if project_ids else ExecutionRun.id == "",
-    )))
-    runs = await visible_runs(session, runs)
-    run_ids = [run.id for run in runs]
+    ))
+    runs = []
+    closed_material_runs = set()
+    for run in run_rows:
+        try:
+            await require_run_access(session, run)
+        except MaterialRunBodyClosed:
+            closed_material_runs.add(run.id)
+        except AppError as error:
+            if error.code != "CONTENT_LIFECYCLE_CLOSED":
+                raise
+            continue
+        runs.append(run)
+    run_ids = [run.id for run in runs if run.id not in closed_material_runs]
     routing_facts = {row.id: row for row in (await session.execute(select(
         ExecutionRun.id,
         ExecutionRun.input_data["practice_id"].as_string().label("input_practice_id"),
@@ -610,6 +627,9 @@ async def _collect_items(session, workspace_id: str) -> list[dict]:
         facts = routing_facts.get(entry.id)
         source_space, source_reason = await _run_source_scope(
             session, entry, project, space_by_id, source_session, task, facts)
+        body_closed = entry.id in closed_material_runs
+        if body_closed:
+            source_reason = "CONTENT_LIFECYCLE_CLOSED"
         run_label = RUN_LABELS.get(entry.kind, "运行记录")
         source_title = task.title if task else source_session.title if source_session else project.title
         title = f"{source_title or project.title} · {run_label}"
@@ -675,7 +695,7 @@ async def _collect_items(session, workspace_id: str) -> list[dict]:
             updated_at=entry.updated_at,
             origin={"kind": "space" if source_space else "project", **_org_origin(project, source_space)},
             relations=relations,
-            detail_target={"kind": "run", "run_id": entry.id, "source": target},
+            detail_target={"kind": "run", "source": target, **({} if body_closed else {"run_id": entry.id})},
             can_continue=bool(not source_reason and (source_session or task)),
             search_values=(run_label,),
         ))
