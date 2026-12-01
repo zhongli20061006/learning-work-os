@@ -1,8 +1,8 @@
 # Learning OS Implementation Plan（当前 v0.3）
 
-## 当前：B7/B8 用户验收通过，B9 执行中（2026-12-01）
+## 当前：B9 已接入原 18770，待用户验收（2026-12-01）
 
-用户明确确认 B7、B8 为 `USER_ACCEPTED`，并批准连续执行 B9。先在隔离环境完成整改、回归和合成库恢复演练，通过后将包含 `9b92b40` 的候选构建接入原 `18770` / `0026`，完成只读核验后交付 B9 人工验收。正式库 `0015` 的实际切换、真实付费试调、合并及推送分别需要授权。详见 [总计划](superpowers/plans/2026-10-25-v0.3.3-master-plan.md) 与 [验证记录](VERIFICATION.md)。
+用户明确确认 B7、B8 为 `USER_ACCEPTED`。B9 源码 `7edbeea` 含 `9b92b40` 的 B8 整改，通过隔离回归后已接入原 `18770` / `0026`，API、Worker、前端资产和原工作流入口只读核验通过。B9 进入 `WAITING_FOR_USER_ACCEPTANCE`。正式库 `0015` 的实际切换、真实付费试调、合并及推送分别需要授权。详见 [总计划](superpowers/plans/2026-10-25-v0.3.3-master-plan.md) 与 [验证记录](VERIFICATION.md)。
 
 ## 当前：B8 发图整改已完成源码验证，B7/B8 待统一验收（2026-11-28）
 

@@ -4,7 +4,7 @@
 
 ## 当前开发与验收：v0.3.3
 
-当前固定主项目目录为 `E:\learning work`，分支为 `codex/v033-learning-experience`。原 `E:\learning-work-v032` 是历史工作树记录，日常开发使用主目录。B5/B6 和 B7/B8 已获用户验收，B9 正在整体验证。进入当前路线的节点导师，可打开「带着已有进度继续」或「继续旧路线讨论」，并在 PDF、图片阅读器体验「发本页图提问」。阶段范围见 [v0.3.3 总计划](docs/superpowers/plans/2026-10-25-v0.3.3-master-plan.md)。
+当前固定主项目目录为 `E:\learning work`，分支为 `codex/v033-learning-experience`。原 `E:\learning-work-v032` 是历史工作树记录，日常开发使用主目录。B5/B6 和 B7/B8 已获用户验收，B9 已接入原 `18770`，等待用户验收。进入当前路线的节点导师，可打开「带着已有进度继续」或「继续旧路线讨论」，并在 PDF、图片阅读器体验「发本页图提问」。阶段范围见 [v0.3.3 总计划](docs/superpowers/plans/2026-10-25-v0.3.3-master-plan.md)。
 
 桌面 **Learning OS v0.3.3 启动.cmd** 与 **Learning OS 启动.cmd** 均已指向主目录的v0.3.3入口；旧入口脚本已另行保护。命令行使用：
 
