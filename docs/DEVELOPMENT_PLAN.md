@@ -1,8 +1,8 @@
 # Learning OS Implementation Plan（当前 v0.3）
 
-## 当前：v0.3.3 合并前后端一致性补丁已完成隔离验证，停在源码检查点待审阅（2026-12-04）
+## 当前：v0.3.3 合并前后端一致性补丁已接回原 18770，待用户验收（2026-12-04）
 
-按用户批准的范围完成 v0.3.3 合并 `main` 前的纯后端一致性补丁（显式 SQLite `BEGIN IMMEDIATE` 关键写事务与统一锁序、Worker 终态归属与心跳韧性、项目硬删除与 `MemoryLease`/安全分层文件清理/网关迟到结算脱敏），沿用 `0026` 与既有 `web/dist`。新增 17 项隔离 RED→GREEN 回归、18 组关联后端测试（合计 305 项，含 2 项环境隔离复测）及 Ruff 0.16.10 均通过。原 `18770` 验收实例、验收库 `e8` 与正式库 `0015` 均未触碰；Worker 单槽队列解耦与 `MemoryLease` 出站机制调整留到下一版本。当前停在源码检查点等待审阅及 `18770` 切回授权，B9 仍为 `WAITING_FOR_USER_ACCEPTANCE`。详见 [验证记录](VERIFICATION.md)。
+按用户批准的范围完成 v0.3.3 合并 `main` 前的纯后端一致性补丁（检查点 `a160a10`：显式 SQLite `BEGIN IMMEDIATE` 关键写事务与统一锁序、Worker 终态归属与心跳韧性、项目硬删除与 `MemoryLease`/安全分层文件清理/网关迟到结算脱敏），沿用 `0026` 与既有 `web/dist`。新增 17 项隔离 RED→GREEN 回归、18 组关联后端测试（合计 305 项）及 Ruff 0.16.10 均通过。随后按用户明确授权“接回吧”，优雅停机原 `18770` 实例并完成 ACL 受限一致性备份（`E:\learning-os-protection\v033-consistency-20261204-a160a10`），经原 `scripts/start-v033.ps1` 启动新实例 `5de3ef3f630b4e958365b702dfddad07`，只读 API/Worker/前端资产冒烟及 78 张非心跳表、17 个业务文件与正式库 `0015` 哈希对账均通过。Worker 单槽队列解耦与 `MemoryLease` 出站机制调整留到下一版本。当前停在 `WAITING_FOR_USER_ACCEPTANCE`，合并 `main`、推送与正式库切换仍待单独授权。详见 [验证记录](VERIFICATION.md)。
 
 ## 当前：B9 已接入原 18770，待用户验收（2026-12-01）
 

@@ -1,5 +1,15 @@
 # Learning OS 验证与验收记录
 
+## v0.3.3 合并前后端一致性补丁接入原 18770（2026-12-04，WAITING_FOR_USER_ACCEPTANCE）
+
+用户审阅 `a160a10` 后明确授权“接回吧”。接入前核对原 `18770` 受控实例 `e5580446ff304f8cb6ae7fa4032b9bb0`（`supervisor=38380`、`api=36180`、`worker=1564`）、长期验收库 `e8`（`20261128_0026_page_images`，`quick_check=ok`、`foreign_key_check=0`、待处理 Run=0、待评审 Run=0、用量记录=0）与正式库 `0015`（`quick_check=ok`、`foreign_key_check=0`）。经 `POST /api/v1/runtime/shutdown`（HTTP 202）优雅停机并确认端口与进程全部退出。
+
+**一致性备份与保护。** 在 `E:\learning-os-protection\v033-consistency-20261204-a160a10`（ACL 仅限当前用户与 `SYSTEM`）建立 SQLite Online Backup API 一致性快照（`SHA-256: 87f7c3336133a1df2206f0385922c852ac40da6a5ed74f84fd84be14e9c951c9`），核对 78 张非心跳业务表逐表逐行哈希与完整性/外键一致，并完整复制 82 个关联文件（含全部 17 个业务文件及控制凭据）与校验清单 `manifest.json`。
+
+**受控重启与只读冒烟对账。** 沿用 `20261128_0026_page_images` 与既有 `web/dist`，经原 `scripts/start-v033.ps1 -Check` 预检通过后启动实例 `5de3ef3f630b4e958365b702dfddad07`（`supervisor=36592`、`api=47624`、`worker=43968`）。实测 `/api/v1/health` 200（`version=0.3.0`）、匿名 `/api/v1/projects` 401、受控 `/api/v1/runtime/lifecycle` `managed=true` 且 `pending_runs=0`、`/api/v1/runtime/status` Worker 在线且 PID 匹配 `43968`（新 UPSERT 短超时心跳生效）、`/api/v1/projects` 返回 4 个项目、`/api/v1/settings` 返回 `deepseek-flash` / `vision_supported=true`、`/api/v1/usage` 200、首页与 `/assets/pdf.worker.min-CjEcRF4W.mjs`（`text/javascript; charset=utf-8`）哈希匹配。重启后复核 `e8` 全部 78 张非心跳表、17 个业务文件、2 份控制凭据/配置哈希，以及正式库 `0015` SHA-256（`6ffbcf614090b58008db55639632509ce6c0abd706155244ebda3796cb2f1850`）全部保持一致，零业务写入。
+
+**回退与验收边界。** 如需回退，使用同 schema 后端基线 `6ca84c8`；若切换后产生了新的业务或费用记录，应先对账保全新增记录再决定恢复方式，不得直接用旧备份覆盖增量。真实供应商、原生沙箱与浏览器交互体验不在本轮只读冒烟证据内；当前可从原 `http://127.0.0.1:18770` 入口继续体验验收，B9 与本批一致性补丁保持 `WAITING_FOR_USER_ACCEPTANCE`。
+
 ## v0.3.3 合并前后端一致性补丁（2026-12-04，源码检查点待审阅 / WAITING_FOR_USER_ACCEPTANCE）
 
 按用户确认的范围与三项口径实施纯后端一致性补丁，沿用既有迁移 `20261128_0026_page_images` 与 `web/dist`，本轮未接触 `18770` 长期验收实例、验收库 `e8` 或正式库 `0015`，停在源码检查点等待审阅与后续切回 `18770` 的单独授权。
