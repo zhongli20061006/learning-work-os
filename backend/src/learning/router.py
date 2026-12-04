@@ -11,6 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from src.agents.context import freeze_context
 from src.agents.registry import resolve_agent
 from src.content_sharing import require_owned_project, require_owned_space, retain_project_content
+from src.database import write_transaction
 from src.dependencies import SessionDep
 from src.errors import AppError
 from src.identity.service import ensure_identity
@@ -924,7 +925,7 @@ async def list_assessments(session: SessionDep, confirmed_only: bool = False):
 async def decide_assessment(assessment_id: str, payload: AssessmentDecision, session: SessionDep):
     from src.memory.service import MemoryLease
 
-    async with MemoryLease(session.bind):
+    async with MemoryLease(session.bind), write_transaction(session):
         return await _decide_assessment(assessment_id, payload, session)
 
 
@@ -949,7 +950,7 @@ async def _decide_assessment(assessment_id, payload, session):
 async def decide_mastery(proposal_id: str, payload: MasteryDecision, session: SessionDep):
     from src.memory.service import MemoryLease
 
-    async with MemoryLease(session.bind):
+    async with MemoryLease(session.bind), write_transaction(session):
         return await _decide_mastery(proposal_id, payload, session)
 
 

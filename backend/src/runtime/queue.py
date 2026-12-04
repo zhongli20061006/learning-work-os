@@ -1,3 +1,4 @@
+import asyncio
 from pathlib import Path
 
 from sqlalchemy import func, insert, select
@@ -18,7 +19,26 @@ from src.models import (
 )
 from src.security import redact_secrets
 
+ACTIVE_WORKER_STATUSES = frozenset({"running", "awaiting_approval"})
 TERMINAL = {"succeeded", "failed", "cancelled", "interrupted", "awaiting_review"}
+
+
+async def require_publishable_run(
+    session,
+    run_id: str,
+    worker,
+    *,
+    statuses: frozenset[str] = frozenset({"running"}),
+) -> ExecutionRun:
+    """Re-verify inside the caller's write transaction that this Run is still owned and uncancelled."""
+    current = await session.get(ExecutionRun, run_id, populate_existing=True)
+    if current is None or current.cancel_requested or current.status in TERMINAL:
+        raise asyncio.CancelledError()
+    worker_id = getattr(worker, "id", None)
+    if worker_id is not None:
+        if current.worker_id != worker_id or current.status not in statuses:
+            raise asyncio.CancelledError()
+    return current
 KINDS = {"chat", "roadmap", "hint", "explain", "proposal", "exercise", "exercise_generate", "coding",
          "graph_generate", "mastery_assess", "navigator", "node_practice_generate", "practice_review",
          "practice_assist", "material_parse", "learning_handoff"}
@@ -118,7 +138,7 @@ async def create_run(
 
 
 async def cancel_run(session, run_id: str) -> ExecutionRun:
-    run = await session.get(ExecutionRun, run_id)
+    run = await session.get(ExecutionRun, run_id, populate_existing=True)
     if not run:
         raise AppError("not_found", "Run was not found.", 404)
     if run.status in TERMINAL - {"awaiting_review"}:
@@ -127,6 +147,7 @@ async def cancel_run(session, run_id: str) -> ExecutionRun:
     stage = None
     if run.status in {"queued", "awaiting_approval", "awaiting_review"}:
         run.status = "cancelled"
+        run.worker_id = None
         for approval in await session.scalars(
             select(Approval).where(Approval.run_id == run.id, Approval.status == "pending")
         ):
@@ -247,10 +268,10 @@ def approval_within_boundary(run: ExecutionRun, approval: Approval) -> bool:
 async def decide_approval(session, approval_id: str, decision: str) -> Approval:
     if decision not in {"accept", "decline"}:
         raise AppError("invalid_decision", "Decision must be accept or decline.")
-    approval = await session.get(Approval, approval_id)
+    approval = await session.get(Approval, approval_id, populate_existing=True)
     if not approval:
         raise AppError("not_found", "Approval was not found.", 404)
-    run = await session.get(ExecutionRun, approval.run_id)
+    run = await session.get(ExecutionRun, approval.run_id, populate_existing=True)
     if approval.status != "pending" or not run or run.status != "awaiting_approval" or run.cancel_requested:
         raise AppError("approval_expired", "Approval is no longer pending for an active run.", 409)
     if decision == "accept" and not approval_within_boundary(run, approval):

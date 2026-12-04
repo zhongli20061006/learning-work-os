@@ -3,6 +3,7 @@ from pydantic import Field
 from sqlalchemy import select
 
 from src.content_sharing import content_overview, require_owned_project, require_owned_space
+from src.database import write_transaction
 from src.dependencies import SessionDep
 from src.errors import AppError
 from src.lifecycle.access import visible_content
@@ -100,9 +101,10 @@ async def patch_space(space_id: str, payload: SpacePatch, session: SessionDep):
     if payload.status is not None:
         from src.memory.service import MemoryLease
 
-        async with MemoryLease(session.bind):
+        async with MemoryLease(session.bind), write_transaction(session):
             return await _patch_space(space_id, payload, session)
-    return await _patch_space(space_id, payload, session)
+    async with write_transaction(session):
+        return await _patch_space(space_id, payload, session)
 
 
 async def _patch_space(space_id, payload, session):
@@ -166,7 +168,7 @@ async def _patch_space(space_id, payload, session):
 async def change_space_lifecycle(space_id: str, payload: LifecycleChange, request: Request, session: SessionDep):
     from src.memory.service import MemoryLease
 
-    async with MemoryLease(session.bind):
+    async with MemoryLease(session.bind), write_transaction(session):
         return await _change_space_lifecycle(space_id, payload, request, session)
 
 

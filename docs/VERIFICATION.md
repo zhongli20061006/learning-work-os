@@ -1,5 +1,23 @@
 # Learning OS 验证与验收记录
 
+## v0.3.3 合并前后端一致性补丁（2026-12-04，源码检查点待审阅 / WAITING_FOR_USER_ACCEPTANCE）
+
+按用户确认的范围与三项口径实施纯后端一致性补丁，沿用既有迁移 `20261128_0026_page_images` 与 `web/dist`，本轮未接触 `18770` 长期验收实例、验收库 `e8` 或正式库 `0015`，停在源码检查点等待审阅与后续切回 `18770` 的单独授权。
+
+**源码变更。**
+- **显式 SQLite 写事务与统一锁序**：在 `backend/src/database.py` 新增 `begin_immediate()` 与 `write_transaction()`（要求新鲜 `AsyncSession`，将 `BEGIN IMMEDIATE` 作为首条物理 SQL，异常或正常退出时均在释放外层 `MemoryLease` 前完成回滚或提交）。已接入 `materials/b2_router.py`（上传提交期/解析/节点关联与取消关联）、`materials/page_images.py`（发图提交）、`content_sharing.py`（生命周期与关联留存）、`projects/router.py`（硬删除/生命周期/状态变更）、`spaces/router.py`、`memory/router.py`、`memory/egress.py`（出站审计写事务内复核 Run 活动状态）、`learning/router.py`（证据与掌握度决策）、`sessions/router.py`（发消息入队）、`work/router.py`（任务启动）及 `runtime/router.py`（Run 取消与审批决策），保持 `lock_project()` 时间戳更新，锁序固定为 `MemoryLease → BEGIN IMMEDIATE → commit/rollback → release MemoryLease`。
+- **Worker 终态归属与心跳韧性**：在 `backend/src/runtime/queue.py` 新增 `require_publishable_run()` 并收紧 `cancel_run()` / `decide_approval()` 的写事务重读；在 `backend/src/runtime/worker.py` 合并停止收尾逻辑 `_settle_stopped_run()`，仅在短写事务内结算仍由当前 Worker 持有且处于 `running` / `awaiting_approval` 的 Run（以事务内最新 `cancel_requested` 为准），保护 `handlers.py`（`handle_coding`、`handle_exercise`、`wait_approval`）、`domain_handlers.py`、`material_handler.py`、`learning_handoff_handler.py`、`practice_handlers.py` 与 `practice_interaction_handler.py` 的最终提交不被关闭阶段取消或异常覆盖，保留显式取消 `awaiting_review` 的既有合同。心跳改为单语句 SQLite UPSERT 与 `2000ms` 短等待预算（`< 15s` 在线窗口，并在 `finally` 还原连接池 `busy_timeout=30000`）；对可识别瞬时 `SQLITE_BUSY`/`SQLITE_LOCKED` 限频记录后继续下周期，不可重试错误立即终止主循环并上抛，且 `WorkerLock.release()` 置于独立 `finally` 确保释放。
+- **项目硬删除、安全清理与迟到结算**：`projects/router.py` 的 `DELETE /projects/{project_id}` 纳入 `MemoryLease` 与 `write_transaction()`，在数据库提交并释放租约后调用 `projects/service.py::remove_project_files()`。`remove_project_files()` 收紧严格 UUID 校验，逐层检查 `data_dir` 至受管目录及子树内重解析点并拒绝穿透；按确认口径在 DB 删除提交后返回 `204`，清理失败或发现重解析点时记录脱敏待处理 ID 诊断供人工补清理。`model_gateway/service.py` 的 `settle()` 与 `release()` 在既有 `BEGIN IMMEDIATE` 事务内复核项目是否存在：项目已删时仍正常结算/释放预算与费用，保持 `request_payload` 与 `response_payload` 为 `{}`。
+
+**隔离 RED → GREEN 与回归验证。**
+- 新增隔离回归套件 `backend/tests/test_v033_backend_consistency.py`（全合成数据、隔离 SQLite、屏障控制先后顺序）：
+  - **RED 基线**：在 `6ca84c8` 上复现关键入口缺少首条物理 `BEGIN IMMEDIATE`、Worker 关闭取消/异常覆盖已提交 `awaiting_review`/`succeeded`、反向取消竞态、心跳遇 `SQLITE_BUSY` 退出与缺短等待预算、不可重试及退出心跳异常泄露 `WorkerLock`、删除后迟到 `settle()` 写回响应正文、以及中间目录/子树重解析点缺少脱敏诊断。
+  - **GREEN 结果**：修复后 **17 passed / 11.52s**（0 warning），覆盖物理 `SQLITE_BUSY_SNAPSHOT (517)` 复现、真实 `create_app` 路由 SQL trace、`parse` 与材料删除双序决策、双进程（真实子进程 + 实际 `MemoryLease`）锁序无死锁、真实 `handle_coding` 关闭异常保护、心跳短预算且不污染连接池 `busy_timeout=30000`、删除阻断未出站请求体与迟到 `settle()`/`release()`、B2/B8 目录与受控联接点及 `PermissionError` 脱敏诊断，以及慢出站租约争用、取消释放和等响应头期间释放租约。
+- **关联后端回归（18 个测试文件）**：执行 `test_v033_backend_consistency.py`、`test_runtime.py`、`test_runtime_handlers.py`、`test_gateway.py`、`test_b2_materials.py`、`test_b5_memory.py`、`test_b6_memory_store.py`、`test_b6_memory_scope.py`、`test_memory_retrieval.py`、`test_lifecycle.py`、`test_f3_session_lifecycle.py`、`test_learning_page_images.py`、`test_learning_handoff.py`、`test_b9_boundaries.py`、`test_business_api.py`、`test_domain_api.py`、`test_practice_interaction.py`、`test_node_practice.py`：**303 passed**；另 2 项因本机 `D:\pip_tmp` 临时目录 ACL 及 `.venv\Scripts\python.exe` 子进程重定向器受环境影响，改用忽略目录 `.task-temp/backend-consistency-20261204` 与基线 CPython 3.11.4 + `PYTHONPATH` 复测后 **2 passed**（合计 **305/305 passed**）。
+- **静态检查与清理后复核**：Ruff `0.16.10` 对全部 23 个新增/修改 Python 文件执行 `--no-cache` 检查 **All checks passed**；清理 unused imports 后复跑 `test_v033_backend_consistency.py`、`test_learning_handoff.py`、`test_practice_interaction.py`、`test_node_practice.py`、`test_runtime_handlers.py`、`test_runtime.py` 共 **92 passed / 62.48s**。临时目录 `.task-temp/backend-consistency-20261204` 已清理。
+
+**未覆盖边界与延后项。** 本轮全部使用隔离合成 SQLite 与模拟传输，未运行前端/Playwright，未操作或切换 `18770` 长期验收环境（其仍运行 `7edbeea` / `0026`），未调用真实供应商或原生 Codex 沙箱。Worker 队列解耦（审批等待与执行槽分离）、`MemoryLease` 出站机制重构、`DomainWorkspace.tsx`/`App.tsx` 拆分与旧 `conftest.py` 夹具统一继续登记在下一版本。B9 仍为 `WAITING_FOR_USER_ACCEPTANCE`。
+
 ## B9 原长期验收环境接入（2026-12-01，WAITING_FOR_USER_ACCEPTANCE）
 
 已验证候选来自源码 `7edbeea8a3377c212a18df74644aad6f2feee8d3`，包含 B8 整改 `9b92b40`。接入前确认 `18770` 无监听、验收库属于原 `e8` 且待处理 Run 为 0。使用 SQLite 在线备份核对一致性，保护旧前端与关联文件，备份位于 `E:\learning-os-protection\v033-b9-20261201-7edbeea`。同步 74 个构建文件，最后原子替换首页，通过原 `start-v033.ps1` 启动实例 `e5580446ff304f8cb6ae7fa4032b9bb0`，继续使用 `20261128_0026_page_images`。

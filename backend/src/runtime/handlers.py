@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 from uuid import uuid4
 
+from src.database import write_transaction
 from src.errors import AppError
 from src.materials.service import (
     MAX_FILE_BYTES,
@@ -34,7 +35,12 @@ from src.models import (
 )
 from src.runtime.codex import CodexClient, powershell_workspace
 from src.runtime.domain_handlers import handle_model
-from src.runtime.queue import add_event, approval_within_boundary
+from src.runtime.queue import (
+    ACTIVE_WORKER_STATUSES,
+    add_event,
+    approval_within_boundary,
+    require_publishable_run,
+)
 from src.runtime.sandbox import require_sandbox
 
 
@@ -180,25 +186,25 @@ async def handle_exercise(worker, run: ExecutionRun) -> None:
     finally:
         await client.close()
     async with worker.db.session() as session:
-        current = await session.get(ExecutionRun, run.id)
-        attempt = await session.get(PracticeAttempt, run.input_data["attempt_id"])
-        attempt.stdout, attempt.stderr, attempt.exit_code = (
-            executed["stdout"],
-            executed["stderr"],
-            executed["exit_code"],
-        )
-        attempt.status = "succeeded" if executed["status"] == "passed" else "failed"
-        current.result = {"attempt_id": attempt.id, "passed": attempt.status == "succeeded", **executed}
-        current.status = "succeeded" if attempt.status == "succeeded" else "failed"
-        current.error = (
-            None if attempt.status == "succeeded" else "Practice tests did not pass. See the test report."
-        )
-        from src.runtime.domain_handlers import _save_artifact
+        async with write_transaction(session):
+            current = await require_publishable_run(session, run.id, worker)
+            attempt = await session.get(PracticeAttempt, run.input_data["attempt_id"])
+            attempt.stdout, attempt.stderr, attempt.exit_code = (
+                executed["stdout"],
+                executed["stderr"],
+                executed["exit_code"],
+            )
+            attempt.status = "succeeded" if executed["status"] == "passed" else "failed"
+            current.result = {"attempt_id": attempt.id, "passed": attempt.status == "succeeded", **executed}
+            current.status = "succeeded" if attempt.status == "succeeded" else "failed"
+            current.error = (
+                None if attempt.status == "succeeded" else "Practice tests did not pass. See the test report."
+            )
+            from src.runtime.domain_handlers import _save_artifact
 
-        await _save_artifact(session, current, "test_report", "练习测试报告",
-                             json.dumps(current.result, ensure_ascii=False))
-        await add_event(session, run.id, current.status, current.result)
-        await session.commit()
+            await _save_artifact(session, current, "test_report", "练习测试报告",
+                                 json.dumps(current.result, ensure_ascii=False))
+            await add_event(session, run.id, current.status, current.result)
 
 
 def copy_material_snapshot(material: Material, workspace: Path) -> dict:
@@ -279,32 +285,33 @@ async def wait_approval(worker, run_id: str, client: CodexClient, message: dict)
         else "command"
     )
     async with worker.db.session() as session:
-        run = await session.get(ExecutionRun, run_id)
-        approval = Approval(run_id=run_id, request_id=str(message["id"]), kind=kind, payload=payload)
-        session.add(approval)
-        await session.flush()
-        # Out-of-bound approvals remain visible, with accept disabled by the same backend rule.
-        run.status = "awaiting_approval"
-        await add_event(
-            session,
-            run_id,
-            "approval_requested",
-            {
-                "approval_id": approval.id,
-                "kind": kind,
-                "payload": payload,
-                "can_accept": approval_within_boundary(run, approval),
-            },
-        )
-        await session.commit()
-        approval_id = approval.id
+        async with write_transaction(session):
+            run = await require_publishable_run(session, run_id, worker)
+            approval = Approval(run_id=run_id, request_id=str(message["id"]), kind=kind, payload=payload)
+            session.add(approval)
+            await session.flush()
+            # Out-of-bound approvals remain visible, with accept disabled by the same backend rule.
+            run.status = "awaiting_approval"
+            await add_event(
+                session,
+                run_id,
+                "approval_requested",
+                {
+                    "approval_id": approval.id,
+                    "kind": kind,
+                    "payload": payload,
+                    "can_accept": approval_within_boundary(run, approval),
+                },
+            )
+            approval_id = approval.id
+    response = None
     while True:
         async with worker.db.session() as session:
             run = await session.get(ExecutionRun, run_id)
             approval = await session.get(Approval, approval_id)
-            if run.cancel_requested:
+            if run is None or run.cancel_requested or run.status != "awaiting_approval":
                 raise asyncio.CancelledError()
-            if approval.status == "decided":
+            if approval and approval.status == "decided":
                 decision = approval.decision
                 if decision == "accept" and not approval_within_boundary(run, approval):
                     decision = "decline"
@@ -316,11 +323,15 @@ async def wait_approval(worker, run_id: str, client: CodexClient, message: dict)
                     if kind == "permissions"
                     else {"decision": decision}
                 )
-                await client.reply(message["id"], response)
-                run.status = "running"
-                await session.commit()
-                return
+                break
         await asyncio.sleep(0.2)
+    await client.reply(message["id"], response)
+    async with worker.db.session() as session:
+        async with write_transaction(session):
+            run = await require_publishable_run(session, run_id, worker, statuses=ACTIVE_WORKER_STATUSES)
+            if run.status != "awaiting_approval":
+                raise asyncio.CancelledError()
+            run.status = "running"
 
 
 async def handle_coding(worker, run: ExecutionRun) -> None:
@@ -523,34 +534,34 @@ async def handle_coding(worker, run: ExecutionRun) -> None:
         if run.permission_level == 0 and changed_files:
             raise AppError("read_only_violation", "The read-only run unexpectedly changed files.", 409)
         async with worker.db.session() as session:
-            current = await session.get(ExecutionRun, run.id)
-            current.result = {
-                "source_path": material.source_path,
-                "baseline_manifest": baseline,
-                "workspace_path": str(workspace),
-                "changed_files": changed_files,
-                "candidate_manifest": candidates,
-                "text": "".join(output),
-                "test_status": report["status"],
-            }
-            current.status = "awaiting_review"
-            task = await session.get(Task, run.task_id)
-            task.status = "waiting_review"
-            from src.runtime.domain_handlers import _save_artifact
+            async with write_transaction(session):
+                current = await require_publishable_run(session, run.id, worker)
+                current.result = {
+                    "source_path": material.source_path,
+                    "baseline_manifest": baseline,
+                    "workspace_path": str(workspace),
+                    "changed_files": changed_files,
+                    "candidate_manifest": candidates,
+                    "text": "".join(output),
+                    "test_status": report["status"],
+                }
+                current.status = "awaiting_review"
+                task = await session.get(Task, run.task_id)
+                task.status = "waiting_review"
+                from src.runtime.domain_handlers import _save_artifact
 
-            await _save_artifact(session, current, "diff", "代码差异", diff)
-            await _save_artifact(session, current, "candidate_manifest", "候选文件清单",
-                                 json.dumps(candidates, ensure_ascii=False))
-            await _save_artifact(session, current, "test_report", "Work 测试报告",
-                                 json.dumps(report, ensure_ascii=False))
-            await _save_artifact(session, current, "summary", "执行摘要", "".join(output))
-            await add_event(
-                session,
-                run.id,
-                "awaiting_review",
-                {"changed_files": changed_files, "test_status": report["status"]},
-            )
-            await session.commit()
+                await _save_artifact(session, current, "diff", "代码差异", diff)
+                await _save_artifact(session, current, "candidate_manifest", "候选文件清单",
+                                     json.dumps(candidates, ensure_ascii=False))
+                await _save_artifact(session, current, "test_report", "Work 测试报告",
+                                     json.dumps(report, ensure_ascii=False))
+                await _save_artifact(session, current, "summary", "执行摘要", "".join(output))
+                await add_event(
+                    session,
+                    run.id,
+                    "awaiting_review",
+                    {"changed_files": changed_files, "test_status": report["status"]},
+                )
     except BaseException:
         if thread_id and turn_id:
             try:

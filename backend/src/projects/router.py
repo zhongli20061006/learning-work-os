@@ -1,4 +1,5 @@
 import hashlib
+import logging
 from pathlib import Path
 
 from fastapi import APIRouter, Request, Response
@@ -7,6 +8,7 @@ from sqlalchemy import or_, select, update
 from starlette.concurrency import run_in_threadpool
 
 from src.content_sharing import content_overview, refresh_content_retention, require_owned_project
+from src.database import write_transaction
 from src.dependencies import SessionDep
 from src.errors import AppError
 from src.identity.service import ensure_identity
@@ -42,6 +44,7 @@ from src.projects.service import InputModel, Title, remove_project_files, requir
 from src.serialization import serialize
 
 router = APIRouter(tags=["projects"])
+logger = logging.getLogger(__name__)
 
 
 @router.get("/projects/{project_id}/lifecycle-impact")
@@ -135,9 +138,10 @@ async def patch_project(project_id: str, payload: ProjectPatch, session: Session
     if payload.status is not None:
         from src.memory.service import MemoryLease
 
-        async with MemoryLease(session.bind):
+        async with MemoryLease(session.bind), write_transaction(session):
             return await _patch_project(project_id, payload, session)
-    return await _patch_project(project_id, payload, session)
+    async with write_transaction(session):
+        return await _patch_project(project_id, payload, session)
 
 
 async def _patch_project(project_id, payload, session):
@@ -163,7 +167,7 @@ async def _patch_project(project_id, payload, session):
 async def change_project_lifecycle(project_id: str, payload: LifecycleChange, request: Request, session: SessionDep):
     from src.memory.service import MemoryLease
 
-    async with MemoryLease(session.bind):
+    async with MemoryLease(session.bind), write_transaction(session):
         return await _change_project_lifecycle(project_id, payload, request, session)
 
 
@@ -184,36 +188,53 @@ async def _change_project_lifecycle(project_id, payload, request, session):
 
 @router.delete("/projects/{project_id}", status_code=204)
 async def delete_project(project_id: str, request: Request, session: SessionDep):
-    project = await require_owned_project(session, project_id)
-    await refresh_content_retention(session)
-    retained = list(await session.scalars(select(ContentRetention).where(
-        ContentRetention.source_project_id == project_id,
-    ).limit(20)))
-    if retained:
-        names = {"material": "材料", "session": "会话", "evidence": "学习证据", "artifact": "成果", "graph": "学习地图"}
-        kinds = "、".join(names[kind] for kind in sorted({row.kind for row in retained}))
-        raise AppError("CONTENT_RETAINED", f"此项目保存着需要保留的内容或历史记录（{kinds}），暂不能删除。移除关联不会删除原内容。", 409)
-    active = await session.scalar(select(ExecutionRun.id).where(
-        ExecutionRun.project_id == project_id,
-        ExecutionRun.status.in_(["queued", "running", "awaiting_approval", "awaiting_review"]),
-    ))
-    if active:
-        raise AppError("RUN_ACTIVE", "Cancel active runs and review pending work before deleting this project.", 409)
-    material_ids = list(await session.scalars(select(Material.id).where(Material.project_id == project_id)))
-    runs = list(await session.scalars(select(ExecutionRun).where(ExecutionRun.project_id == project_id)))
-    run_ids = [run.id for run in runs]
-    for record in await session.scalars(select(UsageRecord).where(UsageRecord.project_id == project_id)):
-        record.request_payload, record.response_payload = {}, {}
-    for credential in await session.scalars(select(RuntimeState).where(RuntimeState.key.like("gateway:%"))):
-        if credential.value.get("run_id") in run_ids:
-            await session.delete(credential)
-    await session.execute(update(MemoryEntry).where(
-        MemoryEntry.project_id == project_id, MemoryEntry.layer == "personal", MemoryEntry.deleted.is_(False)
-    ).values(project_id=None))
-    await session.delete(project)
-    await session.commit()
+    from src.memory.service import MemoryLease
+
+    async with MemoryLease(session.bind), write_transaction(session):
+        project = await require_owned_project(session, project_id)
+        await refresh_content_retention(session)
+        retained = list(await session.scalars(select(ContentRetention).where(
+            ContentRetention.source_project_id == project_id,
+        ).limit(20)))
+        if retained:
+            names = {"material": "材料", "session": "会话", "evidence": "学习证据", "artifact": "成果", "graph": "学习地图"}
+            kinds = "、".join(names[kind] for kind in sorted({row.kind for row in retained}))
+            raise AppError("CONTENT_RETAINED", f"此项目保存着需要保留的内容或历史记录（{kinds}），暂不能删除。移除关联不会删除原内容。", 409)
+        active = await session.scalar(select(ExecutionRun.id).where(
+            ExecutionRun.project_id == project_id,
+            ExecutionRun.status.in_(["queued", "running", "awaiting_approval", "awaiting_review"]),
+        ))
+        if active:
+            raise AppError("RUN_ACTIVE", "Cancel active runs and review pending work before deleting this project.", 409)
+        material_ids = list(await session.scalars(select(Material.id).where(Material.project_id == project_id)))
+        runs = list(await session.scalars(select(ExecutionRun).where(ExecutionRun.project_id == project_id)))
+        run_ids = [run.id for run in runs]
+        run_id_set = set(run_ids)
+        for record in await session.scalars(select(UsageRecord).where(UsageRecord.project_id == project_id)):
+            record.request_payload, record.response_payload = {}, {}
+        for credential in await session.scalars(select(RuntimeState).where(RuntimeState.key.like("gateway:%"))):
+            if credential.value.get("run_id") in run_id_set:
+                await session.delete(credential)
+        await session.execute(update(MemoryEntry).where(
+            MemoryEntry.project_id == project_id, MemoryEntry.layer == "personal", MemoryEntry.deleted.is_(False)
+        ).values(project_id=None))
+        await session.delete(project)
     config = request.app.state.settings
-    await run_in_threadpool(remove_project_files, Path(config.data_dir), material_ids, run_ids)
+    try:
+        pending = await run_in_threadpool(remove_project_files, Path(config.data_dir), material_ids, run_ids)
+    except Exception as exc:
+        logger.warning(
+            "Project file cleanup aborted after DB deletion: project_id=%s error=%s",
+            project_id,
+            type(exc).__name__,
+        )
+    else:
+        if pending:
+            logger.warning(
+                "Project file cleanup left pending items after DB deletion: project_id=%s pending=%s",
+                project_id,
+                pending,
+            )
     return Response(status_code=204)
 
 

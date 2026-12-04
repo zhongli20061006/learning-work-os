@@ -1,20 +1,20 @@
 """Memory-free node questions and text-only AI reviews on the existing Run ledger."""
 
-import asyncio
 import json
 
 from pydantic import Field, ValidationError
 
 from src.content_sharing import require_owned_space
+from src.database import write_transaction
 from src.errors import AppError
 from src.lifecycle.access import require_run_access
 from src.model_gateway.service import Gateway, response_text
-from src.models import Assessment, ContextSnapshot, ExecutionRun, Practice, PracticeAttempt
+from src.models import Assessment, ContextSnapshot, Practice, PracticeAttempt
 from src.practices.interaction_contracts import InteractionConfig
 from src.practices.service import require_attempt_access, require_practice
 from src.projects.service import InputModel, Text, Title, lock_project
 from src.runtime.domain_handlers import parse_json_output
-from src.runtime.queue import add_event
+from src.runtime.queue import add_event, require_publishable_run
 from src.security import redact_secrets
 
 
@@ -89,41 +89,38 @@ async def handle_practice_model(worker, run):
     ):
         raise AppError("MODEL_OUTPUT_INVALID", "Review feedback entries are invalid.", 502)
     async with worker.db.session() as session:
-        await lock_project(session, run.project_id)
-        current = await session.get(ExecutionRun, run.id)
-        await session.refresh(current)
-        if current.cancel_requested:
-            raise asyncio.CancelledError()
-        await require_run_access(session, current, action="reference")
-        snapshot = await session.get(ContextSnapshot, current.context_snapshot_id)
-        await require_owned_space(session, snapshot.space_id, active=True)
-        if run.kind == "node_practice_generate":
-            target = snapshot.resolved_context["node"]
-            practice = Practice(project_id=run.project_id, space_id=snapshot.space_id,
-                node_id=target["node_id"], node_revision_id=target["node_revision_id"],
-                source="model", source_run_id=current.id, **parsed.model_dump(exclude={"interaction_config"}))
-            session.add(practice)
-            await session.flush()
-            if parsed.interaction_config:
-                from src.models import PracticeInteractionConfig
-                session.add(PracticeInteractionConfig(practice_id=practice.id, schema_version=1,
-                    definition=parsed.interaction_config.definition.model_dump(),
-                    grading={key: rule.model_dump() for key, rule in parsed.interaction_config.grading.items()}))
-            result = {"practice_id": practice.id, "title": practice.title, "type": practice.type}
-        else:
-            practice = await require_practice(session, current.input_data["practice_id"], active=True)
-            attempt = await session.get(PracticeAttempt, current.input_data["attempt_id"])
-            await require_attempt_access(session, attempt, practice, action="reference")
-            target = snapshot.resolved_context.get("node") or {}
-            assessment = Assessment(project_id=current.project_id, node_id=target.get("node_id"),
-                node_revision_id=target.get("node_revision_id"), session_id=current.session_id,
-                attempt_id=attempt.id, context_snapshot_id=snapshot.id, kind="tutor_evaluation",
-                findings=parsed.model_dump(), source_run_id=current.id, confirmed_by_user=False)
-            session.add(assessment)
-            await session.flush()
-            attempt.status = "succeeded"
-            result = {"attempt_id": attempt.id, "assessment_id": assessment.id, "findings": assessment.findings}
-        current.result = result
-        current.status = "succeeded"
-        await add_event(session, current.id, "succeeded", result)
-        await session.commit()
+        async with write_transaction(session):
+            current = await require_publishable_run(session, run.id, worker)
+            await lock_project(session, run.project_id)
+            await require_run_access(session, current, action="reference")
+            snapshot = await session.get(ContextSnapshot, current.context_snapshot_id)
+            await require_owned_space(session, snapshot.space_id, active=True)
+            if run.kind == "node_practice_generate":
+                target = snapshot.resolved_context["node"]
+                practice = Practice(project_id=run.project_id, space_id=snapshot.space_id,
+                    node_id=target["node_id"], node_revision_id=target["node_revision_id"],
+                    source="model", source_run_id=current.id, **parsed.model_dump(exclude={"interaction_config"}))
+                session.add(practice)
+                await session.flush()
+                if parsed.interaction_config:
+                    from src.models import PracticeInteractionConfig
+                    session.add(PracticeInteractionConfig(practice_id=practice.id, schema_version=1,
+                        definition=parsed.interaction_config.definition.model_dump(),
+                        grading={key: rule.model_dump() for key, rule in parsed.interaction_config.grading.items()}))
+                result = {"practice_id": practice.id, "title": practice.title, "type": practice.type}
+            else:
+                practice = await require_practice(session, current.input_data["practice_id"], active=True)
+                attempt = await session.get(PracticeAttempt, current.input_data["attempt_id"])
+                await require_attempt_access(session, attempt, practice, action="reference")
+                target = snapshot.resolved_context.get("node") or {}
+                assessment = Assessment(project_id=current.project_id, node_id=target.get("node_id"),
+                    node_revision_id=target.get("node_revision_id"), session_id=current.session_id,
+                    attempt_id=attempt.id, context_snapshot_id=snapshot.id, kind="tutor_evaluation",
+                    findings=parsed.model_dump(), source_run_id=current.id, confirmed_by_user=False)
+                session.add(assessment)
+                await session.flush()
+                attempt.status = "succeeded"
+                result = {"attempt_id": attempt.id, "assessment_id": assessment.id, "findings": assessment.findings}
+            current.result = result
+            current.status = "succeeded"
+            await add_event(session, current.id, "succeeded", result)

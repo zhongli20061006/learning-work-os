@@ -17,11 +17,11 @@ import httpx
 from sqlalchemy import func, select, text
 
 from src.config import settings
-from src.database import Database
+from src.database import Database, write_transaction
 from src.errors import AppError
 from src.memory.egress import OutboundBody, validate_outbound_context
 from src.model_gateway.secrets import SecretStore
-from src.models import Budget, ExecutionRun, PromptVersion, ProviderConfig, RuntimeState, UsageRecord
+from src.models import Budget, ExecutionRun, Project, PromptVersion, ProviderConfig, RuntimeState, UsageRecord
 from src.security import redact_secrets, redact_text
 
 # Proxy configuration is resolved here instead of by httpx. urllib reports every
@@ -572,61 +572,63 @@ class Gateway:
         from src.models import PageImageBudget
 
         async with self.db.session() as session:
-            await session.execute(text("BEGIN IMMEDIATE"))
-            record = await session.scalar(select(UsageRecord).where(UsageRecord.request_id == request_id))
-            if record is None or record.status != "reserved":
-                return
-            record.response_payload = redact_secrets(response)
-            usage = response.get("usage")
-            if (
-                not isinstance(usage, dict)
-                or not isinstance(usage.get("input_tokens"), int)
-                or not isinstance(usage.get("output_tokens"), int)
-            ):
-                record.status = "unknown_usage"
-                await session.commit()
-                return
-            input_tokens, output_tokens = usage["input_tokens"], usage["output_tokens"]
-            cached = (usage.get("input_tokens_details") or {}).get("cached_tokens", 0)
-            if (
-                input_tokens < 0
-                or output_tokens < 0
-                or not isinstance(cached, int)
-                or not 0 <= cached <= input_tokens
-            ):
-                record.status = "unknown_usage"
-                await session.commit()
-                return
-            record.input_tokens, record.output_tokens, record.cached_tokens = (
-                input_tokens,
-                output_tokens,
-                cached,
-            )
-            record.status = "settled"
-            if record.purpose == PAGE_IMAGE_PURPOSE:
-                image_budget = await session.scalar(
-                    select(PageImageBudget).where(PageImageBudget.day == record.price_snapshot["day"])
+            async with write_transaction(session):
+                record = await session.scalar(select(UsageRecord).where(UsageRecord.request_id == request_id))
+                if record is None or record.status != "reserved":
+                    return
+                project_exists = await session.get(Project, record.project_id) is not None
+                if project_exists:
+                    record.response_payload = redact_secrets(response)
+                else:
+                    record.request_payload = {}
+                    record.response_payload = {}
+                usage = response.get("usage")
+                if (
+                    not isinstance(usage, dict)
+                    or not isinstance(usage.get("input_tokens"), int)
+                    or not isinstance(usage.get("output_tokens"), int)
+                ):
+                    record.status = "unknown_usage"
+                    return
+                input_tokens, output_tokens = usage["input_tokens"], usage["output_tokens"]
+                cached = (usage.get("input_tokens_details") or {}).get("cached_tokens", 0)
+                if (
+                    input_tokens < 0
+                    or output_tokens < 0
+                    or not isinstance(cached, int)
+                    or not 0 <= cached <= input_tokens
+                ):
+                    record.status = "unknown_usage"
+                    return
+                record.input_tokens, record.output_tokens, record.cached_tokens = (
+                    input_tokens,
+                    output_tokens,
+                    cached,
                 )
-                if image_budget:
-                    image_budget.reserved_tokens = max(0, image_budget.reserved_tokens - record.reserved_tokens)
-                    image_budget.used_tokens += input_tokens + output_tokens
-                    image_budget.reserved_calls = max(0, image_budget.reserved_calls - 1)
-                    image_budget.used_calls += 1
-            else:
-                budget = await session.scalar(select(Budget).where(Budget.day == record.price_snapshot["day"]))
-                if budget:
-                    budget.reserved_tokens = max(0, budget.reserved_tokens - record.reserved_tokens)
-                    budget.used_tokens += input_tokens + output_tokens
-            price = record.price_snapshot
-            if price.get("price_date") and all(
-                price.get(name) is not None for name in ("input_price", "cached_price", "output_price")
-            ):
-                record.cost = (
-                    (input_tokens - cached) * price["input_price"]
-                    + cached * price["cached_price"]
-                    + output_tokens * price["output_price"]
-                ) / 1_000_000
-            await session.commit()
+                record.status = "settled"
+                if record.purpose == PAGE_IMAGE_PURPOSE:
+                    image_budget = await session.scalar(
+                        select(PageImageBudget).where(PageImageBudget.day == record.price_snapshot["day"])
+                    )
+                    if image_budget:
+                        image_budget.reserved_tokens = max(0, image_budget.reserved_tokens - record.reserved_tokens)
+                        image_budget.used_tokens += input_tokens + output_tokens
+                        image_budget.reserved_calls = max(0, image_budget.reserved_calls - 1)
+                        image_budget.used_calls += 1
+                else:
+                    budget = await session.scalar(select(Budget).where(Budget.day == record.price_snapshot["day"]))
+                    if budget:
+                        budget.reserved_tokens = max(0, budget.reserved_tokens - record.reserved_tokens)
+                        budget.used_tokens += input_tokens + output_tokens
+                price = record.price_snapshot
+                if price.get("price_date") and all(
+                    price.get(name) is not None for name in ("input_price", "cached_price", "output_price")
+                ):
+                    record.cost = (
+                        (input_tokens - cached) * price["input_price"]
+                        + cached * price["cached_price"]
+                        + output_tokens * price["output_price"]
+                    ) / 1_000_000
 
     async def release(self, request_id: str, exc: BaseException) -> None:
         """Return a reservation the provider provably never saw.
@@ -638,31 +640,35 @@ class Gateway:
         from src.models import PageImageBudget
 
         async with self.db.session() as session:
-            await session.execute(text("BEGIN IMMEDIATE"))
-            record = await session.scalar(select(UsageRecord).where(UsageRecord.request_id == request_id))
-            if record is None or record.status != "reserved":
-                return
-            record.status = "released"
-            record.response_payload = {
-                "error": {
-                    "type": type(exc).__name__,
-                    "message": redact_text(str(exc))[:500],
-                    "request_sent": False,
-                }
-            }
-            if record.purpose == PAGE_IMAGE_PURPOSE:
-                image_budget = await session.scalar(
-                    select(PageImageBudget).where(PageImageBudget.day == record.price_snapshot["day"])
-                )
-                if image_budget:
-                    image_budget.reserved_tokens = max(0, image_budget.reserved_tokens - record.reserved_tokens)
-                    image_budget.reserved_calls = max(0, image_budget.reserved_calls - 1)
-            else:
-                budget = await session.scalar(select(Budget).where(Budget.day == record.price_snapshot["day"]))
-                if budget:
-                    budget.reserved_tokens = max(0, budget.reserved_tokens - record.reserved_tokens)
-            record.reserved_tokens = 0
-            await session.commit()
+            async with write_transaction(session):
+                record = await session.scalar(select(UsageRecord).where(UsageRecord.request_id == request_id))
+                if record is None or record.status != "reserved":
+                    return
+                project_exists = await session.get(Project, record.project_id) is not None
+                record.status = "released"
+                if project_exists:
+                    record.response_payload = {
+                        "error": {
+                            "type": type(exc).__name__,
+                            "message": redact_text(str(exc))[:500],
+                            "request_sent": False,
+                        }
+                    }
+                else:
+                    record.request_payload = {}
+                    record.response_payload = {}
+                if record.purpose == PAGE_IMAGE_PURPOSE:
+                    image_budget = await session.scalar(
+                        select(PageImageBudget).where(PageImageBudget.day == record.price_snapshot["day"])
+                    )
+                    if image_budget:
+                        image_budget.reserved_tokens = max(0, image_budget.reserved_tokens - record.reserved_tokens)
+                        image_budget.reserved_calls = max(0, image_budget.reserved_calls - 1)
+                else:
+                    budget = await session.scalar(select(Budget).where(Budget.day == record.price_snapshot["day"]))
+                    if budget:
+                        budget.reserved_tokens = max(0, budget.reserved_tokens - record.reserved_tokens)
+                record.reserved_tokens = 0
 
     async def respond(
         self, run_id: str, purpose: str, payload: dict, *, request_id: str | None = None

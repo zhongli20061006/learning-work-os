@@ -1,10 +1,43 @@
 import sqlite3
-from contextlib import closing
+from contextlib import asynccontextmanager, closing
 from pathlib import Path
 
-from sqlalchemy import event
+from sqlalchemy import event, text
 from sqlalchemy.engine import make_url
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+DEFAULT_BUSY_TIMEOUT_MS = 30_000
+
+
+async def begin_immediate(session: AsyncSession) -> None:
+    """Start an explicit SQLite BEGIN IMMEDIATE transaction on a fresh AsyncSession.
+
+    Calling this before the first read or write guarantees that authorization,
+    version and state checks run inside the writer transaction and avoids
+    SQLITE_BUSY_SNAPSHOT (517) lock-upgrade failures under WAL.
+    """
+    if session.in_transaction():
+        raise RuntimeError("begin_immediate requires a fresh session without an active transaction.")
+    await session.execute(text("BEGIN IMMEDIATE"))
+
+
+@asynccontextmanager
+async def write_transaction(session: AsyncSession):
+    """Run a unit of work inside an explicit BEGIN IMMEDIATE transaction.
+
+    Commits on normal exit if the transaction is still open, and rolls back on
+    any exception before exiting so outer locks (such as MemoryLease) are never
+    released while a SQLite write lock is still held.
+    """
+    await begin_immediate(session)
+    try:
+        yield session
+        if session.in_transaction():
+            await session.commit()
+    except BaseException:
+        if session.in_transaction():
+            await session.rollback()
+        raise
 
 
 def migrate_database(url: str):
@@ -49,7 +82,7 @@ class Database:
             cursor = connection.cursor()
             cursor.execute("PRAGMA foreign_keys=ON")
             cursor.execute("PRAGMA journal_mode=WAL")
-            cursor.execute("PRAGMA busy_timeout=30000")
+            cursor.execute(f"PRAGMA busy_timeout={DEFAULT_BUSY_TIMEOUT_MS}")
             cursor.close()
 
     async def create_tables(self):

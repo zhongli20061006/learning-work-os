@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from src.content_sharing import require_owned_project
+from src.database import write_transaction
 from src.dependencies import SessionDep
 from src.errors import AppError
 from src.lifecycle.access import require_run_access, visible_content
@@ -75,9 +76,9 @@ async def get_run(run_id: str, session: SessionDep):
 
 @router.post("/runs/{run_id}/cancel")
 async def cancel(run_id: str, session: SessionDep):
-    await _owned_run(session, run_id, action=None)
-    run = await cancel_run(session, run_id)
-    await session.commit()
+    async with write_transaction(session):
+        await _owned_run(session, run_id, action=None)
+        run = await cancel_run(session, run_id)
     result = serialize(run)
     try:
         await require_run_access(session, run)
@@ -107,12 +108,12 @@ async def artifacts(run_id: str, session: SessionDep):
 
 @router.post("/approvals/{approval_id}/decision")
 async def approval_decision(approval_id: str, body: Decision, session: SessionDep):
-    approval = await session.get(Approval, approval_id)
-    if not approval:
-        raise AppError("not_found", "Approval was not found.", 404)
-    await _owned_run(session, approval.run_id, action="reference")
-    approval = await decide_approval(session, approval_id, body.decision)
-    await session.commit()
+    async with write_transaction(session):
+        approval = await session.get(Approval, approval_id)
+        if not approval:
+            raise AppError("not_found", "Approval was not found.", 404)
+        await _owned_run(session, approval.run_id, action="reference")
+        approval = await decide_approval(session, approval_id, body.decision)
     return serialize(approval)
 
 

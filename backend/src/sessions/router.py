@@ -10,6 +10,7 @@ from sqlalchemy import func, select
 from src.agents.context import freeze_context, validate_evidence_refs
 from src.agents.registry import resolve_agent
 from src.content_sharing import require_owned_space, retain_content
+from src.database import begin_immediate
 from src.dependencies import SessionDep
 from src.errors import AppError
 from src.lifecycle.access import public_message, require_content_access, visible_content, visible_runs
@@ -354,6 +355,7 @@ async def list_messages(session_id: str, session: SessionDep):
 
 @router.post("/sessions/{session_id}/messages", status_code=201)
 async def send_message(session_id: str, payload: MessageCreate, request: Request, session: SessionDep):
+    await begin_immediate(session)
     item = await require_entity(session, Session, session_id)
     await require_owned_space(session, item.space_id)
     await require_content_access(session, "session", item)

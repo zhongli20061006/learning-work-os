@@ -16,6 +16,7 @@ from sqlalchemy import func, select
 from starlette.concurrency import run_in_threadpool
 
 from src.content_sharing import require_owned_project, require_owned_space, retain_content
+from src.database import write_transaction
 from src.dependencies import SessionDep
 from src.errors import AppError
 from src.lifecycle.access import require_content_access, visible_content
@@ -158,6 +159,9 @@ async def upload_material(space_id: str, request: Request, session: SessionDep) 
     space = await require_owned_space(session, space_id, active=True)
     if "reading" not in (space.capabilities or []):
         raise AppError("READING_REQUIRED", "Uploads require a Space with reading capability.", 409)
+    # End the pre-upload read transaction before streaming the multipart body so
+    # the commit phase can open a fresh BEGIN IMMEDIATE write transaction.
+    await session.rollback()
     content_length = request.headers.get("content-length")
     declared = content_length.strip() if content_length else ""
     if declared.isdigit() and int(declared) > library.MAX_HTTP_BYTES:
@@ -210,45 +214,49 @@ async def upload_material(space_id: str, request: Request, session: SessionDep) 
         except Exception as exc:
             raise AppError("UPLOAD_MALFORMED", "Multipart upload could not be parsed safely.", 422) from exc
         plan = await run_in_threadpool(library.prepare_upload, staged=staged, kind=kind, title=name)
-        existing = await find_receipt(session, space.id, "upload", request_id)
-        if existing:
-            if existing.request_hash != plan.payload_hash:
-                raise AppError("IDEMPOTENCY_CONFLICT", "This request_id was used for different upload bytes.", 409)
-            material_id = existing.result_refs.get("material_id")
-            material = await session.get(Material, material_id) if material_id else None
-            document = await session.get(MaterialDocument, material_id) if material_id else None
-            if not material or not document:
-                raise AppError("MATERIAL_DOCUMENT_MISSING", "Uploaded receipt has no material document.", 404)
-            return await uploaded_response(session, material, document, replayed=True)
-        material_id = new_id()
-        material_root, original_relpath = await run_in_threadpool(library.commit_upload, data_dir, material_id, plan)
+        material_root: Path | None = None
         try:
-            material = Material(
-                id=material_id, project_id=space.project_id, title=plan.title,
-                source_path=f"upload:{material_id}", snapshot_path=str(material_root / "original"),
-                manifest=plan.manifest(), analysis=plan.analysis(),
-            )
-            document = MaterialDocument(
-                material_id=material_id, source_kind=plan.source_kind, media_kind=plan.media_kind,
-                original_relpath=original_relpath, source_sha256=plan.source_sha256,
-                size_bytes=plan.size_bytes, mime_type=plan.mime_type,
-                parse_status="not_requested", current_parse_result_id=None, revision=1,
-            )
-            session.add(material)
-            session.add(document)
-            await session.flush()
-            session.add(SpaceMaterial(space_id=space.id, material_id=material.id))
-            session.add(MaterialAssociation(space_id=space.id, material_id=material.id))
-            await retain_content(session, "material", material)
-            session.add(MaterialRequest(
-                space_id=space.id, operation="upload", request_id=request_id,
-                request_hash=plan.payload_hash,
-                result_refs={"material_id": material.id, "document": access.document_value(document)},
-            ))
-            await session.commit()
-        except Exception:
-            await session.rollback()
-            await run_in_threadpool(shutil.rmtree, material_root, True)
+            async with write_transaction(session):
+                space = await require_owned_space(session, space_id, active=True)
+                if "reading" not in (space.capabilities or []):
+                    raise AppError("READING_REQUIRED", "Uploads require a Space with reading capability.", 409)
+                existing = await find_receipt(session, space.id, "upload", request_id)
+                if existing:
+                    if existing.request_hash != plan.payload_hash:
+                        raise AppError("IDEMPOTENCY_CONFLICT", "This request_id was used for different upload bytes.", 409)
+                    material_id = existing.result_refs.get("material_id")
+                    material = await session.get(Material, material_id) if material_id else None
+                    document = await session.get(MaterialDocument, material_id) if material_id else None
+                    if not material or not document:
+                        raise AppError("MATERIAL_DOCUMENT_MISSING", "Uploaded receipt has no material document.", 404)
+                    return await uploaded_response(session, material, document, replayed=True)
+                material_id = new_id()
+                material_root, original_relpath = await run_in_threadpool(library.commit_upload, data_dir, material_id, plan)
+                material = Material(
+                    id=material_id, project_id=space.project_id, title=plan.title,
+                    source_path=f"upload:{material_id}", snapshot_path=str(material_root / "original"),
+                    manifest=plan.manifest(), analysis=plan.analysis(),
+                )
+                document = MaterialDocument(
+                    material_id=material_id, source_kind=plan.source_kind, media_kind=plan.media_kind,
+                    original_relpath=original_relpath, source_sha256=plan.source_sha256,
+                    size_bytes=plan.size_bytes, mime_type=plan.mime_type,
+                    parse_status="not_requested", current_parse_result_id=None, revision=1,
+                )
+                session.add(material)
+                session.add(document)
+                await session.flush()
+                session.add(SpaceMaterial(space_id=space.id, material_id=material.id))
+                session.add(MaterialAssociation(space_id=space.id, material_id=material.id))
+                await retain_content(session, "material", material)
+                session.add(MaterialRequest(
+                    space_id=space.id, operation="upload", request_id=request_id,
+                    request_hash=plan.payload_hash,
+                    result_refs={"material_id": material.id, "document": access.document_value(document)},
+                ))
+        except BaseException:
+            if material_root is not None:
+                await run_in_threadpool(shutil.rmtree, material_root, True)
             raise
         return await uploaded_response(session, material, document, replayed=False)
     finally:
@@ -385,71 +393,69 @@ async def get_parse_asset(material_id: str, result_id: str, asset_id: str, sessi
 async def parse_material(material_id: str, payload: ParseInput, session: SessionDep) -> dict:
     from src.runtime.queue import create_run
 
-    material = await require_entity(session, Material, material_id)
-    # Enqueue under the project writer lock so permission, receipt and pending Run
-    # checks, the queued stage version and the frozen context are decided once.
-    await lock_project(session, material.project_id)
-    document, space = await access.require_uploaded_read(session, material, space_id=payload.space_id)
-    await session.refresh(document)
-    request_hash = _hash({"material_id": material.id, "source_sha256": document.source_sha256})
-    existing = await find_receipt(session, space.id, "parse", payload.request_id)
-    if existing is None and payload.space_id is None:
-        # An implied Space must not make an existing receipt unreachable.
-        existing = await find_material_parse_receipt(session, material, payload.request_id)
-    if existing:
-        if existing.request_hash != request_hash:
-            raise AppError("IDEMPOTENCY_CONFLICT", "This request_id was used for another parse source.", 409)
-        run = await session.get(ExecutionRun, existing.result_refs.get("run_id"))
-        result = await session.get(MaterialParseResult, existing.result_refs.get("result_id"))
-        if not run or not result:
-            raise AppError("NOT_FOUND", "Parse receipt has no Run or result.", 404)
-        return {"run": serialize(run), "result": access.parse_result_value(result), "replayed": True}
-    active_runs = list(await session.scalars(select(ExecutionRun).where(
-        ExecutionRun.kind == "material_parse",
-        ExecutionRun.status.in_(["queued", "running", "awaiting_approval", "awaiting_review"]),
-    )))
-    if any(run.input_data.get("material_id") == material.id for run in active_runs):
-        raise AppError("MATERIAL_PARSE_BUSY", "This material already has an active parse Run.", 409)
-    lifecycle = await session.scalar(select(ContentLifecycle).where(
-        ContentLifecycle.kind == "material", ContentLifecycle.content_id == material.id,
-    ))
-    queued_revision = document.revision + 1
-    parser_name, parser_version = readers.parser_identity(document.media_kind)
-    result_id = new_id()
-    result = MaterialParseResult(
-        id=result_id, material_id=material.id, source_sha256=document.source_sha256,
-        parser_name=parser_name, parser_version=parser_version, schema_version=1,
-        result_relpath=None, result_sha256=None, status="queued",
-        diagnostics={"scope": "Bounded local extraction; unsupported media stay explicit."},
-        source_run_id=None,
-    )
-    session.add(result)
-    await session.flush()
-    run = await create_run(
-        session, material.project_id, "material_parse",
-        {
-            "material_id": material.id,
-            "parse_result_id": result.id,
-            "source_sha256": document.source_sha256,
-            "space_id": space.id,
-            "project_id": material.project_id,
-            "document_revision": queued_revision,
-            "document_stage": "queued",
-            "parser_name": result.parser_name,
-            "parser_version": result.parser_version,
-            "schema_version": result.schema_version,
-            "material_lifecycle_revision": lifecycle.revision if lifecycle else 1,
-            "space_lifecycle_revision": space.lifecycle_revision,
-        },
-    )
-    result.source_run_id = run.id
-    document.parse_status = "queued"
-    document.revision = queued_revision
-    session.add(MaterialRequest(
-        space_id=space.id, operation="parse", request_id=payload.request_id,
-        request_hash=request_hash, result_refs={"run_id": run.id, "result_id": result.id},
-    ))
-    await session.commit()
+    async with write_transaction(session):
+        material = await require_entity(session, Material, material_id)
+        # Keep the project timestamp updated inside the same BEGIN IMMEDIATE transaction.
+        await lock_project(session, material.project_id)
+        document, space = await access.require_uploaded_read(session, material, space_id=payload.space_id)
+        request_hash = _hash({"material_id": material.id, "source_sha256": document.source_sha256})
+        existing = await find_receipt(session, space.id, "parse", payload.request_id)
+        if existing is None and payload.space_id is None:
+            # An implied Space must not make an existing receipt unreachable.
+            existing = await find_material_parse_receipt(session, material, payload.request_id)
+        if existing:
+            if existing.request_hash != request_hash:
+                raise AppError("IDEMPOTENCY_CONFLICT", "This request_id was used for another parse source.", 409)
+            run = await session.get(ExecutionRun, existing.result_refs.get("run_id"))
+            result = await session.get(MaterialParseResult, existing.result_refs.get("result_id"))
+            if not run or not result:
+                raise AppError("NOT_FOUND", "Parse receipt has no Run or result.", 404)
+            return {"run": serialize(run), "result": access.parse_result_value(result), "replayed": True}
+        active_runs = list(await session.scalars(select(ExecutionRun).where(
+            ExecutionRun.kind == "material_parse",
+            ExecutionRun.status.in_(["queued", "running", "awaiting_approval", "awaiting_review"]),
+        )))
+        if any(run.input_data.get("material_id") == material.id for run in active_runs):
+            raise AppError("MATERIAL_PARSE_BUSY", "This material already has an active parse Run.", 409)
+        lifecycle = await session.scalar(select(ContentLifecycle).where(
+            ContentLifecycle.kind == "material", ContentLifecycle.content_id == material.id,
+        ))
+        queued_revision = document.revision + 1
+        parser_name, parser_version = readers.parser_identity(document.media_kind)
+        result_id = new_id()
+        result = MaterialParseResult(
+            id=result_id, material_id=material.id, source_sha256=document.source_sha256,
+            parser_name=parser_name, parser_version=parser_version, schema_version=1,
+            result_relpath=None, result_sha256=None, status="queued",
+            diagnostics={"scope": "Bounded local extraction; unsupported media stay explicit."},
+            source_run_id=None,
+        )
+        session.add(result)
+        await session.flush()
+        run = await create_run(
+            session, material.project_id, "material_parse",
+            {
+                "material_id": material.id,
+                "parse_result_id": result.id,
+                "source_sha256": document.source_sha256,
+                "space_id": space.id,
+                "project_id": material.project_id,
+                "document_revision": queued_revision,
+                "document_stage": "queued",
+                "parser_name": result.parser_name,
+                "parser_version": result.parser_version,
+                "schema_version": result.schema_version,
+                "material_lifecycle_revision": lifecycle.revision if lifecycle else 1,
+                "space_lifecycle_revision": space.lifecycle_revision,
+            },
+        )
+        result.source_run_id = run.id
+        document.parse_status = "queued"
+        document.revision = queued_revision
+        session.add(MaterialRequest(
+            space_id=space.id, operation="parse", request_id=payload.request_id,
+            request_hash=request_hash, result_refs={"run_id": run.id, "result_id": result.id},
+        ))
     return {"run": serialize(run), "result": access.parse_result_value(result), "replayed": False}
 
 
@@ -524,87 +530,87 @@ async def list_node_materials(node_id: str, session: SessionDep) -> dict:
 
 @router.post("/nodes/{node_id}/materials", status_code=201)
 async def link_node_material(node_id: str, payload: NodeMaterialInput, session: SessionDep) -> dict:
-    node = await require_entity(session, LearningNode, node_id)
-    user, space, version, _member = await access.require_node_reading_member(session, node)
-    material = await require_entity(session, Material, payload.material_id)
-    await access.require_node_material_reference(session, material, space)
-    document = await session.get(MaterialDocument, material.id)
-    if document:
-        await access.require_uploaded_read(session, material, space_id=space.id)
-    request_hash = _hash({
-        "node_id": node.id, "material_id": material.id,
-        "graph_version_id": version.id, "expected_revision": payload.expected_revision,
-    })
-    existing = await find_receipt(session, space.id, "link", payload.request_id)
-    if existing:
-        if existing.request_hash != request_hash:
-            raise AppError("IDEMPOTENCY_CONFLICT", "This request_id was used for a different link.", 409)
-        link = await session.get(LearningNodeMaterial, existing.result_refs.get("link_id"))
-        if not link:
-            raise AppError("NOT_FOUND", "Link receipt has no current link.", 404)
-        return {"link": link_value(link, access.material_value(material, document)), "replayed": True}
-    await lock_project(session, node.project_id)
-    current_revision = await node_material_collection_revision(session, node.id, space.id)
-    if payload.expected_revision != current_revision:
-        raise AppError("VERSION_CONFLICT", "Node material selection changed; reload before linking.", 409)
-    duplicate = await session.scalar(select(LearningNodeMaterial.id).where(
-        LearningNodeMaterial.node_id == node.id,
-        LearningNodeMaterial.material_id == material.id,
-    ))
-    if duplicate:
-        raise AppError("MATERIAL_ALREADY_LINKED", "Material is already linked to this node.", 409)
-    link = LearningNodeMaterial(
-        node_id=node.id, material_id=material.id, revision=current_revision + 1,
-        created_in_space_id=space.id, created_by_user_id=user.id,
-    )
-    session.add(link)
-    await session.flush()
-    session.add(MaterialRequest(
-        space_id=space.id, operation="link", request_id=payload.request_id,
-        request_hash=request_hash,
-        result_refs={"link_id": link.id, "material_id": material.id, "node_id": node.id,
-                     "collection_revision": link.revision},
-    ))
-    await session.commit()
+    async with write_transaction(session):
+        node = await require_entity(session, LearningNode, node_id)
+        user, space, version, _member = await access.require_node_reading_member(session, node)
+        material = await require_entity(session, Material, payload.material_id)
+        await access.require_node_material_reference(session, material, space)
+        document = await session.get(MaterialDocument, material.id)
+        if document:
+            await access.require_uploaded_read(session, material, space_id=space.id)
+        request_hash = _hash({
+            "node_id": node.id, "material_id": material.id,
+            "graph_version_id": version.id, "expected_revision": payload.expected_revision,
+        })
+        existing = await find_receipt(session, space.id, "link", payload.request_id)
+        if existing:
+            if existing.request_hash != request_hash:
+                raise AppError("IDEMPOTENCY_CONFLICT", "This request_id was used for a different link.", 409)
+            link = await session.get(LearningNodeMaterial, existing.result_refs.get("link_id"))
+            if not link:
+                raise AppError("NOT_FOUND", "Link receipt has no current link.", 404)
+            return {"link": link_value(link, access.material_value(material, document)), "replayed": True}
+        await lock_project(session, node.project_id)
+        current_revision = await node_material_collection_revision(session, node.id, space.id)
+        if payload.expected_revision != current_revision:
+            raise AppError("VERSION_CONFLICT", "Node material selection changed; reload before linking.", 409)
+        duplicate = await session.scalar(select(LearningNodeMaterial.id).where(
+            LearningNodeMaterial.node_id == node.id,
+            LearningNodeMaterial.material_id == material.id,
+        ))
+        if duplicate:
+            raise AppError("MATERIAL_ALREADY_LINKED", "Material is already linked to this node.", 409)
+        link = LearningNodeMaterial(
+            node_id=node.id, material_id=material.id, revision=current_revision + 1,
+            created_in_space_id=space.id, created_by_user_id=user.id,
+        )
+        session.add(link)
+        await session.flush()
+        session.add(MaterialRequest(
+            space_id=space.id, operation="link", request_id=payload.request_id,
+            request_hash=request_hash,
+            result_refs={"link_id": link.id, "material_id": material.id, "node_id": node.id,
+                         "collection_revision": link.revision},
+        ))
     return {"link": link_value(link, access.material_value(material, document)), "replayed": False}
 
 
 @router.post("/nodes/{node_id}/materials/{link_id}/unlink")
 async def unlink_node_material(node_id: str, link_id: str, payload: NodeUnlinkInput,
                                session: SessionDep) -> dict:
-    node = await require_entity(session, LearningNode, node_id)
-    user, space, version, _member = await access.require_node_reading_member(session, node)
-    existing = await find_receipt(session, space.id, "unlink", payload.request_id)
-    if existing:
-        material_id = existing.result_refs.get("material_id")
+    async with write_transaction(session):
+        node = await require_entity(session, LearningNode, node_id)
+        user, space, version, _member = await access.require_node_reading_member(session, node)
+        existing = await find_receipt(session, space.id, "unlink", payload.request_id)
+        if existing:
+            material_id = existing.result_refs.get("material_id")
+            request_hash = _hash({
+                "node_id": node.id, "link_id": link_id, "material_id": material_id,
+                "graph_version_id": version.id, "expected_revision": payload.expected_revision,
+            })
+            if existing.request_hash != request_hash:
+                raise AppError("IDEMPOTENCY_CONFLICT", "This request_id was used for another unlink.", 409)
+            return {"link_id": link_id, "material_id": material_id, "unlinked": True, "replayed": True}
+        link = await require_entity(session, LearningNodeMaterial, link_id)
+        if link.node_id != node.id:
+            raise AppError("NOT_FOUND", "Node material link was not found.", 404)
         request_hash = _hash({
-            "node_id": node.id, "link_id": link_id, "material_id": material_id,
+            "node_id": node.id, "link_id": link.id, "material_id": link.material_id,
             "graph_version_id": version.id, "expected_revision": payload.expected_revision,
         })
-        if existing.request_hash != request_hash:
-            raise AppError("IDEMPOTENCY_CONFLICT", "This request_id was used for another unlink.", 409)
-        return {"link_id": link_id, "material_id": material_id, "unlinked": True, "replayed": True}
-    link = await require_entity(session, LearningNodeMaterial, link_id)
-    if link.node_id != node.id:
-        raise AppError("NOT_FOUND", "Node material link was not found.", 404)
-    request_hash = _hash({
-        "node_id": node.id, "link_id": link.id, "material_id": link.material_id,
-        "graph_version_id": version.id, "expected_revision": payload.expected_revision,
-    })
-    await lock_project(session, node.project_id)
-    await session.refresh(link)
-    if link.revision != payload.expected_revision:
-        raise AppError("VERSION_CONFLICT", "Node material link changed; reload before unlinking.", 409)
-    material_id = link.material_id
-    # The set version advances on removal too, so a stale expected_revision can never
-    # re-link the same node from an older selection view (ABA).
-    collection_revision = await node_material_collection_revision(session, node.id, space.id) + 1
-    await session.delete(link)
-    session.add(MaterialRequest(
-        space_id=space.id, operation="unlink", request_id=payload.request_id,
-        request_hash=request_hash,
-        result_refs={"link_id": link_id, "material_id": material_id, "node_id": node.id,
-                     "collection_revision": collection_revision},
-    ))
-    await session.commit()
+        await lock_project(session, node.project_id)
+        await session.refresh(link)
+        if link.revision != payload.expected_revision:
+            raise AppError("VERSION_CONFLICT", "Node material link changed; reload before unlinking.", 409)
+        material_id = link.material_id
+        # The set version advances on removal too, so a stale expected_revision can never
+        # re-link the same node from an older selection view (ABA).
+        collection_revision = await node_material_collection_revision(session, node.id, space.id) + 1
+        await session.delete(link)
+        session.add(MaterialRequest(
+            space_id=space.id, operation="unlink", request_id=payload.request_id,
+            request_hash=request_hash,
+            result_refs={"link_id": link_id, "material_id": material_id, "node_id": node.id,
+                         "collection_revision": collection_revision},
+        ))
     return {"link_id": link_id, "material_id": material_id, "unlinked": True, "replayed": False}

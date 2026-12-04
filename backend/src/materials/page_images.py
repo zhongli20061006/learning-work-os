@@ -18,6 +18,7 @@ from sqlalchemy import func, select
 from src.agents.context import freeze_context
 from src.agents.registry import resolve_agent
 from src.content_sharing import require_owned_space
+from src.database import begin_immediate
 from src.dependencies import SessionDep
 from src.errors import AppError
 from src.learning.activities import require_current_session
@@ -425,6 +426,7 @@ async def ask_page_image_question(
     if upload is not None and hasattr(upload, "read"):
         uploaded_bytes = await upload.read()
 
+    await begin_immediate(session)
     space = await require_owned_space(session, space_id, active=True)
     if "reading" not in (space.capabilities or []):
         raise AppError("READING_REQUIRED", "页面图片提问需要包含阅读能力的学习空间。", 409)

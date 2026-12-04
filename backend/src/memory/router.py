@@ -7,6 +7,7 @@ from fastapi import APIRouter, Query, Request, Response
 from sqlalchemy import or_, select
 
 from src.content_sharing import require_owned_project, require_owned_space
+from src.database import write_transaction
 from src.dependencies import SessionDep
 from src.errors import AppError
 from src.identity.service import get_default_workspace
@@ -125,7 +126,7 @@ async def _confirm(session, candidate, workspace, operation, request_id):
 
 @router.post("/projects/{project_id}/memory-candidates", status_code=201)
 async def create_candidate(project_id: str, payload: CandidateCreate, session: SessionDep, request: Request):
-    async with MemoryLease(session.bind), session.begin():
+    async with MemoryLease(session.bind), write_transaction(session):
         await require_owned_project(session, project_id, active=True)
         workspace = await get_default_workspace(session)
         operation = "create"
@@ -174,7 +175,7 @@ async def list_memory(project_id: str, session: SessionDep, request: Request,
 
 @router.post("/memory-candidates/{candidate_id}/decision")
 async def decide_candidate(candidate_id: str, payload: Decision, session: SessionDep, request: Request):
-    async with MemoryLease(session.bind), session.begin():
+    async with MemoryLease(session.bind), write_transaction(session):
         row = await require_entity(session, MemoryCandidate, candidate_id)
         await require_owned_project(session, row.project_id, active=True)
         workspace = await get_default_workspace(session)
@@ -202,7 +203,7 @@ async def decide_candidate(candidate_id: str, payload: Decision, session: Sessio
 
 @router.post("/sessions/{session_id}/memory-confirmations", status_code=201)
 async def confirm_message_memory(session_id: str, payload: MemoryConfirmation, session: SessionDep, request: Request):
-    async with MemoryLease(session.bind), session.begin():
+    async with MemoryLease(session.bind), write_transaction(session):
         theme = await require_entity(session, Session, session_id)
         await require_owned_project(session, theme.project_id)
         workspace = await get_default_workspace(session)
@@ -238,7 +239,7 @@ async def confirm_message_memory(session_id: str, payload: MemoryConfirmation, s
 
 @router.patch("/memory/{memory_id}")
 async def patch_memory(memory_id: str, payload: MemoryPatch, session: SessionDep, request: Request):
-    async with MemoryLease(session.bind), session.begin():
+    async with MemoryLease(session.bind), write_transaction(session):
         entry, workspace = await _owned_entry(session, memory_id, active=True)
         operation = "modify"
         previous, signature = await _receipt(session, workspace, operation, payload.request_id, memory_id,
@@ -267,7 +268,7 @@ async def patch_memory(memory_id: str, payload: MemoryPatch, session: SessionDep
 @router.delete("/memory/{memory_id}", status_code=204)
 async def delete_memory(memory_id: str, session: SessionDep, expected_revision: Annotated[int, Query(ge=1)],
                         request_id: Annotated[str, Query(min_length=1, max_length=100)]):
-    async with MemoryLease(session.bind), session.begin():
+    async with MemoryLease(session.bind), write_transaction(session):
         entry, workspace = await _owned_entry(session, memory_id, active=True)
         operation = "revoke"
         previous, signature = await _receipt(session, workspace, operation, request_id, memory_id,

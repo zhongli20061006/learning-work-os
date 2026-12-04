@@ -4,6 +4,7 @@ import json
 
 import httpx
 
+from src.database import write_transaction
 from src.errors import AppError
 from src.lifecycle.access import require_run_access
 from src.memory.service import MemoryLease, validate_frozen_memory
@@ -60,11 +61,14 @@ class OutboundBody(httpx.AsyncByteStream):
         try:
             # Audit contains only identity/order, never memory or request text.
             async with self.db.session() as session:
-                from src.memory.audit import record_outbound_retrieval
+                async with write_transaction(session):
+                    run = await session.get(ExecutionRun, self.run_id)
+                    if run is None or run.cancel_requested or run.status not in {"running", "awaiting_approval"}:
+                        raise AppError("run_unavailable", "Model calls require an active, uncancelled run.", 409)
+                    from src.memory.audit import record_outbound_retrieval
 
-                await record_outbound_retrieval(session, self.run_id)
-                await add_event(session, self.run_id, "context_egress_started", {"request_id": self.request_id})
-                await session.commit()
+                    await record_outbound_retrieval(session, self.run_id)
+                    await add_event(session, self.run_id, "context_egress_started", {"request_id": self.request_id})
             self.started = True
             yield self.body
         finally:

@@ -8,6 +8,7 @@ from sqlalchemy import inspect, or_, select
 from sqlalchemy.exc import IntegrityError
 from starlette.concurrency import run_in_threadpool
 
+from src.database import write_transaction
 from src.dependencies import SessionDep
 from src.errors import AppError
 from src.identity.service import ensure_identity, get_default_workspace
@@ -173,7 +174,7 @@ async def change_content_lifecycle(kind: Literal["material", "session", "evidenc
                                    payload: ContentLifecycleInput, request: Request, session: SessionDep):
     from src.memory.service import MemoryLease
 
-    async with MemoryLease(session.bind):
+    async with MemoryLease(session.bind), write_transaction(session):
         return await _change_content_lifecycle(kind, content_id, payload, request, session)
 
 
@@ -472,39 +473,39 @@ def register_associations(kind):
         return await association_values(session, kind, item)
 
     async def create_association(content_id: str, payload: AssociationInput, session: SessionDep):
-        item = await require_content(session, kind, content_id, action="reference")
-        if payload.space_id:
-            await require_owned_space(session, payload.space_id, active=True)
-        else:
-            await require_owned_project(session, payload.project_id, active=True)
-        duplicate = await session.scalar(select(association.id).where(
-            getattr(association, owner) == content_id,
-            association.project_id == payload.project_id, association.space_id == payload.space_id,
-        ))
-        if duplicate:
-            raise AppError("ASSOCIATION_EXISTS", "该内容已关联此位置。", 409)
-        row = association(**{owner: content_id, **payload.model_dump()})
-        session.add(row)
-        try:
-            await session.flush()
-            await retain_content(session, kind, item)
-            await session.commit()
-        except IntegrityError as exc:
-            await session.rollback()
-            raise AppError("ASSOCIATION_CONFLICT", "目标或关联已改变，请刷新重试。", 409) from exc
-        return next(value for value in await association_values(session, kind, item) if value["id"] == row.id)
+        async with write_transaction(session):
+            item = await require_content(session, kind, content_id, action="reference")
+            if payload.space_id:
+                await require_owned_space(session, payload.space_id, active=True)
+            else:
+                await require_owned_project(session, payload.project_id, active=True)
+            duplicate = await session.scalar(select(association.id).where(
+                getattr(association, owner) == content_id,
+                association.project_id == payload.project_id, association.space_id == payload.space_id,
+            ))
+            if duplicate:
+                raise AppError("ASSOCIATION_EXISTS", "该内容已关联此位置。", 409)
+            row = association(**{owner: content_id, **payload.model_dump()})
+            session.add(row)
+            try:
+                await session.flush()
+                await retain_content(session, kind, item)
+            except IntegrityError as exc:
+                await session.rollback()
+                raise AppError("ASSOCIATION_CONFLICT", "目标或关联已改变，请刷新重试。", 409) from exc
+            return next(value for value in await association_values(session, kind, item) if value["id"] == row.id)
 
     async def remove_association(content_id: str, association_id: str, session: SessionDep):
-        await require_content(session, kind, content_id, selectable=False)
-        row = await require_entity(session, association, association_id)
-        if getattr(row, owner) != content_id:
-            raise AppError("NOT_FOUND", "Association was not found.", 404)
-        if row.space_id:
-            await require_owned_space(session, row.space_id)
-        else:
-            await require_owned_project(session, row.project_id)
-        await session.delete(row)
-        await session.commit()
+        async with write_transaction(session):
+            await require_content(session, kind, content_id, selectable=False)
+            row = await require_entity(session, association, association_id)
+            if getattr(row, owner) != content_id:
+                raise AppError("NOT_FOUND", "Association was not found.", 404)
+            if row.space_id:
+                await require_owned_space(session, row.space_id)
+            else:
+                await require_owned_project(session, row.project_id)
+            await session.delete(row)
         return Response(status_code=204)
 
     router.add_api_route(path, list_associations, methods=["GET"], name=f"list_{kind}_associations")

@@ -1,5 +1,9 @@
 # Learning OS Implementation Plan（当前 v0.3）
 
+## 当前：v0.3.3 合并前后端一致性补丁已完成隔离验证，停在源码检查点待审阅（2026-12-04）
+
+按用户批准的范围完成 v0.3.3 合并 `main` 前的纯后端一致性补丁（显式 SQLite `BEGIN IMMEDIATE` 关键写事务与统一锁序、Worker 终态归属与心跳韧性、项目硬删除与 `MemoryLease`/安全分层文件清理/网关迟到结算脱敏），沿用 `0026` 与既有 `web/dist`。新增 17 项隔离 RED→GREEN 回归、18 组关联后端测试（合计 305 项，含 2 项环境隔离复测）及 Ruff 0.16.10 均通过。原 `18770` 验收实例、验收库 `e8` 与正式库 `0015` 均未触碰；Worker 单槽队列解耦与 `MemoryLease` 出站机制调整留到下一版本。当前停在源码检查点等待审阅及 `18770` 切回授权，B9 仍为 `WAITING_FOR_USER_ACCEPTANCE`。详见 [验证记录](VERIFICATION.md)。
+
 ## 当前：B9 已接入原 18770，待用户验收（2026-12-01）
 
 用户明确确认 B7、B8 为 `USER_ACCEPTED`。B9 源码 `7edbeea` 含 `9b92b40` 的 B8 整改，通过隔离回归后已接入原 `18770` / `0026`，API、Worker、前端资产和原工作流入口只读核验通过。B9 进入 `WAITING_FOR_USER_ACCEPTANCE`。正式库 `0015` 的实际切换、真实付费试调、合并及推送分别需要授权。详见 [总计划](superpowers/plans/2026-10-25-v0.3.3-master-plan.md) 与 [验证记录](VERIFICATION.md)。

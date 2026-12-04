@@ -13,6 +13,7 @@ from src.agents.context import freeze_context
 from src.agents.registry import resolve_agent
 from src.config import settings
 from src.content_sharing import require_owned_project, require_owned_space
+from src.database import write_transaction
 from src.dependencies import SessionDep
 from src.errors import AppError
 from src.identity.service import ensure_identity
@@ -442,34 +443,34 @@ async def get_task(task_id: str, session: SessionDep):
 
 @router.post("/tasks/{task_id}/runs", status_code=201)
 async def launch_task(task_id: str, payload: LaunchInput, session: SessionDep):
-    task = await require_entity(session, Task, task_id)
-    if task.creation_kind == "manual":
-        _user, workspace = await ensure_identity(session)
-        await _manual_item(session, task_id, workspace.id)
-        raise AppError("MANUAL_TASK_NOT_EXECUTABLE", "Manual tasks are for task management and cannot launch execution.", 409)
-    await require_owned_project(session, task.project_id, active=True)
-    await lock_project(session, task.project_id)
-    await session.refresh(task)
-    await require_content_access(session, "task", task, action="reference")
-    if task.status == "completed":
-        raise AppError("TASK_COMPLETE", "This task has been accepted.", 409)
-    active = await session.scalar(select(ExecutionRun.id).where(
-        ExecutionRun.task_id == task_id,
-        ExecutionRun.status.in_(["queued", "running", "awaiting_approval", "awaiting_review"])))
-    if active:
-        raise AppError("RUN_ACTIVE", "Review or cancel the existing run first.", 409)
-    theme = await session.get(Session, payload.session_id) if payload.session_id else None
-    if theme and (theme.project_id != task.project_id or theme.space_id != task.space_id):
-        raise AppError("CONTEXT_UNAVAILABLE", "Task Session must use its delivery Space.", 409)
-    snapshot = await freeze_context(session, task.project_id, task.space_id, theme.id if theme else None,
-        {"kind": "task", "task_id": task.id})
-    agent = await resolve_agent(session, "coder")
-    run = await create_run(session, task.project_id, "coding", {
-        "network_enabled": payload.network_enabled,
-    }, task_id=task.id, permission_level=payload.permission_level,
-       session_id=theme.id if theme else None, context_snapshot_id=snapshot.id,
-       agent_definition_id=agent.id)
-    await session.commit()
+    async with write_transaction(session):
+        task = await require_entity(session, Task, task_id)
+        if task.creation_kind == "manual":
+            _user, workspace = await ensure_identity(session)
+            await _manual_item(session, task_id, workspace.id)
+            raise AppError("MANUAL_TASK_NOT_EXECUTABLE", "Manual tasks are for task management and cannot launch execution.", 409)
+        await require_owned_project(session, task.project_id, active=True)
+        await lock_project(session, task.project_id)
+        await session.refresh(task)
+        await require_content_access(session, "task", task, action="reference")
+        if task.status == "completed":
+            raise AppError("TASK_COMPLETE", "This task has been accepted.", 409)
+        active = await session.scalar(select(ExecutionRun.id).where(
+            ExecutionRun.task_id == task_id,
+            ExecutionRun.status.in_(["queued", "running", "awaiting_approval", "awaiting_review"])))
+        if active:
+            raise AppError("RUN_ACTIVE", "Review or cancel the existing run first.", 409)
+        theme = await session.get(Session, payload.session_id) if payload.session_id else None
+        if theme and (theme.project_id != task.project_id or theme.space_id != task.space_id):
+            raise AppError("CONTEXT_UNAVAILABLE", "Task Session must use its delivery Space.", 409)
+        snapshot = await freeze_context(session, task.project_id, task.space_id, theme.id if theme else None,
+            {"kind": "task", "task_id": task.id})
+        agent = await resolve_agent(session, "coder")
+        run = await create_run(session, task.project_id, "coding", {
+            "network_enabled": payload.network_enabled,
+        }, task_id=task.id, permission_level=payload.permission_level,
+           session_id=theme.id if theme else None, context_snapshot_id=snapshot.id,
+           agent_definition_id=agent.id)
     return serialize(run)
 
 
