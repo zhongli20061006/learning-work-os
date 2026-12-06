@@ -44,6 +44,13 @@ MAX_PROPOSAL_SOURCE_CHARS = 32_000
 STRUCTURED_MODEL_RUNS = {"exercise_generate", "graph_generate", "mastery_assess", "navigator", "proposal"}
 FENCE_OPENING = re.compile(r"```(?P<language>[\w+-]*)[ \t]*(?:\r?\n|(?=[{\[]))")
 MARKDOWN_FENCE = re.compile(FENCE_OPENING.pattern + r"(?P<body>.*?)```", re.DOTALL)
+HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
+LATEX_AMBIGUOUS_ESCAPE = re.compile(
+    r"^(?:begin|bmatrix|beta|bar|mathbf|mathbb|binom|big|Big|frac|forall|flat|"
+    r"times|text|textbf|textit|theta|tau|tilde|to|top|triangle|"
+    r"rightarrow|Rightarrow|rangle|rho|"
+    r"nabla|neq|nu|not|notin|norm|natural)(?![A-Za-z])"
+)
 GRAPH_CORRECTION_TOKENS = re.compile(r'"(?:\\.|[^"\\])*"?|[{}\[\]:,]|[^\s{}\[\]:,"]+', re.DOTALL)
 GRAPH_CORRECTION_SAFE_TOKENS = {
     "{", "}", "[", "]", ":", ",", "null", '"goal"', '"nodes"', '"edges"', '"client_key"',
@@ -85,26 +92,115 @@ def _json_object_fragments(value: str):
                     yield value[start:index + 1]
 
 
+def _repair_json_string_escapes(value: str) -> str:
+    """Repair unescaped LaTeX backslashes and raw control characters inside JSON strings.
+
+    Called only after strict json.loads fails so valid JSON is never altered.
+    """
+    out: list[str] = []
+    in_string = False
+    index = 0
+    length = len(value)
+    while index < length:
+        character = value[index]
+        if not in_string:
+            if character == '"':
+                in_string = True
+            out.append(character)
+            index += 1
+            continue
+        if character == '"':
+            in_string = False
+            out.append(character)
+            index += 1
+            continue
+        if character == "\n":
+            out.append("\\n")
+            index += 1
+            continue
+        if character == "\r":
+            out.append("\\r")
+            index += 1
+            continue
+        if character == "\t":
+            out.append("\\t")
+            index += 1
+            continue
+        if ord(character) < 0x20:
+            out.append(f"\\u{ord(character):04x}")
+            index += 1
+            continue
+        if character == "\\":
+            if index + 1 >= length:
+                out.append("\\\\")
+                index += 1
+                continue
+            nxt = value[index + 1]
+            if nxt in {'"', "\\", "/"}:
+                out.append("\\" + nxt)
+                index += 2
+                continue
+            if nxt == "u":
+                hex_part = value[index + 2:index + 6]
+                if len(hex_part) == 4 and all(ch in HEX_DIGITS for ch in hex_part):
+                    out.append(value[index:index + 6])
+                    index += 6
+                    continue
+                out.append("\\\\u")
+                index += 2
+                continue
+            if nxt in {"b", "f", "n", "r", "t"}:
+                if LATEX_AMBIGUOUS_ESCAPE.match(value[index + 1:]):
+                    out.append("\\\\" + nxt)
+                else:
+                    out.append("\\" + nxt)
+                index += 2
+                continue
+            out.append("\\\\" + nxt)
+            index += 2
+            continue
+        out.append(character)
+        index += 1
+    return "".join(out)
+
+
+def _try_loads_dict(candidate: str) -> tuple[dict | None, Exception | None]:
+    try:
+        result = json.loads(candidate)
+    except (ValueError, RecursionError) as exc:
+        return None, exc
+    if isinstance(result, dict):
+        return result, None
+    return None, None
+
+
 def parse_json_output(content: str) -> dict:
     value = content.strip()
+    first_error: Exception | None = None
     try:
         result = json.loads(value)
-    except (ValueError, RecursionError):
-        pass
+    except (ValueError, RecursionError) as exc:
+        first_error = exc
     else:
         if isinstance(result, dict):
             return result
         raise AppError("MODEL_OUTPUT_INVALID", "The model returned an invalid object.", 502)
 
-    for candidates in (_json_fence_bodies(value), _json_object_fragments(value)):
-        for candidate in candidates:
-            try:
-                result = json.loads(candidate)
-            except (ValueError, RecursionError):
-                continue
-            if isinstance(result, dict):
-                return result
-    raise AppError("MODEL_OUTPUT_INVALID", "The model did not return valid structured output.", 502)
+    candidates = [*_json_fence_bodies(value), *_json_object_fragments(value)]
+    for candidate in candidates:
+        parsed, _ = _try_loads_dict(candidate)
+        if parsed is not None:
+            return parsed
+
+    repaired_whole = _repair_json_string_escapes(value)
+    repair_candidates = [repaired_whole, *(_repair_json_string_escapes(c) for c in candidates),
+                         *_json_object_fragments(repaired_whole)]
+    for candidate in repair_candidates:
+        parsed, _ = _try_loads_dict(candidate)
+        if parsed is not None:
+            return parsed
+
+    raise AppError("MODEL_OUTPUT_INVALID", "The model did not return valid structured output.", 502) from first_error
 
 
 def _unwrap_fenced_json(content: str) -> str:

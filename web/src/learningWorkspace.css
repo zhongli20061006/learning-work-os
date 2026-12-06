@@ -5,7 +5,7 @@
 .learning-workspace-heading button, .learning-workspace-tools button { padding: 4px 8px; font-size: 11px; }
 .learning-workspace-tools [role="group"] { display: flex; flex-wrap: wrap; gap: 5px; }
 .learning-workspace-tools [aria-pressed="true"] { color: var(--green); border-color: #91aa8e; background: #edf2e9; }
-.learning-workspace-notes { position: absolute; z-index: 30; top: 52px; right: 10px; display: grid; grid-template-columns: 1fr 1fr; gap: 14px; width: min(620px, calc(100% - 20px)); max-height: min(72vh, 720px); overflow: auto; padding: 14px; border: 1px solid #9fb395; border-radius: 10px; background: #fbfcf9; box-shadow: 0 16px 45px rgb(28 48 24 / 22%); }
+.learning-workspace-notes { position: absolute; z-index: 25; top: 52px; right: 10px; display: grid; grid-template-columns: 1fr 1fr; gap: 14px; width: min(620px, calc(100% - 20px)); max-height: min(72vh, 720px); overflow: auto; padding: 14px; border: 1px solid #9fb395; border-radius: 10px; background: #fbfcf9; box-shadow: 0 16px 45px rgb(28 48 24 / 22%); }
 .learning-workspace-notes:focus-visible { outline: 3px solid var(--green); outline-offset: 2px; }
 .learning-workspace-notes > .panel { margin: 0; min-width: 0; padding: 16px; }
 .learning-workspace-panes { display: grid; min-width: 0; flex: 1; min-height: 0; }
@@ -48,7 +48,7 @@
 .learning-workspace .node-resource-footnote { margin: 0; font-size: 10px; flex: 0 0 auto; }
 .learning-workspace .node-resource-link-toggle { align-self: flex-start; font-size: 11px; padding: 3px 6px; }
 .learning-workspace-layout-menu, .learning-workspace-practice-entry { position: relative; }
-.learning-workspace-layout-menu > [role="group"], .learning-workspace-entry-popover { position: absolute; z-index: 35; top: calc(100% + 5px); right: 0; width: min(420px, calc(100vw - 32px)); max-height: min(65dvh, 560px); overflow: auto; padding: 12px; border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 12px 32px #0002; background: white; }
+.learning-workspace-layout-menu > [role="group"], .learning-workspace-entry-popover { position: absolute; z-index: 28; top: calc(100% + 5px); right: 0; width: min(420px, calc(100vw - 32px)); max-height: min(65dvh, 560px); overflow: auto; padding: 12px; border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 12px 32px #0002; background: white; }
 .learning-workspace-practice-entry { margin-right: auto; }
 .learning-workspace-entry-popover { right: auto; left: 0; }
 .learning-workspace-entry-popover > .panel { padding: 4px; margin: 0; border: 0; box-shadow: none; }

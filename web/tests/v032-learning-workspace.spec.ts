@@ -418,3 +418,105 @@ test("node practice fits its two-pane workbench and a shortcut starts the discus
     await expect(practiceQuestion).not.toBeEditable();
   } finally {await api.delete(`/api/v1/projects/${f.project.id}`); await api.dispose();}
 });
+
+
+test("opening run details from practice popover closes it cleanly and practice renders KaTeX math", async ({page}) => {
+  const api = await controlledApi();
+  const f = await fixture(api);
+  const runId = "practice-failed-diagnostic";
+  const failedRun = {
+    id: runId,
+    project_id: f.project.id,
+    kind: "node_practice_generate",
+    status: "failed",
+    result: {},
+    input_data: {},
+    error: "节点练习生成被输出上限截断（reason=max_output_tokens，输出 4096 tokens）。",
+    permission_level: 0,
+    cancel_requested: false,
+    approvals: [],
+    created_at: "2026-10-24T01:00:00Z",
+    updated_at: "2026-10-24T01:01:00Z",
+  };
+  const eventStream = [
+    "event: model_incomplete",
+    `data: ${JSON.stringify({id: "ev-1", seq: 1, type: "model_incomplete", created_at: "2026-10-24T01:00:55Z", payload: {reason: "max_output_tokens", output_tokens: 4096}})}`,
+    "",
+    "",
+  ].join("\n");
+  try {
+    const mathPractice = await api.post(`/api/v1/spaces/${f.space.id}/practices`, {
+      data: {
+        title: "向量与线性组合练习",
+        instructions: "观察向量 $\\vec{v} = 2\\vec{u}_1 + 3\\vec{u}_2$ 的线性组合。",
+        type: "quiz",
+        node_id: f.node.node_id,
+        node_revision_id: f.node.node_revision_id,
+        interaction_config: {
+          schema_version: 1,
+          definition: {
+            steps: [
+              {
+                id: "math-choice",
+                kind: "choice_prediction",
+                prompt: "若 $\\vec{u}_1 = \\begin{bmatrix}1\\\\0\\end{bmatrix}$，请选择正确结果：",
+                choices: [
+                  {id: "a", label: "线性组合 $\\vec{a} \\cdot \\vec{b}$"},
+                  {id: "b", label: "零向量 $\\vec{0}$"},
+                ],
+              },
+            ],
+            files: [],
+          },
+          grading: {"math-choice": {answer: "a"}},
+        },
+      },
+    });
+    expect(mathPractice.status()).toBe(201);
+    await page.route(`**/api/v1/nodes/${f.node.node_id}/practices/generate`, route => route.fulfill({status: 201, json: failedRun}));
+    await page.route(`**/api/v1/runs/${runId}`, route => route.fulfill({json: failedRun}));
+    await page.route(`**/api/v1/runs/${runId}/artifacts`, route => route.fulfill({json: []}));
+    await page.route(`**/api/v1/runs/${runId}/events**`, route => route.fulfill({contentType: "text/event-stream", body: eventStream}));
+
+    await page.setViewportSize({width: 1440, height: 900});
+    await page.goto(f.url);
+    await page.getByRole("button", {name: "生成 / 选择练习", exact: true}).click();
+    const popover = page.locator("#learning-workspace-practice-entry");
+    await expect(popover).toBeVisible();
+    await popover.getByRole("button", {name: "生成节点练习", exact: true}).click();
+    const openDetailsButton = popover.getByRole("button", {name: "查看运行详情", exact: true});
+    await expect(openDetailsButton).toBeVisible();
+    await openDetailsButton.click();
+
+    await expect(popover).toBeHidden();
+    const dialog = page.getByRole("dialog", {name: "运行详情", exact: true});
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toContainText("max_output_tokens");
+    await expect(dialog.locator(".event-log")).toBeVisible();
+    await expect(dialog.locator(".event-log")).toContainText("model_incomplete");
+
+    const layers = await page.evaluate(() => {
+      const backdrop = document.querySelector<HTMLElement>(".run-backdrop");
+      const entry = document.querySelector<HTMLElement>(".learning-workspace-entry-popover");
+      return {
+        backdropZ: backdrop ? Number(getComputedStyle(backdrop).zIndex) : 0,
+        entryZ: entry ? Number(getComputedStyle(entry).zIndex) : 0,
+      };
+    });
+    expect(layers.backdropZ).toBeGreaterThan(layers.entryZ);
+
+    await dialog.getByRole("button", {name: "关闭运行详情", exact: true}).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(popover).toBeHidden();
+    const activeHidden = await page.evaluate(() => Boolean(document.activeElement?.closest("[hidden]")));
+    expect(activeHidden).toBe(false);
+
+    await page.getByRole("button", {name: "练习入口", exact: true}).click();
+    await expect(popover).toBeVisible();
+    await popover.getByRole("button", {name: "向量与线性组合练习", exact: true}).click();
+    await expect(popover).toBeHidden();
+    const workspace = page.getByTestId("practice-workspace");
+    await expect(workspace.locator(".practice-step-description .katex").first()).toBeVisible();
+    await expect(workspace.locator(".practice-option .katex").first()).toBeVisible();
+  } finally {await api.delete(`/api/v1/projects/${f.project.id}`); await api.dispose();}
+});

@@ -223,7 +223,22 @@ export function useDialog(close: () => void) {
     return () => {
       cancelAnimationFrame(frame);
       document.removeEventListener("keydown", keydown);
-      previous?.focus();
+      const canFocus = (element: HTMLElement | null) =>
+        Boolean(
+          element &&
+            element !== document.body &&
+            element.isConnected &&
+            !element.closest("[hidden]") &&
+            element.getClientRects().length > 0,
+        );
+      if (canFocus(previous)) {
+        previous?.focus();
+      } else {
+        const fallback = document.querySelector<HTMLElement>(
+          '[aria-controls="learning-workspace-practice-entry"]:not(:disabled), main button:not(:disabled)',
+        );
+        if (canFocus(fallback)) fallback?.focus();
+      }
     };
   }, []);
   return ref;

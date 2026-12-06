@@ -461,3 +461,38 @@ def test_structured_output_rejects_non_objects(content):
     with pytest.raises(AppError) as error:
         parse_json_output(content)
     assert error.value.code == "MODEL_OUTPUT_INVALID"
+
+
+def test_structured_output_repairs_unescaped_latex_backslashes():
+    from src.errors import AppError
+    from src.runtime.domain_handlers import parse_json_output
+
+    raw = (
+        "```json\n"
+        '{"title": "向量与线性组合", '
+        '"instructions": "计算 $\\vec{v} = 2\\vec{u}_1 + \\frac{1}{2}\\vec{u}_2$ 与 $\\begin{bmatrix}1 \\\\ 2\\end{bmatrix}$。", '
+        '"prompt": "判断 $\\vec{a} \\cdot \\vec{b} \\neq 0$ 且 $\\vec{u} \\times \\vec{v} \\rightarrow \\text{正交}$"}\n'
+        "```"
+    )
+    # Single-backslash LaTeX payload (as commonly emitted by LLMs in JSON strings)
+    broken = raw.replace("\\\\", "\\")
+    parsed = parse_json_output(broken)
+    assert parsed["title"] == "向量与线性组合"
+    assert "\\vec{v}" in parsed["instructions"]
+    assert "\\frac{1}{2}" in parsed["instructions"]
+    assert "\\begin{bmatrix}" in parsed["instructions"]
+    assert "\\cdot" in parsed["prompt"]
+    assert "\\neq" in parsed["prompt"]
+    assert "\\times" in parsed["prompt"]
+    assert "\\rightarrow" in parsed["prompt"]
+    assert "\\text{正交}" in parsed["prompt"]
+
+    # Valid JSON strings containing literal escapes are kept untouched on pass 1.
+    valid = '{"note": "line1\\nline2\\tcol", "formula": "$\\\\vec{v}$"}'
+    assert parse_json_output(valid) == {"note": "line1\nline2\tcol", "formula": "$\\vec{v}$"}
+
+    # Unrecoverable broken JSON still fails and preserves underlying JSONDecodeError as __cause__.
+    with pytest.raises(AppError) as error:
+        parse_json_output('{"title": "unterminated string')
+    assert error.value.code == "MODEL_OUTPUT_INVALID"
+    assert isinstance(error.value.__cause__, json.JSONDecodeError)

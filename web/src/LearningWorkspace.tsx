@@ -5,6 +5,7 @@ type Pane = "resources" | "practice";
 type Mode = "split" | "main" | "ai";
 type AssistanceTab = "step" | "tutor";
 export type PracticeContent = ReactNode | ((assistanceHost: HTMLElement | null, showPracticeEntry: () => void) => ReactNode);
+export type PracticeEntryContent = ReactNode | ((close: () => void) => ReactNode);
 interface Preference {
   layout: "side" | "stack";
   ratio: number;
@@ -42,7 +43,7 @@ export function LearningWorkspace({nodeId, title, onLeave, notes, resources, pra
   resources: (selectedId: string, select: (id: string) => void, controls: {
     managementOpen: boolean; onManagementOpenChange: (open: boolean) => void; focusReading: boolean;
   }) => ReactNode;
-  practice: PracticeContent; practiceEntry?: ReactNode; tutor: ReactNode;
+  practice: PracticeContent; practiceEntry?: PracticeEntryContent; tutor: ReactNode;
   activateTutorRequest?: object;
 }) {
   const [preference, setPreference] = useState(() => read(nodeId));
@@ -61,6 +62,8 @@ export function LearningWorkspace({nodeId, title, onLeave, notes, resources, pra
   const layout = useRef<HTMLDivElement>(null);
   const notesButton = useRef<HTMLButtonElement>(null);
   const notesPanel = useRef<HTMLElement>(null);
+  const practiceEntryButton = useRef<HTMLButtonElement>(null);
+  const practiceEntryWrap = useRef<HTMLDivElement>(null);
   const tutorPanel = useRef<HTMLDivElement>(null);
   const focusedTutorRequest = useRef<object>(undefined);
   const [assistanceHost, setAssistanceHost] = useState<HTMLDivElement | null>(null);
@@ -163,9 +166,29 @@ export function LearningWorkspace({nodeId, title, onLeave, notes, resources, pra
   }, [preference.notesOpen, focused]);
   const toggleNotes = () => {
     const next = !preference.notesOpen;
+    if (next) {
+      setPracticeEntryOpen(false);
+      setLayoutOpen(false);
+    }
     patch({notesOpen: next});
     if (!next) window.requestAnimationFrame(() => notesButton.current?.focus());
   };
+  const closePracticeEntry = () => {
+    setPracticeEntryOpen(false);
+    setLayoutOpen(false);
+  };
+  useEffect(() => {
+    if (!practiceEntryOpen || focused) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || document.querySelector('[role="dialog"], dialog[open]')) return;
+      if (!(event.target instanceof Node) || !practiceEntryWrap.current?.contains(event.target)) return;
+      event.preventDefault();
+      setPracticeEntryOpen(false);
+      window.requestAnimationFrame(() => practiceEntryButton.current?.focus());
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [practiceEntryOpen, focused]);
   useEffect(() => {
     if (!focused) return;
     const close = (event: KeyboardEvent) => {
@@ -208,10 +231,10 @@ export function LearningWorkspace({nodeId, title, onLeave, notes, resources, pra
           setMobileAI(false);
         }}>{activePracticeId ? "动手练习" : "生成 / 选择练习"}</button>
       </div>
-      <div className="learning-workspace-practice-entry">
-        <button aria-expanded={practiceEntryOpen} aria-controls="learning-workspace-practice-entry" onClick={() => setPracticeEntryOpen(value => !value)}>练习入口</button>
+      <div ref={practiceEntryWrap} className="learning-workspace-practice-entry">
+        <button ref={practiceEntryButton} aria-expanded={practiceEntryOpen} aria-controls="learning-workspace-practice-entry" onClick={() => {setLayoutOpen(false); setPracticeEntryOpen(value => !value);}}>练习入口</button>
         <div id="learning-workspace-practice-entry" className="learning-workspace-entry-popover" hidden={!practiceEntryOpen}>
-          {practiceEntry}
+          {typeof practiceEntry === "function" ? practiceEntry(closePracticeEntry) : practiceEntry}
         </div>
       </div>
       <div role="group" aria-label="窄屏工作台" hidden={!narrow}>
@@ -219,7 +242,7 @@ export function LearningWorkspace({nodeId, title, onLeave, notes, resources, pra
         <button aria-pressed={mode === "ai"} onClick={() => {patch({mode: "split"}); setMobileAI(true);}}>Tutor 面板</button>
       </div>
       <div className="learning-workspace-layout-menu">
-        <button aria-expanded={layoutOpen} onClick={() => setLayoutOpen(value => !value)}>布局</button>
+        <button aria-expanded={layoutOpen} onClick={() => {setPracticeEntryOpen(false); setLayoutOpen(value => !value);}}>布局</button>
         <div role="group" aria-label="工作台布局" hidden={!layoutOpen}
           onClick={event => {if ((event.target as HTMLElement).closest("button:not(:disabled)")) setLayoutOpen(false);}}>
           <button aria-pressed={!vertical && preference.mode === "split"} onClick={() => patch({layout: "side", mode: "split"})}>左右分屏</button>

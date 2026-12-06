@@ -23,11 +23,15 @@
 .practice-step-nav button, .practice-action-row button { font-size: 12px; padding: 5px 9px; }
 .practice-step-nav button[aria-pressed="true"], .practice-file-tabs button[aria-pressed="true"] { background: var(--green-soft); border-color: var(--green); color: var(--green); }
 .practice-workspace-body { flex: 1; min-width: 0; min-height: 0; overflow: hidden auto; padding: 6px 12px 10px; }
-.practice-step-description > p { margin: 4px 0; overflow-wrap: anywhere; }
+.practice-step-description > p, .practice-step-description .markdown-body p { margin: 4px 0; overflow-wrap: anywhere; }
+.practice-step-description .markdown-body > :first-child { margin-top: 0; }
+.practice-step-description .markdown-body > :last-child { margin-bottom: 0; }
 .practice-step fieldset { min-width: 0; padding: 6px 9px; border: 1px solid var(--border); border-radius: 6px; margin: 6px 0; }
 .practice-step legend { color: var(--muted); font-size: 12px; }
 .practice-option { display: flex; gap: 10px; align-items: flex-start; padding: 4px 3px; cursor: pointer; }
 .practice-option input { flex: 0 0 auto; width: 16px; height: 16px; margin: 4px 0 0; accent-color: var(--green); }
+.practice-option > .markdown-body { flex: 1; min-width: 0; }
+.practice-option > .markdown-body p { margin: 0; overflow-wrap: anywhere; }
 .practice-code-editor { min-width: 0; width: 100%; margin: 8px 0; }
 .practice-code-editor > .fine-print { margin: 4px 0; }
 .practice-file-tabs { gap: 4px; margin-bottom: 5px; }

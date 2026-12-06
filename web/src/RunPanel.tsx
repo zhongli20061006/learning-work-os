@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import type { Run } from "./types";
 import {
@@ -41,6 +41,21 @@ function proposalGenerationMessage(run: Run) {
     return "AI 方案生成未完成，没有创建 Task。";
   return "AI 方案正在等待执行器处理。";
 }
+
+function nodePracticeGenerationMessage(run: Run) {
+  if (run.status === "queued") return "节点练习生成已排队，等待 Worker 处理。";
+  if (run.status === "running")
+    return "AI 正在生成节点练习，完成后会自动保存并可打开练习。";
+  if (run.status === "succeeded")
+    return run.result.practice_id
+      ? "节点练习已生成并保存，可回到练习入口打开。"
+      : "节点练习生成已完成，但没有返回练习记录。";
+  if (run.status === "failed")
+    return "节点练习生成失败；下方错误与事件记录显示了具体原因。";
+  if (run.status === "cancelled" || run.status === "interrupted")
+    return "节点练习生成未完成，已有练习保持不变。";
+  return "节点练习生成正在等待执行器处理。";
+}
 export function RunPanel({
   runId,
   action,
@@ -62,10 +77,20 @@ export function RunPanel({
   const { run, artifacts, events, error, streamError, live } = currentMonitor;
   const [working, setWorking] = useState(false);
   const [reviewed, setReviewed] = useState(false);
+  const [eventsOpen, setEventsOpen] = useState(false);
+  const autoOpenedFailedRun = useRef("");
   useEffect(() => {
     setWorking(false);
     setReviewed(false);
+    setEventsOpen(false);
+    autoOpenedFailedRun.current = "";
   }, [runId]);
+  useEffect(() => {
+    if (run?.status === "failed" && autoOpenedFailedRun.current !== run.id) {
+      autoOpenedFailedRun.current = run.id;
+      setEventsOpen(true);
+    }
+  }, [run?.id, run?.status]);
   const mutate = async <T,>(operation: () => Promise<T>, success?: string) => {
     setWorking(true);
     try {
@@ -159,6 +184,11 @@ export function RunPanel({
               {run.kind === "proposal" && (
                 <p className="run-progress" role="status">
                   {proposalGenerationMessage(run)}
+                </p>
+              )}
+              {run.kind === "node_practice_generate" && (
+                <p className="run-progress" role="status">
+                  {nodePracticeGenerationMessage(run)}
                 </p>
               )}
               <p className="fine-print">
@@ -324,7 +354,10 @@ export function RunPanel({
                 </section>
               )}
               <section className="run-section">
-                <details>
+                <details
+                  open={eventsOpen}
+                  onToggle={(event) => setEventsOpen(event.currentTarget.open)}
+                >
                   <summary>事件记录 · {events.length}</summary>
                   <ol className="event-log">
                     {events.map((event) => (

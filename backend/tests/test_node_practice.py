@@ -162,7 +162,7 @@ async def test_ai_review_saves_attempt_assessment_without_execution_or_mastery(c
     reviewed = await execute(context_client, tmp_path, created.json()['run']['id'], REVIEW, requests)
     assert reviewed.status == 'succeeded', reviewed.error
     assert requests[-1].get('text') == {'format': {'type': 'json_object'}}
-    assert 'text' not in requests[0], 'Question generation keeps its existing output format'
+    assert requests[0].get('text') == {'format': {'type': 'json_object'}}
     rows = (await context_client.get(f'/practices/{practice_id}/attempts')).json()
     assert rows[0]['assessment']['findings'] == REVIEW
     assert rows[0]['assessment']['confirmed_by_user'] is False
@@ -498,3 +498,152 @@ async def test_attempt_history_rejects_foreign_session_instead_of_filtering(cont
     assert listing.status_code == 404, listing.text
     assert listing.json()['error']['code'] == 'CONTEXT_UNAVAILABLE'
     assert 'OWNED_ANSWER' not in listing.text
+
+
+async def test_node_practice_generate_retries_once_after_max_output_tokens_and_repairs_latex(context_client, tmp_path):
+    from src.models import RunEvent
+
+    context = await node_context(context_client)
+    _project, space, version, node = context
+    requested = await context_client.post(f"/nodes/{node['node_id']}/practices/generate", json={
+        **generation_body(space, version, node, request_id='latex-retry'),
+        'interaction': True,
+    })
+    assert requested.status_code == 201, requested.text
+    run_id = requested.json()['id']
+    requests = []
+    # Attempt 2 intentionally uses single-backslash LaTeX commands inside a fenced JSON object.
+    latex_payload = (
+        '```json\n'
+        '{"type":"quiz","title":"向量与线性组合练习",'
+        '"instructions":"结合 $\\vec{u}_1$ 与 $\\vec{u}_2$ 理解线性组合。", '
+        '"difficulty":2,'
+        '"interaction_config":{"schema_version":1,"definition":{"steps":['
+        '{"id":"s1","kind":"choice_prediction","prompt":"若 $\\vec{v} = 2\\vec{u}_1 + \\frac{1}{2}\\vec{u}_2$，向量 $\\begin{bmatrix}2 \\\\ 1\\end{bmatrix}$ 属于哪种组合？",'
+        '"choices":[{"id":"a","label":"线性组合 $\\vec{a} \\cdot \\vec{b}$"},{"id":"b","label":"非线性变换"}]}'
+        '],"files":[]},"grading":{"s1":{"answer":"a"}}}}\n'
+        '```'
+    ).replace('\\\\', '\\')
+
+    def response(request):
+        requests.append(json.loads(request.content))
+        if len(requests) == 1:
+            return httpx.Response(200, json={
+                'id': 'provider-truncated',
+                'status': 'incomplete',
+                'incomplete_details': {'reason': 'max_output_tokens'},
+                'output': [
+                    {'type': 'reasoning', 'summary': [{'type': 'summary_text', 'text': 'long reasoning'}]},
+                    {'type': 'message', 'content': [{'type': 'output_text', 'text': '{"type":"quiz","title":"truncated'}]},
+                ],
+                'usage': {'input_tokens': 700, 'output_tokens': 4096},
+            })
+        return httpx.Response(200, json={
+            'id': 'provider-retry-ok',
+            'status': 'completed',
+            'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': latex_payload}]}],
+            'usage': {'input_tokens': 750, 'output_tokens': 420},
+        })
+
+    gateway = Gateway(context_client.context_db, api_key='test', transport=httpx.MockTransport(response))
+    worker = Worker(context_client.context_db, data_dir=tmp_path, gateway=gateway)
+    assert await worker.claim() == run_id
+    await worker.execute(run_id)
+    async with context_client.context_db.session() as session:
+        run = await session.get(ExecutionRun, run_id)
+        events = list(await session.scalars(select(RunEvent).where(RunEvent.run_id == run_id).order_by(RunEvent.seq)))
+    assert run.status == 'succeeded', run.error
+    assert len(requests) == 2
+    assert all(req.get('text') == {'format': {'type': 'json_object'}} for req in requests)
+    event_types = [ev.type for ev in events]
+    assert 'model_incomplete' in event_types
+    assert 'model_retry' in event_types
+    practice = (await context_client.get(f"/practices/{run.result['practice_id']}")).json()
+    assert '\\vec{u}_1' in practice['instructions']
+    interaction = (await context_client.get(f"/practices/{run.result['practice_id']}/interaction")).json()
+    step = interaction['definition']['steps'][0]
+    assert '\\frac{1}{2}' in step['prompt']
+    assert '\\begin{bmatrix}' in step['prompt']
+    assert '\\cdot' in step['choices'][0]['label']
+
+
+@pytest.mark.parametrize('failure_mode', ['max_output_tokens', 'content_filter', 'schema_invalid'])
+async def test_node_practice_generate_surfaces_real_failure_in_error_and_events(context_client, tmp_path, failure_mode):
+    from src.models import RunEvent
+
+    context = await node_context(context_client)
+    requested = await generate(context_client, context, request_id=f'fail-{failure_mode}')
+    assert requested.status_code == 201, requested.text
+    run_id = requested.json()['id']
+    requests = []
+
+    def response(request):
+        requests.append(json.loads(request.content))
+        if failure_mode == 'max_output_tokens':
+            return httpx.Response(200, json={
+                'id': f'resp-trunc-{len(requests)}',
+                'status': 'incomplete',
+                'incomplete_details': {'reason': 'max_output_tokens'},
+                'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': '{"title":"cut'}]}],
+                'usage': {'input_tokens': 500, 'output_tokens': 4096},
+            })
+        if failure_mode == 'content_filter':
+            return httpx.Response(200, json={
+                'id': 'resp-filter',
+                'status': 'incomplete',
+                'incomplete_details': {'reason': 'content_filter'},
+                'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': ''}]}],
+                'usage': {'input_tokens': 100, 'output_tokens': 10},
+            })
+        return httpx.Response(200, json={
+            'id': f'resp-schema-{len(requests)}',
+            'status': 'completed',
+            'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': '{"type":"quiz","title":"缺题干"}'}]}],
+            'usage': {'input_tokens': 100, 'output_tokens': 30},
+        })
+
+    gateway = Gateway(context_client.context_db, api_key='test', transport=httpx.MockTransport(response))
+    worker = Worker(context_client.context_db, data_dir=tmp_path, gateway=gateway)
+    assert await worker.claim() == run_id
+    await worker.execute(run_id)
+    async with context_client.context_db.session() as session:
+        run = await session.get(ExecutionRun, run_id)
+        events = list(await session.scalars(select(RunEvent).where(RunEvent.run_id == run_id).order_by(RunEvent.seq)))
+    assert run.status == 'failed'
+    assert run.error != 'Practice generation or review did not complete.'
+    event_types = [ev.type for ev in events]
+    if failure_mode == 'max_output_tokens':
+        assert len(requests) == 2
+        assert 'max_output_tokens' in run.error
+        assert 'model_incomplete' in event_types and 'model_retry' in event_types
+    elif failure_mode == 'content_filter':
+        assert len(requests) == 1
+        assert 'content_filter' in run.error
+        assert 'model_incomplete' in event_types
+    else:
+        assert len(requests) == 2
+        assert 'instructions' in run.error
+        assert 'model_output_invalid' in event_types and 'model_retry' in event_types
+
+
+async def test_node_practice_generate_surfaces_provider_timeout_without_swallowing(context_client, tmp_path):
+    from src.models import RunEvent
+
+    context = await node_context(context_client)
+    requested = await generate(context_client, context, request_id='fail-timeout')
+    assert requested.status_code == 201, requested.text
+    run_id = requested.json()['id']
+
+    def fail_timeout(request):
+        raise httpx.ReadTimeout('provider read timed out after 180s')
+
+    gateway = Gateway(context_client.context_db, api_key='test', transport=httpx.MockTransport(fail_timeout))
+    worker = Worker(context_client.context_db, data_dir=tmp_path, gateway=gateway)
+    assert await worker.claim() == run_id
+    await worker.execute(run_id)
+    async with context_client.context_db.session() as session:
+        run = await session.get(ExecutionRun, run_id)
+        events = list(await session.scalars(select(RunEvent).where(RunEvent.run_id == run_id).order_by(RunEvent.seq)))
+    assert run.status == 'failed'
+    assert run.error != 'Practice generation or review did not complete.'
+    assert any(ev.type == 'model_call_failed' for ev in events)

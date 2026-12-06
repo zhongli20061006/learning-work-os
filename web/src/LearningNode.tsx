@@ -350,7 +350,7 @@ export function LearningNode(
 
       </>}
       practice={props.practiceContent}
-      practiceEntry={<Panel title="在练习中应用" className="node-practice">
+      practiceEntry={(closePracticeEntry) => <Panel title="在练习中应用" className="node-practice">
         <div className="node-content">
           {practices.length ? (
             <div className="record-list">
@@ -360,6 +360,7 @@ export function LearningNode(
                   className="record-button"
                   aria-label={practice.title}
                   onClick={() => {
+                    closePracticeEntry();
                     openExercise(practice.id);
                   }}
                 >
@@ -377,7 +378,14 @@ export function LearningNode(
           )}
           <NodePracticeGeneration spaceId={spaceId} versionId={version.id} nodeId={node.node_id}
             revisionId={node.node_revision_id} runs={props.practiceRuns} watchRun={watchRun || openRun}
-            openRun={openRun} onCreated={id => openExercise(id)} />
+            openRun={run => {
+              closePracticeEntry();
+              openRun(run);
+            }}
+            onCreated={id => {
+              closePracticeEntry();
+              openExercise(id);
+            }} />
         </div>
       </Panel>}
     />

@@ -866,7 +866,7 @@ fieldset {
   position: fixed;
   inset: 0;
   background: rgba(43, 50, 36, 0.28);
-  z-index: 30;
+  z-index: 1200;
   display: flex;
   align-items: center;
   justify-content: center;

@@ -1,5 +1,16 @@
 # Learning OS 验证与验收记录
 
+## 节点练习生成失败透传／LaTeX 容错与浮层层级修复（2026-12-06，WAITING_FOR_USER_ACCEPTANCE）
+
+基线为 `codex/v033-learning-experience` 的 `f042ada`。针对「线性代数 -> 向量与线性组合」生成节点练习失败且仅显示笼统 `Practice generation or review did not complete.`、以及「在练习中应用」浮层与右侧「运行详情」抽屉重叠的问题，完成后端诊断透传、LaTeX JSON 容错与前端浮层互斥／层级修复。
+
+- **根因对账**：只读查询 `e8` 验收库失败 Run `963a1f42-b853-44e9-9e6b-74caebb92de6` 确认底层为 `deepseek-flash` 输出触及 `max_output_tokens=4096` 导致 `status="incomplete"`，但原处理器将异常包装为笼统 `Practice generation or review did not complete.` 且未写入诊断 `run_event`；同时网关 HTTP 超时本即为 180s。前端 `LearningNode.tsx` 未在点击「查看运行详情」时关闭「在练习中应用」浮层，且 `.learning-workspace-entry-popover`（`z-index: 35`）高于 `.run-backdrop`（`z-index: 30`）。
+- **后端修复与验证**：`runtime/domain_handlers.py` 的 `parse_json_output` 增加双阶段 LaTeX 反斜杠修复回退并保留 `JSONDecodeError` 根因；`model_gateway/service.py` 精简 `node_practice_generate` 提示词并要求 JSON 双转义 LaTeX；`runtime/practice_handlers.py` 启用 `json_object` 模式、按配置上限请求 `8192` tokens、写入 `model_incomplete`／`model_output_invalid`／`model_retry`／`model_call_failed` 事件与具体中文错误，并为 `node_practice_generate` 提供 1 次自动压缩重试（`practice_review` 保持单次调用）。后端 `test_node_practice.py`、`test_runtime_handlers.py`、`test_practice_interaction.py`、`test_gateway.py` 合计 **99 项通过**（更新 1 项旧断言以匹配 JSON 模式，新增 LaTeX 反斜杠修复、`max_output_tokens` 重试成功、三类失败透传与超时透传回归），涉及 5 个 Python 文件 `ruff check --no-cache` 全通过。
+- **前端修复与验证**：`LearningWorkspace.tsx` 与 `LearningNode.tsx` 同步关闭「在练习中应用」浮层并支持 `Escape` 与顶栏浮层互斥；`styles.css` 将 `.modal-backdrop, .run-backdrop` 提升至 `z-index: 1200`，`learningWorkspace.css` 将工作区浮层降至 `25`–`28`；`ui.tsx` 的 `useDialog` 关闭抽屉后避免把焦点退回隐藏节点；`RunPanel.tsx` 增加节点练习状态提示并在失败 Run 自动展开 `事件记录`；`PracticeStep.tsx` 与 `practiceWorkspace.css` 接入既有 KaTeX `<Markdown>` 渲染练习题干与选项公式。`npm run typecheck` 通过；Playwright `v032-learning-workspace.spec.ts` 与 `v032-practice-workspace.spec.ts` **15 项通过**（含新增浮层关闭／层级／焦点恢复／事件展开与 KaTeX 公式渲染用例）。测试均使用隔离合成数据与模拟供应商。
+- **受控重建与重启**：备份旧 `web/dist` 至 `data/control/task-temp/f042ada-dist-before`，确认零活动 Run 后优雅停机旧实例 `6fe182acfd984594a4a57399b43e415d`（HTTP `202`，释放 18770），执行 `npm run build`，经 `scripts/start-v033.ps1 -NoBrowser -Detached` 启动新实例 `385411bf7be34ec5a81591c4bb646993`（Worker PID `58512` 在线，`pending_runs=0`）。验证 `/api/v1/health` `200`、匿名 `/api/v1/projects` `401`、受控 `/api/v1/projects` `200`，首页与 `index-DP8plouX.js`／`index-DiI5V4hL.css` 响应哈希与新 `web/dist` 一致。`e8` 库保持 `20261128_0026_page_images`（`quick_check=ok`、外键违规 `0`），正式库 `0015` SHA-256（`6FFBCF614090B58008DB55639632509CE6C0ABD706155244EBDA3796CB2F1850`）保持不变。本轮临时目录已清理，两项既有 PNG 删除保持未暂存。
+
+当前状态为 `WAITING_FOR_USER_ACCEPTANCE`；真实 DeepSeek 供应商生成「线性代数 -> 向量与线性组合」节点练习的效果与费用体验待用户人工复测确认。
+
 ## 路线共创 AI 优先双栏与生成纠错（2026-12-06，WAITING_FOR_USER_ACCEPTANCE）
 
 基线为 `codex/v033-learning-experience` 的 `4c7adf4`。空白路线可从左侧输入或快捷方向启动，手工微调可先保存再交给 AI 修订。右侧显示候选、前置关系与变更统计，确认启用沿原路线指针操作。运行中的任务可以取消或同步状态，草稿在生成期间继续可编辑。跨图请求保持正文读取门禁，通过显式操作返回当前讨论。
