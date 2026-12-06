@@ -34,6 +34,19 @@ class ReviewFindings(InputModel):
     limitations: Text
 
 
+def parse_review_findings(content: str) -> ReviewFindings:
+    try:
+        review = ReviewFindings.model_validate(redact_secrets(parse_json_output(content)))
+        if any(
+            not item.strip() or len(item) > 5000
+            for items in (review.strengths, review.improvements, review.next_steps) for item in items
+        ):
+            raise ValueError("Review contains an invalid feedback entry")
+    except (AppError, ValueError) as exc:
+        raise AppError("MODEL_OUTPUT_INVALID", "AI 点评返回的格式有误，本次未生成点评。可重新提交 AI 点评。", 502) from exc
+    return review
+
+
 async def practice_model_input(worker, run):
     async with worker.db.session() as session:
         await require_run_access(session, run, action="reference")
@@ -64,8 +77,11 @@ async def practice_model_input(worker, run):
                        "frozen_context": context, "submission_untrusted": attempt.submission}
             attempt.status = "running"
             await session.commit()
-        return {"input": [{"role": "user", "content": json.dumps(request, ensure_ascii=False)}],
-                "max_output_tokens": 4096, "reasoning": {"effort": "low"}}
+        payload = {"input": [{"role": "user", "content": json.dumps(request, ensure_ascii=False)}],
+                   "max_output_tokens": 4096, "reasoning": {"effort": "low"}}
+        if run.kind == "practice_review":
+            payload["text"] = {"format": {"type": "json_object"}}
+        return payload
 
 
 async def handle_practice_model(worker, run):
@@ -74,20 +90,19 @@ async def handle_practice_model(worker, run):
     response = await gateway.respond(run.id, run.kind, payload, request_id="run:" + run.id)
     if response.get("status", "completed") != "completed":
         raise AppError("MODEL_INCOMPLETE", "Practice generation or review did not complete.", 502)
-    output = redact_secrets(parse_json_output(response_text(response)))
-    try:
-        parsed = (GeneratedQuestion if run.kind == "node_practice_generate" else ReviewFindings).model_validate(output)
-    except ValidationError as exc:
-        raise AppError("MODEL_OUTPUT_INVALID", "Practice question or review fields are invalid.", 502) from exc
-    if run.kind == "node_practice_generate" and parsed.type not in {"coding", "quiz", "writing"}:
-        raise AppError("MODEL_OUTPUT_INVALID", "Unsupported generated Practice type.", 502)
-    if run.kind == "node_practice_generate" and bool(parsed.interaction_config) != bool(run.input_data.get("request", {}).get("interaction")):
-        raise AppError("MODEL_OUTPUT_INVALID", "Practice format does not match the explicit generation request.", 502)
-    if run.kind == "practice_review" and any(
-        not item.strip() or len(item) > 5000
-        for key in ("strengths", "improvements", "next_steps") for item in getattr(parsed, key)
-    ):
-        raise AppError("MODEL_OUTPUT_INVALID", "Review feedback entries are invalid.", 502)
+    content = response_text(response)
+    if run.kind == "node_practice_generate":
+        output = redact_secrets(parse_json_output(content))
+        try:
+            parsed: GeneratedQuestion | ReviewFindings = GeneratedQuestion.model_validate(output)
+        except ValidationError as exc:
+            raise AppError("MODEL_OUTPUT_INVALID", "Practice question or review fields are invalid.", 502) from exc
+        if parsed.type not in {"coding", "quiz", "writing"}:
+            raise AppError("MODEL_OUTPUT_INVALID", "Unsupported generated Practice type.", 502)
+        if bool(parsed.interaction_config) != bool(run.input_data.get("request", {}).get("interaction")):
+            raise AppError("MODEL_OUTPUT_INVALID", "Practice format does not match the explicit generation request.", 502)
+    else:
+        parsed = parse_review_findings(content)
     async with worker.db.session() as session:
         async with write_transaction(session):
             current = await require_publishable_run(session, run.id, worker)

@@ -53,8 +53,9 @@ async def generate(client, context, request_id='generate-one'):
 async def execute(client, tmp_path, run_id, output, requests):
     def response(request):
         requests.append(json.loads(request.content))
+        content = output if isinstance(output, str) else json.dumps(output)
         result = {'id': 'provider-practice', 'status': 'completed',
-                  'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': json.dumps(output)}]}],
+                  'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': content}]}],
                   'usage': {'input_tokens': 20, 'output_tokens': 20}}
         return httpx.Response(200, json=result)
 
@@ -160,6 +161,8 @@ async def test_ai_review_saves_attempt_assessment_without_execution_or_mastery(c
     assert changed.status_code == 409
     reviewed = await execute(context_client, tmp_path, created.json()['run']['id'], REVIEW, requests)
     assert reviewed.status == 'succeeded', reviewed.error
+    assert requests[-1].get('text') == {'format': {'type': 'json_object'}}
+    assert 'text' not in requests[0], 'Question generation keeps its existing output format'
     rows = (await context_client.get(f'/practices/{practice_id}/attempts')).json()
     assert rows[0]['assessment']['findings'] == REVIEW
     assert rows[0]['assessment']['confirmed_by_user'] is False
@@ -189,7 +192,12 @@ async def test_python_tests_requires_actual_config_before_queue(context_client):
         assert await session.scalar(select(func.count()).select_from(PracticeCodingConfig)) == 0
 
 
-async def test_failed_review_retry_preserves_attempt_and_creates_new_evidence(context_client, tmp_path):
+@pytest.mark.parametrize('invalid_output', [
+    '{"summary":"Use "return" to explain the result","strengths":[]}',
+    {'summary': 'missing required review fields'},
+    ' ',
+])
+async def test_failed_review_retry_preserves_attempt_and_creates_new_evidence(context_client, tmp_path, invalid_output):
     context = await node_context(context_client)
     requested = await generate(context_client, context)
     assert requested.status_code == 201, requested.text
@@ -198,8 +206,10 @@ async def test_failed_review_retry_preserves_attempt_and_creates_new_evidence(co
     practice_id = generated.result['practice_id']
     body = {'mode': 'ai_review', 'request_id': 'review-fails', 'submission': {'text': 'My answer'}}
     first = (await context_client.post(f'/practices/{practice_id}/attempts', json=body)).json()
-    failed = await execute(context_client, tmp_path, first['run']['id'], {'summary': 'invalid'}, requests)
+    failed = await execute(context_client, tmp_path, first['run']['id'], invalid_output, requests)
     assert failed.status == 'failed'
+    assert '本次未生成点评' in failed.error
+    assert len(requests) == 2, 'A failed review must not silently make a second provider call'
     second = (await context_client.post(f'/practices/{practice_id}/attempts', json={
         **body, 'request_id': 'review-retry',
     })).json()
