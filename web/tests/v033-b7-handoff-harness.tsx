@@ -1,6 +1,7 @@
 import {createRoot} from "react-dom/client";
 import {LearningActivityPanel} from "../src/learning/ActivityDiscussion";
 import "../src/styles.css";
+import "../src/conversation.css";
 
 const historical = new URLSearchParams(location.search).has("historical");
 createRoot(document.getElementById("root")!).render(<LearningActivityPanel

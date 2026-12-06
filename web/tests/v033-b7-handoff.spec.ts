@@ -73,6 +73,7 @@ async function fixture(page: Page, historical = false) {
 
 test("逐项选择并预览交接来源，响应未知只确认原生成请求，纠正小结后显式开启新讨论", async ({page}) => {
   const requests = await fixture(page);
+  await page.getByRole("button", {name: "更多讨论操作", exact: true}).click();
   await page.getByRole("button", {name: "带着已有进度继续", exact: true}).click();
   await page.getByRole("combobox", {name: "原讨论", exact: true}).selectOption(history.id);
   await expect(page.getByRole("checkbox", {name: message.label, exact: true})).toBeChecked();
@@ -93,13 +94,14 @@ test("逐项选择并预览交接来源，响应未知只确认原生成请求�
   expect(requests.generations[1]).toEqual(requests.generations[0]);
   expect(requests.adoptions).toEqual([]);
   await page.reload();
+  await page.getByRole("button", {name: "更多讨论操作", exact: true}).click();
   await page.getByRole("button", {name: "带着已有进度继续", exact: true}).click();
   await page.getByRole("combobox", {name: "已有交接小结", exact: true}).selectOption("transfer-summary-run");
   await expect(page.getByRole("textbox", {name: "已做内容 1", exact: true})).toHaveValue("练习过区间查找");
   expect(requests.generations).toHaveLength(2);
   await page.getByRole("textbox", {name: "已做内容 1", exact: true}).fill("只练习过查找，还未检验边界。 ");
   await page.getByRole("button", {name: "采用小结并开启新讨论", exact: true}).click();
-  await expect(page.getByText("递归新讨论 · active · 当前", {exact: true})).toBeAttached();
+  await expect(page.getByText("递归新讨论 · 进行中 · 当前", {exact: true})).toBeAttached();
   expect(requests.adoptions).toHaveLength(1);
   expect(requests.adoptions[0]).toMatchObject({target, mode: "new_round", expected_activity_revision: 0,
     handoff: {run_id: "transfer-summary-run", sections: {observed_actions: [
@@ -109,12 +111,13 @@ test("逐项选择并预览交接来源，响应未知只确认原生成请求�
 
 test("跨版继续需显式选中原讨论，冲突时保留原页面", async ({page}) => {
   const requests = await fixture(page);
+  await page.getByRole("button", {name: "更多讨论操作", exact: true}).click();
   await page.getByRole("button", {name: "继续旧路线讨论", exact: true}).click();
   expect(requests.transfers).toEqual([]);
   await page.getByRole("combobox", {name: "同一能力的旧讨论", exact: true}).selectOption(history.id);
   await page.getByRole("button", {name: "在新版继续此讨论", exact: true}).click();
   await expect(page.getByRole("alert").filter({hasText: "旧讨论已在另一个窗口更新。"})).toBeVisible();
-  await expect(page.getByText("算法基础讨论 · active · 当前", {exact: true})).toHaveCount(0);
+  await expect(page.getByText("算法基础讨论 · 进行中 · 当前", {exact: true})).toHaveCount(0);
   expect(requests.transfers).toHaveLength(1);
   expect(requests.transfers[0]).toMatchObject({target, source_session_id: history.id,
     expected_session_revision: 3, expected_source_activity_revision: 4, expected_activity_revision: 0});
@@ -133,6 +136,7 @@ test("旧版入口只读显示留在该版本的消息", async ({page}) => {
   await expect(page.getByText("原版本保留的消息", {exact: true})).toBeVisible();
   await expect(page.getByText("新版继续后的消息", {exact: true})).toHaveCount(0);
   await expect(page.getByRole("textbox", {name: "给当前导师留言"})).toBeDisabled();
+  await page.getByRole("button", {name: "更多讨论操作", exact: true}).click();
   await expect(page.getByRole("button", {name: "继续此讨论", exact: true})).toBeDisabled();
   expect(requests.transfers).toEqual([]);
 });

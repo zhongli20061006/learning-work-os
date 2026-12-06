@@ -1,5 +1,16 @@
 # Learning OS 验证与验收记录
 
+## v0.3.3 节点导师与动手练习验收整改（2026-12-06，WAITING_FOR_USER_ACCEPTANCE）
+
+基线为 `codex/v033-learning-experience` 的 `d7fb8e4`。节点内上传自动关联当前节点。「部分可读」在上传进度和已关联列表同步显示，Word 正文与解析详情均可读取。划词「询问导师」保留原输入并聚焦，带尾部空白的问题可以一次提交，引用冻结进消息快照。引用变化时提供同步重发，需确认的计划仍须显式确认。
+
+- 后端指定 B2、B4、B5 引用及练习套件 **58 项通过**，相关 Python 文件 Ruff 通过。带预览 token 的尾空白用例在修复前复现 `409 REFERENCE_SET_CHANGED`，修复后带与不带 token 均返回 `201` 并冻结完整引用。超引用限制且未经确认仍返回 `409`。Windows XLSX 测试复验仅对隔离测试进程设置 `OPENBLAS_NUM_THREADS=1`，读器仍使用原内存上限。
+- `npm run typecheck` 和指定 **40 项 Playwright** 全部通过，涵盖 A1、B2、B4、B5、B6、B7 和 v0.3.2 工作区。新增覆盖节点 Word 上传后关联和部分可读、划词后的真实 `201`、顶栏和菜单、输入框增缩和 Enter／Shift+Enter／IME、引用冲突恢复，以及动手练习的双 Tab、步骤栏可见、编辑器宽度、快捷提问提交与回复回流、已发送问题切轮后保持清空。交接确认、原请求重放与跨版冲突通过回归。浏览器验收使用隔离合成数据，练习模型回复使用模拟供应商。
+- 旧实例 `b0c50a0ad6ac4d7c8e30edfe6defc0dc` 无活动 Run，经 `202` 优雅停机，确认进程退出及 18770 端口释放。生产构建首次受 D 盘系统临时目录权限影响，改用 `.task-temp/d7fb8e4-vite-build` 后通过。新实例 `1471e6a7aa5d4fa69dfb66796344df02` 经原 `scripts/start-v033.ps1` 启动，API PID `6404`，Worker PID `57312` 在线，活动 Run 为零。健康和受控项目读取返回 `200`，无凭据的项目读取返回 `401`。首页、主 JS、CSS 和 PDF Worker 四个响应与新构建字节一致。
+- `e8` 验收库仍为 `20261128_0026_page_images`，完整性和外键检查通过，78 张非运行时表与 26 个业务文件指纹一致。验收绑定与浏览器控制凭据指纹一致。正式库仍为 `20261016_0015_node_resources`，数据库文件指纹一致。
+
+本轮自动化临时目录已清理。原前端静态资源备份在 `D:\pip_tmp\learning-os-d7fb8e4-layout\old-web-dist`，对应前态源码为 `d7fb8e4`。本次运行实例沿用启动时的专用临时目录。可从原 18770 入口体验，产品人工验收与真实模型体验待用户确认。
+
 ## v0.3.3 合并前后端一致性补丁接入原 18770（2026-12-04，WAITING_FOR_USER_ACCEPTANCE）
 
 用户审阅 `a160a10` 后明确授权“接回吧”。接入前核对原 `18770` 受控实例 `e5580446ff304f8cb6ae7fa4032b9bb0`（`supervisor=38380`、`api=36180`、`worker=1564`）、长期验收库 `e8`（`20261128_0026_page_images`，`quick_check=ok`、`foreign_key_check=0`、待处理 Run=0、待评审 Run=0、用量记录=0）与正式库 `0015`（`quick_check=ok`、`foreign_key_check=0`）。经 `POST /api/v1/runtime/shutdown`（HTTP 202）优雅停机并确认端口与进程全部退出。

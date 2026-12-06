@@ -4,7 +4,7 @@ import { domainApi } from "./domainApi";
 import type { Draft, LearningNodeResource, SessionMessage } from "./domainTypes";
 import type { Material, NodeMaterialLink, Run } from "./types";
 import { humanError } from "./ui";
-import { MaterialLibraryPanel } from "./MaterialLibraryPanel";
+import { MaterialLibraryPanel, parseStatusName } from "./MaterialLibraryPanel";
 import type {ReadingLocator} from "./learning/resumeApi";
 import type {ActivityTarget} from "./learning/activityApi";
 
@@ -32,6 +32,8 @@ export function NodeResourcePanel({nodeId, spaceId, selectedId, onSelect, onRefe
   const [libraryItems, setLibraryItems] = useState<Material[]>([]);
   const [materialChoice, setMaterialChoice] = useState("");
   const [materialBusy, setMaterialBusy] = useState(false);
+  const [libraryRefreshSignal, setLibraryRefreshSignal] = useState(0);
+  const libraryRead = useRef(0);
   const selectRef = useRef(onSelect);
   const selectedRef = useRef(selectedId);
   selectRef.current = onSelect;
@@ -49,18 +51,60 @@ export function NodeResourcePanel({nodeId, spaceId, selectedId, onSelect, onRefe
   }, [nodeId]);
   useEffect(() => {setClosed(false); setFrameStatus("");}, [selectedId]);
   const refreshUploaded = async () => {
+    const ticket = ++libraryRead.current;
     try {
       const [links, library] = await Promise.all([api.nodeMaterials(nodeId), api.materialLibrary(spaceId)]);
+      if (ticket !== libraryRead.current) return;
       setUploadedLinks(links.items);
       setCollectionRevision(links.collection_revision);
       setLibraryItems(library.items);
-      setMaterialChoice(previous => library.items.some(item => item.id === previous)
-        ? previous : library.items.find(item => !links.items.some(link => link.material_id === item.id))?.id || "");
+      const available = library.items.filter(item => !links.items.some(link => link.material_id === item.id));
+      setMaterialChoice(previous => available.some(item => item.id === previous)
+        ? previous : available[0]?.id || "");
     } catch (failure) {
-      setError(humanError(failure));
+      if (ticket === libraryRead.current) setError(humanError(failure));
     }
   };
-  useEffect(() => {void refreshUploaded();}, [nodeId, spaceId]);
+  useEffect(() => {
+    void refreshUploaded();
+    return () => {libraryRead.current++;};
+  }, [nodeId, spaceId]);
+  const autoLinkUploaded = async (materialIds: string[]) => {
+    setMaterialBusy(true);
+    setError("");
+    const failed: string[] = [];
+    let linked = 0;
+    try {
+      let collection = await api.nodeMaterials(nodeId);
+      let revision = collection.collection_revision;
+      const existing = new Set(collection.items.map(link => link.material_id));
+      for (const materialId of materialIds) {
+        if (existing.has(materialId)) {linked++; continue;}
+        try {
+          const result = await api.linkNodeMaterial(nodeId, {
+            material_id: materialId, request_id: crypto.randomUUID(), expected_revision: revision,
+          });
+          revision = result.link.revision;
+          existing.add(materialId);
+          linked++;
+        } catch (failure) {
+          // Recover the collection version after a concurrent link or an unknown response.
+          const latest = await api.nodeMaterials(nodeId).catch(() => undefined);
+          if (latest) {
+            collection = latest;
+            revision = collection.collection_revision;
+            for (const link of collection.items) existing.add(link.material_id);
+          }
+          if (latest?.items.some(link => link.material_id === materialId)) linked++;
+          else failed.push(`${materialId}（${humanError(failure)}）`);
+        }
+      }
+      return {linked, failed};
+    } finally {
+      await refreshUploaded();
+      setMaterialBusy(false);
+    }
+  };
   const linkUploaded = async () => {
     if (!materialChoice || materialBusy) return;
     setMaterialBusy(true); setError("");
@@ -69,6 +113,7 @@ export function NodeResourcePanel({nodeId, spaceId, selectedId, onSelect, onRefe
         material_id: materialChoice, request_id: crypto.randomUUID(), expected_revision: collectionRevision,
       });
       await refreshUploaded();
+      setLibraryRefreshSignal(value => value + 1);
     } catch (failure) {setError(humanError(failure));}
     finally {setMaterialBusy(false);}
   };
@@ -80,6 +125,7 @@ export function NodeResourcePanel({nodeId, spaceId, selectedId, onSelect, onRefe
         request_id: crypto.randomUUID(), expected_revision: link.revision,
       });
       await refreshUploaded();
+      setLibraryRefreshSignal(value => value + 1);
     } catch (failure) {setError(humanError(failure));}
     finally {setMaterialBusy(false);}
   };
@@ -153,7 +199,7 @@ export function NodeResourcePanel({nodeId, spaceId, selectedId, onSelect, onRefe
       <strong>资料库文件</strong>
       {uploadedLinks.length ? <ul className="node-material-links">
         {uploadedLinks.map(link => <li key={link.id}>
-          <span>{link.material.title}<small>{link.material.document?.media_kind || "资料"} · 关联 v{link.revision}</small></span>
+          <span>{link.material.title}<small>{link.material.document?.media_kind || "资料"} · {parseStatusName(link.material.document?.parse_status || "not_requested")} · 关联 v{link.revision}</small></span>
           <button type="button" className="quiet" disabled={materialBusy} onClick={() => void unlinkUploaded(link)}>解除关联</button>
         </li>)}
       </ul> : <p className="muted">尚未把上传资料关联到本节点。解除关联不会删除资料库原件或其他节点链接。</p>}
@@ -191,6 +237,7 @@ export function NodeResourcePanel({nodeId, spaceId, selectedId, onSelect, onRefe
         initialMaterialId={initialMaterialId} initialLocator={initialLocator} nodeTarget={nodeTarget}
         managementOpen={managementOpen} focusReading={focusReading} onManagementOpenChange={onManagementOpenChange}
         managementContent={management} onSelectMaterial={() => setShowLink(false)}
+        onMaterialsUploaded={autoLinkUploaded} onLibraryChanged={() => void refreshUploaded()} refreshSignal={libraryRefreshSignal}
         onReferencesSaved={onReferencesSaved} onPageImageSent={onPageImageSent} tutorSessionId={tutorSessionId} tutorBusy={tutorBusy} />
     </div>
 

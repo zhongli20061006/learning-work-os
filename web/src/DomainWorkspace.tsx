@@ -1542,7 +1542,7 @@ export function DomainWorkspace({
       if (!target.matches("input, textarea, select")) return;
       // Composer and practice code use their existing autosave dirty states.
       if (target.getAttribute("aria-label") === "Python 代码" || target.getAttribute("aria-label") === "你的回答" ||
-        target.closest(".composer-form") || target.closest(".work-discussion")) return;
+        target.closest(".composer-form, .work-discussion, .practice-ai-panel")) return;
       editedExitForm.current = true;
     }}>
       {mode === "work" && historyHost && createPortal(
@@ -1659,16 +1659,18 @@ export function DomainWorkspace({
           activePracticeId={initialPracticeId}
           initialMaterialId={initialMaterialId}
           initialReadingLocator={initialResumeLocator?.kind !== "practice" ? initialResumeLocator : undefined}
-          practiceContent={nodePracticeError ? <p role="alert" className="error-text">{nodePracticeError}</p> : nodeInteractivePractice ? <>
-            <button className="quiet" onClick={() => {
-              if (!confirmWorkspaceDrafts()) return;
-              setSelectedPracticeId("");
-              locationCallback.current?.({practice: undefined, practiceSession: undefined, position: undefined});
-            }}>返回节点练习列表</button>
-            <PracticeWorkspace practice={nodeInteractivePractice} watchRun={watchRun} openRun={openRun} onDirtyChange={setInteractionDirty}
+          practiceContent={nodePracticeError ? <p role="alert" className="error-text">{nodePracticeError}</p> : nodeInteractivePractice
+            ? (assistanceHost, showPracticeEntry) => <PracticeWorkspace practice={nodeInteractivePractice} watchRun={watchRun}
+              openRun={openRun} onDirtyChange={setInteractionDirty} assistanceHost={assistanceHost}
               initialSessionId={initialPracticeSessionId} initialPosition={initialResumeLocator?.kind === "practice" ? initialResumeLocator : undefined}
-              onSessionChange={id => locationCallback.current?.({practiceSession: id})} />
-          </> : undefined}
+              onSessionChange={id => locationCallback.current?.({practiceSession: id})}
+              onReturn={() => {
+                if (!confirmWorkspaceDrafts()) return;
+                setSelectedPracticeId("");
+                locationCallback.current?.({practice: undefined, practiceSession: undefined, position: undefined});
+                showPracticeEntry();
+              }} />
+            : undefined}
           onSend={sendNodeMessage}
           onLeave={closeNodeLearning}
           leaveGuard={nodeLeaveGuard}
@@ -1958,7 +1960,7 @@ export function DomainWorkspace({
       )}
 
       {tab === "practice" && learningEnabled && (
-        <div className="domain-columns">
+        <div className={`domain-columns${selectedPractice?.interaction_config ? " domain-practice-interactive" : ""}`}>
           <div className="domain-main-column">
             <Panel
               title="节点练习"

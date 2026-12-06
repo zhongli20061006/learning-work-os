@@ -1,8 +1,10 @@
-﻿import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+﻿import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import "./learningWorkspace.css";
 
 type Pane = "resources" | "practice";
 type Mode = "split" | "main" | "ai";
+type AssistanceTab = "step" | "tutor";
+export type PracticeContent = ReactNode | ((assistanceHost: HTMLElement | null, showPracticeEntry: () => void) => ReactNode);
 interface Preference {
   layout: "side" | "stack";
   ratio: number;
@@ -40,7 +42,7 @@ export function LearningWorkspace({nodeId, title, onLeave, notes, resources, pra
   resources: (selectedId: string, select: (id: string) => void, controls: {
     managementOpen: boolean; onManagementOpenChange: (open: boolean) => void; focusReading: boolean;
   }) => ReactNode;
-  practice: ReactNode; practiceEntry?: ReactNode; tutor: ReactNode;
+  practice: PracticeContent; practiceEntry?: ReactNode; tutor: ReactNode;
   activateTutorRequest?: object;
 }) {
   const [preference, setPreference] = useState(() => read(nodeId));
@@ -60,10 +62,16 @@ export function LearningWorkspace({nodeId, title, onLeave, notes, resources, pra
   const notesButton = useRef<HTMLButtonElement>(null);
   const notesPanel = useRef<HTMLElement>(null);
   const tutorPanel = useRef<HTMLDivElement>(null);
+  const focusedTutorRequest = useRef<object>(undefined);
+  const [assistanceHost, setAssistanceHost] = useState<HTMLDivElement | null>(null);
+  const [assistanceTab, setAssistanceTab] = useState<AssistanceTab>("tutor");
+  const assistanceId = useId();
+  const hasPracticeAssistance = Boolean(activePracticeId) && typeof practice === "function";
   useEffect(() => {
     if (activePracticeId) {
       setPreference(value => ({...value, pane: "practice"}));
       setPracticeEntryOpen(false);
+      setAssistanceTab("step");
     }
   }, [activePracticeId]);
   const patch = (change: Partial<Preference>) => setPreference(value => ({...value, ...change}));
@@ -90,7 +98,8 @@ export function LearningWorkspace({nodeId, title, onLeave, notes, resources, pra
     const update = () => {
       setContainerWidth(element.clientWidth);
       const viewportHeight = window.visualViewport?.height || window.innerHeight;
-      element.style.setProperty("--workspace-available-height", `${Math.max(240, viewportHeight - element.getBoundingClientRect().top - 12)}px`);
+      const offsetTop = window.visualViewport?.offsetTop || 0;
+      element.style.setProperty("--workspace-available-height", `${Math.max(0, viewportHeight + offsetTop - element.getBoundingClientRect().top - 8)}px`);
     };
     update();
     const observer = new ResizeObserver(update);
@@ -119,14 +128,18 @@ export function LearningWorkspace({nodeId, title, onLeave, notes, resources, pra
       setFocused(false);
     }
     setPreference(value => {const restored = snapshot?.preference || value; return restored.mode === "main" ? {...restored, mode: "split"} : restored;});
+    setAssistanceTab("tutor");
     setMobileAI(true);
   }, [activateTutorRequest]);
   useEffect(() => {
-    if (!activateTutorRequest || (narrow ? !mobileAI : preference.mode === "main")) return;
-    const frame = window.requestAnimationFrame(() => tutorPanel.current?.querySelector<HTMLTextAreaElement>(
-      "textarea:not(:disabled):not([readonly])")?.focus());
+    if (!activateTutorRequest || focusedTutorRequest.current === activateTutorRequest || assistanceTab !== "tutor" ||
+      (narrow ? !mobileAI : preference.mode === "main")) return;
+    const frame = window.requestAnimationFrame(() => {
+      const input = tutorPanel.current?.querySelector<HTMLTextAreaElement>("textarea:not(:disabled):not([readonly])");
+      if (input) {input.focus(); focusedTutorRequest.current = activateTutorRequest;}
+    });
     return () => window.cancelAnimationFrame(frame);
-  }, [activateTutorRequest, narrow, mobileAI, preference.mode]);
+  }, [activateTutorRequest, narrow, mobileAI, preference.mode, assistanceTab]);
   useEffect(() => {
     try {localStorage.setItem(keyFor(nodeId), JSON.stringify(preference));} catch { /* Layout works without browser storage. */ }
   }, [nodeId, preference]);
@@ -188,9 +201,9 @@ export function LearningWorkspace({nodeId, title, onLeave, notes, resources, pra
       aria-label="节点目标与笔记" tabIndex={-1}>{notes}</aside>
     <div className="learning-workspace-tools" hidden={focused}>
       <div role="group" aria-label="主学习区内容">
-        <button aria-pressed={pane === "resources"} onClick={() => {patch({pane: "resources"}); setMobileAI(false);}}>资料 / 视频</button>
+        <button aria-pressed={pane === "resources"} onClick={() => {patch({pane: "resources"}); setMobileAI(false); setAssistanceTab("tutor");}}>资料 / 视频</button>
         <button aria-pressed={pane === "practice"} onClick={() => {
-          if (activePracticeId) patch({pane: "practice"});
+          if (activePracticeId) {patch({pane: "practice"}); setAssistanceTab("step");}
           else setPracticeEntryOpen(value => !value);
           setMobileAI(false);
         }}>{activePracticeId ? "动手练习" : "生成 / 选择练习"}</button>
@@ -225,7 +238,8 @@ export function LearningWorkspace({nodeId, title, onLeave, notes, resources, pra
       <div ref={main} className="learning-workspace-main" hidden={mode === "ai"}>
         <div className={`learning-workspace-main-content${compare ? " compare" : ""}`}>
           <div className="learning-workspace-resource" hidden={!compare && pane !== "resources"}>{resources(preference.selectedId, selectedId => patch({selectedId}), {managementOpen, onManagementOpenChange: setManagementOpen, focusReading: focused})}</div>
-          <div className="learning-workspace-practice" hidden={!compare && pane !== "practice"}>{practice}</div>
+          <div className="learning-workspace-practice" hidden={!compare && pane !== "practice"}>{typeof practice === "function"
+            ? practice(assistanceHost, () => setPracticeEntryOpen(true)) : practice}</div>
         </div>
       </div>
       <button type="button" className="learning-workspace-separator" role="separator" hidden={mode !== "split"}
@@ -248,7 +262,26 @@ export function LearningWorkspace({nodeId, title, onLeave, notes, resources, pra
           if (!decrease && !increase && !["Home", "End"].includes(event.key)) return;
           event.preventDefault(); patch({ratio: event.key === "Home" ? 25 : event.key === "End" ? 75 : clamp(preference.ratio + (increase ? 5 : -5))});
         }}><span /></button>
-      <div ref={tutorPanel} className="learning-workspace-ai" hidden={mode === "main"}>{tutor}</div>
+      <aside className="learning-workspace-ai" aria-label="学习 AI 侧栏" hidden={mode === "main"}>
+        {hasPracticeAssistance && <div className="learning-assistance-tabs" role="tablist" aria-label="练习与节点辅导"
+          onKeyDown={event => {
+            if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+            event.preventDefault();
+            const next = event.key === "Home" ? "step" : event.key === "End" || assistanceTab === "step" ? "tutor" : "step";
+            setAssistanceTab(next);
+            event.currentTarget.querySelectorAll<HTMLButtonElement>("button")[next === "step" ? 0 : 1]?.focus();
+          }}>
+          <button id={`${assistanceId}-step`} type="button" role="tab" aria-selected={assistanceTab === "step"} tabIndex={assistanceTab === "step" ? 0 : -1}
+            aria-controls={`${assistanceId}-step-panel`} onClick={() => setAssistanceTab("step")}>步骤辅导</button>
+          <button id={`${assistanceId}-tutor`} type="button" role="tab" aria-selected={assistanceTab === "tutor"} tabIndex={assistanceTab === "tutor" ? 0 : -1}
+            aria-controls={`${assistanceId}-tutor-panel`} onClick={() => setAssistanceTab("tutor")}>节点导师</button>
+        </div>}
+        <div ref={setAssistanceHost} id={`${assistanceId}-step-panel`} className="learning-assistance-panel" role="tabpanel"
+          aria-labelledby={hasPracticeAssistance ? `${assistanceId}-step` : undefined} hidden={!hasPracticeAssistance || assistanceTab !== "step"} />
+        <div ref={tutorPanel} id={`${assistanceId}-tutor-panel`} className="learning-assistance-panel"
+          role={hasPracticeAssistance ? "tabpanel" : undefined} aria-labelledby={hasPracticeAssistance ? `${assistanceId}-tutor` : undefined}
+          hidden={hasPracticeAssistance && assistanceTab !== "tutor"}>{tutor}</div>
+      </aside>
     </div>
   </section>;
 }

@@ -424,3 +424,185 @@
 .conversation-timeline-preview.timeline-floating,
 .conversation-timeline-choices.timeline-floating { position: fixed; z-index: 1100; transform: none; width: min(280px, calc(100vw - 24px)); }
 .conversation-timeline-preview.timeline-floating { pointer-events: none; }
+
+.activity-discussion.activity-discussion-compact {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+.activity-discussion-header {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  flex: 0 0 46px;
+  gap: 5px;
+  min-width: 0;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--border);
+}
+.activity-discussion-header > select {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 32px;
+  padding: 3px 9px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.activity-discussion-header .activity-icon-button {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  flex-shrink: 0;
+  padding: 0;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--green);
+  font-size: 21px;
+  line-height: 1;
+}
+.activity-discussion-header .activity-icon-button:hover:not(:disabled) {
+  border-color: var(--border);
+  background: #eef3e8;
+}
+.activity-discussion-menu { position: relative; flex-shrink: 0; }
+.activity-discussion-actions {
+  position: absolute;
+  top: calc(100% + 5px);
+  right: 0;
+  z-index: 2;
+  min-width: max-content;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #fbfcf8;
+  box-shadow: 0 6px 16px #263b2521;
+}
+.activity-discussion-actions[hidden] { display: none; }
+.activity-discussion-actions .row-actions { display: block; }
+.activity-discussion-actions button {
+  display: block;
+  width: 100%;
+  padding: 7px 9px;
+  border: 0;
+  background: transparent;
+  font-size: 12px;
+  text-align: left;
+}
+.activity-discussion-actions button:hover:not(:disabled) { background: #eef3e8; }
+.activity-discussion.activity-discussion-compact > .domain-messages {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  max-height: none;
+  padding: 12px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.activity-discussion-compact .domain-message,
+.node-tutor-legacy .domain-message {
+  min-width: 0;
+  max-width: 100%;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+.activity-discussion-compact .domain-message pre,
+.node-tutor-legacy .domain-message pre {
+  overflow-x: auto;
+  word-break: normal;
+  overflow-wrap: normal;
+}
+.activity-discussion-compact .memory-confirmation > button,
+.node-tutor-legacy .memory-confirmation > button {
+  padding: 3px 7px;
+  font-size: 11px;
+  opacity: .65;
+}
+:is(.activity-discussion-compact, .node-tutor-legacy) .domain-message:is(:hover, :focus-within) .memory-confirmation > button { opacity: 1; }
+.learning-workspace-ai .node-tutor-legacy > .panel-heading {
+  display: flex;
+  align-items: center;
+  flex: 0 0 46px;
+  min-width: 0;
+  padding: 0 12px;
+}
+.learning-workspace-ai .node-tutor-legacy > .panel-heading h2 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+}
+.learning-workspace-ai .node-tutor-legacy > .conversation-history { min-height: 0; }
+.node-tutor-legacy .domain-messages { overflow-x: hidden; overscroll-behavior: contain; }
+.node-tutor-legacy .legacy-tutor-runs { font-size: 11px; }
+.activity-discussion-compact .learning-handoff:empty { display: none; }
+.activity-discussion-compact .activity-start { justify-self: start; }
+.activity-discussion-compact > .composer-form {
+  flex: 0 0 auto;
+  padding: 8px 12px 10px;
+  min-width: 0;
+  border-top: 1px solid var(--border);
+}
+.activity-discussion-compact > .composer-form p[role="alert"] { margin: 4px 0 0; }
+.reference-context.reference-context-compact { padding: 0 0 6px; }
+.reference-context-compact > summary {
+  width: fit-content;
+  padding: 3px 9px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  color: var(--green);
+  font-size: 11px;
+  cursor: pointer;
+}
+.reference-context-compact > .reference-context-body { max-height: min(26vh, 220px); overflow-y: auto; }
+.activity-composer-fields textarea { display: block; }
+.discussion-capsule {
+  display: flex;
+  align-items: flex-end;
+  gap: 5px;
+  min-width: 0;
+  padding: 4px 5px 4px 12px;
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  background: #fff;
+}
+.discussion-capsule:focus-within { border-color: #839775; }
+.composer-footer.node-tutor-composer { display: grid; gap: 4px; margin-top: 0; }
+.discussion-capsule textarea,
+.composer-form .discussion-capsule textarea {
+  flex: 1 1 0;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 28px;
+  max-height: 160px;
+  line-height: 20px;
+  padding: 4px 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  font-size: 13px;
+  resize: none;
+}
+.discussion-capsule > .discussion-send {
+  display: inline-grid;
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  padding: 0;
+  border-radius: 50%;
+  background: #405b35;
+  color: #fff;
+}
+.discussion-capsule > .discussion-send[aria-label="确认原消息提交"] {
+  width: auto;
+  padding-inline: 10px;
+  border-radius: 15px;
+}

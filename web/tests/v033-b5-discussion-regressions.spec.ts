@@ -115,3 +115,64 @@ test("B5 当前轮已关闭时不能复用，但可新开或继续可读历史",
   await page.getByLabel("查看活动讨论历史").selectOption("old");
   await expect(page.getByRole("button", {name: "继续此讨论"})).toBeEnabled();
 });
+
+test("节点导师单行顶栏、胶囊输入与 IME，引用变化后可同步重发", async ({page}) => {
+  const posts: Array<Record<string, unknown>> = [];
+  await activityFixture(page, {post: async route => {
+    posts.push(route.request().postDataJSON());
+    if (posts.length === 1) return route.fulfill({status: 409, json: {
+      error: {code: "REFERENCE_SET_CHANGED", message: "The reference set changed; review the current plan."},
+    }});
+    await route.fulfill({status: 201, json: {
+      message: {id: "news", session_id: "current", role: "user", content: posts[1].content, run_id: "run", created_at: baseSession.created_at},
+      run: {id: "run", kind: "chat", status: "queued"}, draft_state: {...initialDraft, content: "", revision: 2},
+    }});
+  }});
+  const target = encodeURIComponent(JSON.stringify({kind: "node", graph_version_id: "version", node_id: "node", node_revision_id: "revision"}));
+  await page.goto(`/tests/v033-b5-activity-harness.html?target=${target}`);
+  const select = page.getByLabel("查看活动讨论历史");
+  const more = page.getByRole("button", {name: "更多讨论操作"});
+  const add = page.getByRole("button", {name: "开启新一轮"});
+  const composer = page.getByRole("textbox", {name: "给当前导师留言"});
+  await expect(composer).toBeEditable();
+  const bar = (await page.locator(".activity-discussion-header").boundingBox())!;
+  expect(bar.height).toBeGreaterThanOrEqual(44);
+  expect(bar.height).toBeLessThanOrEqual(48);
+  for (const control of [select, add, more]) {
+    const box = (await control.boundingBox())!;
+    expect(box.y).toBeGreaterThanOrEqual(bar.y);
+    expect(box.y + box.height).toBeLessThanOrEqual(bar.y + bar.height);
+  }
+  await more.click();
+  await expect(page.getByRole("button", {name: "打开当前讨论"})).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(more).toHaveAttribute("aria-expanded", "false");
+  await more.click();
+  await composer.click();
+  await expect(more).toHaveAttribute("aria-expanded", "false");
+
+  const initialHeight = (await composer.boundingBox())!.height;
+  await composer.fill(Array(20).fill("长问题").join("\n"));
+  await expect.poll(async () => (await composer.boundingBox())!.height).toBe(160);
+  expect(await composer.evaluate(input => input.scrollHeight > input.clientHeight)).toBe(true);
+  await composer.fill("带尾部空格的提问  ");
+  await expect.poll(async () => (await composer.boundingBox())!.height).toBe(initialHeight);
+  await composer.press("End");
+  await composer.press("Shift+Enter");
+  await expect(composer).toHaveValue("带尾部空格的提问  \n");
+  for (const init of [{key: "Enter", isComposing: true}, {key: "Enter", keyCode: 229}]) {
+    await composer.dispatchEvent("keydown", {bubbles: true, cancelable: true, ...init});
+  }
+  expect(posts).toHaveLength(0);
+  await composer.press("Enter");
+  await expect(page.getByRole("alert")).toContainText("本轮资料引用已更新");
+  await expect.poll(() => posts.length).toBe(1);
+  expect(posts[0]).toMatchObject({content: "带尾部空格的提问", reference_policy_revision: 0});
+  expect(posts[0]).not.toHaveProperty("reference_plan_token");
+  expect(posts[0]).not.toHaveProperty("selected_reference_keys");
+  await page.getByRole("button", {name: "同步最新引用并重发"}).click();
+  await expect.poll(() => posts.length).toBe(2);
+  expect(posts[1].request_id).not.toBe(posts[0].request_id);
+  await expect(composer).toHaveValue("");
+  await expect(page.locator("[data-message-id='news']")).toContainText("带尾部空格的提问");
+});

@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { cloneElement, isValidElement, useEffect, useRef } from "react";
 import type { Overview, Run, RuntimeStatus } from "./types";
+import {ApiError} from "./api";
 export type Action = <T>(
   operation: () => Promise<T>,
   success?: string,
@@ -278,6 +279,10 @@ export function time(value?: string) {
     : "";
 }
 export function humanError(error: unknown) {
+  if (error instanceof ApiError && error.status === 409) {
+    if (error.code === "REFERENCE_SET_CHANGED") return "本轮资料引用已更新，请同步最新引用后重发。";
+    if (error.code === "REFERENCE_CONFIRMATION_REQUIRED") return "请核对本轮资料引用与预算，确认后再发送。";
+  }
   return error instanceof Error ? error.message : "操作失败，请稍后重试。";
 }
 export function formatResult(value: unknown): string {

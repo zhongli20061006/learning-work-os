@@ -1,4 +1,6 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import { execFileSync } from "node:child_process";
+import { resolve } from "node:path";
 import { controlledApi } from "./helpers";
 
 async function fixture(api: APIRequestContext) {
@@ -302,4 +304,117 @@ test("V3 planning-managed candidates open their revision owner from the map", as
     expect(new URL(page.url()).searchParams.get("mode")).toBe("planning");
     expect(writes).toEqual([]);
   } finally { await api.delete(`/api/v1/projects/${f.project.id}`); await api.dispose(); }
+});
+test("node practice fits its two-pane workbench and a shortcut starts the discussion once", async ({page}) => {
+  test.setTimeout(90_000);
+  const api = await controlledApi();
+  const f = await fixture(api);
+  try {
+    const starter = "int main() {\n  // TODO: " + "Review the return value before making any change. ".repeat(4) + "\n  return 5;\n}";
+    const response = await api.post(`/api/v1/spaces/${f.space.id}/practices`, {data: {
+      title: "节点练习布局与快捷提问",
+      instructions: "用最小改动返回指定值。",
+      type: "quiz", node_id: f.node.node_id, node_revision_id: f.node.node_revision_id,
+      interaction_config: {schema_version: 1, definition: {steps: [
+        {id: "edit", kind: "code_task", prompt: "将返回值改为 6", file_ids: ["main"]},
+        {id: "predict", kind: "choice_prediction", prompt: "预测默认返回值", choices: [{id: "a", label: "5"}, {id: "b", label: "6"}]},
+        {id: "lab", kind: "step_lab", prompt: "观察入口", choices: [{id: "entry", label: "找到入口"}]},
+      ], files: [{id: "main", path: "main.cpp", language: "cpp", starter_text: starter}]},
+      grading: {edit: {required_fragments: ["return 6"]}, predict: {answer: "a"}, lab: {answer: ["entry"]}}},
+    }});
+    expect(response.status()).toBe(201);
+    const practice = await response.json();
+    const address = new URL(f.url, "http://127.0.0.1:5174");
+    address.searchParams.set("practice", practice.id);
+    const writes: string[] = [];
+    page.on("request", request => {
+      if (request.method() !== "GET" && request.url().includes("/api/v1/")) writes.push(request.url());
+    });
+    await page.setViewportSize({width: 1440, height: 780});
+    await page.goto(address.pathname + address.search + address.hash);
+
+    const workspace = page.getByTestId("practice-workspace");
+    const rail = page.getByRole("complementary", {name: "学习 AI 侧栏", exact: true});
+    const stepTab = rail.getByRole("tab", {name: "步骤辅导", exact: true});
+    const tutorTab = rail.getByRole("tab", {name: "节点导师", exact: true});
+    const coach = rail.getByRole("complementary", {name: "AI 练习协作", exact: true});
+    await expect(stepTab).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByRole("complementary", {name: "AI 练习协作", exact: true})).toHaveCount(1);
+    await expect(workspace.getByRole("complementary", {name: "AI 练习协作", exact: true})).toHaveCount(0);
+    const frame = (await workspace.boundingBox())!;
+    const steps = workspace.getByRole("navigation", {name: "练习步骤"});
+    await expect(steps.getByRole("button")).toHaveCount(3);
+    for (const tab of await steps.getByRole("button").all()) {
+      const box = (await tab.boundingBox())!;
+      expect(box.y).toBeGreaterThanOrEqual(Math.max(0, frame.y));
+      expect(box.y + box.height).toBeLessThanOrEqual(Math.min(780, frame.y + frame.height));
+    }
+    const editor = workspace.getByRole("textbox", {name: "main.cpp", exact: true});
+    await expect(editor).toContainText("TODO");
+    expect((await workspace.getByRole("region", {name: "练习文件编辑器"}).boundingBox())!.width).toBeGreaterThan(560);
+    const scroller = workspace.locator(".cm-scroller");
+    await expect.poll(() => scroller.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+
+    const start = coach.getByRole("button", {name: "开始讨论", exact: true});
+    const hint = coach.getByRole("button", {name: "给我提示", exact: true});
+    await expect(start).toBeVisible();
+    const gap = (await hint.boundingBox())!.y - (await start.boundingBox())!.y;
+    expect(gap).toBeLessThan(150);
+    await editor.press("Control+End");
+    for (let i = 0; i < 3; i++) await editor.press("ArrowLeft");
+    for (let i = 0; i < "return 5".length; i++) await editor.press("Shift+ArrowLeft");
+    await expect(coach.getByText("选中片段 · 8 字符", {exact: true})).toBeVisible();
+    expect(writes).toEqual([]);
+
+    const binding = page.waitForResponse(res => res.request().method() === "POST" && res.url().endsWith("/learning-activities/sessions"));
+    const sent = page.waitForResponse(res => res.request().method() === "POST" && res.url().endsWith(`/practices/${practice.id}/assist`));
+    await hint.click();
+    const [opened, assisted] = await Promise.all([binding, sent]);
+    expect(opened.ok()).toBe(true);
+    expect(assisted.status()).toBe(201);
+    const discussion = await opened.json();
+    expect(assisted.request().postDataJSON()).toMatchObject({
+      session_id: discussion.session.id, expected_session_revision: discussion.session.revision,
+      expected_activity_revision: discussion.revision, step_id: "edit", action: "hint", selected_text: "return 5",
+    });
+    const discussionMessages = coach.getByRole("region", {name: "练习持续讨论讨论", exact: true});
+    await expect(discussionMessages.getByText("请给我提示", {exact: true})).toBeVisible();
+    expect(writes.filter(url => url.endsWith("/learning-activities/sessions"))).toHaveLength(1);
+    expect(writes.filter(url => url.endsWith("/assist"))).toHaveLength(1);
+    const launcher = resolve("../backend/.venv/Scripts/python.exe");
+    const base = process.env.PLAYWRIGHT_BASE_PYTHON;
+    execFileSync(base || launcher, ["-B", resolve("tests/f2_model_fixture.py"), "--data-dir", process.env.PLAYWRIGHT_TEST_DATA_DIR!,
+      "--run-id", (await assisted.json()).id, "--interactive"], {
+      cwd: resolve("../backend"), encoding: "utf8", timeout: 30_000,
+      env: {...process.env, ...(base ? {__PYVENV_LAUNCHER__: launcher} : {})},
+    });
+    await expect(discussionMessages.getByText("已结合选中片段解释返回值；仅供学习参考，未执行程序。", {exact: true})).toBeVisible();
+
+    const practiceQuestion = coach.getByRole("textbox", {name: "练习问题", exact: true});
+    await practiceQuestion.fill("保留步骤辅导草稿");
+    await tutorTab.click();
+    const tutor = rail.getByRole("textbox", {name: "给当前导师留言", exact: true});
+    await expect(tutor).toBeVisible();
+    await tutor.fill("保留节点导师草稿");
+    await expect(coach).toBeHidden();
+    await stepTab.click();
+    await expect(practiceQuestion).toHaveValue("保留步骤辅导草稿");
+    await tutorTab.click();
+    await expect(tutor).toHaveValue("保留节点导师草稿");
+    await page.getByRole("button", {name: "资料 / 视频", exact: true}).click();
+    await page.getByRole("button", {name: "动手练习", exact: true}).click();
+    await expect(stepTab).toHaveAttribute("aria-selected", "true");
+    await expect(practiceQuestion).toHaveValue("保留步骤辅导草稿");
+
+    const submitted = page.waitForResponse(res => res.request().method() === "POST" && res.url().endsWith(`/practices/${practice.id}/assist`));
+    await coach.getByRole("button", {name: "解释这一步", exact: true}).click();
+    expect((await submitted).status()).toBe(201);
+    await expect(practiceQuestion).toHaveValue("");
+    const history = coach.getByLabel("查看活动讨论历史", {exact: true});
+    await coach.getByRole("button", {name: "开启新一轮", exact: true}).click();
+    await expect(history).not.toHaveValue(discussion.session.id);
+    await history.selectOption(discussion.session.id);
+    await expect(practiceQuestion).toHaveValue("");
+    await expect(practiceQuestion).not.toBeEditable();
+  } finally {await api.delete(`/api/v1/projects/${f.project.id}`); await api.dispose();}
 });

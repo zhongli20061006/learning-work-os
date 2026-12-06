@@ -45,6 +45,7 @@ export function PracticeCodeEditor(props: PracticeCodeEditorProps) {
           commandModule.history(),
           viewModule.keymap.of([...commandModule.defaultKeymap, ...commandModule.historyKeymap]),
           viewModule.lineNumbers(), viewModule.highlightActiveLine(),
+          viewModule.EditorView.lineWrapping,
           languageModule.syntaxHighlighting(languageModule.defaultHighlightStyle), language,
           editability.current.of([stateModule.EditorState.readOnly.of(Boolean(latest.current.readOnly)), viewModule.EditorView.editable.of(!latest.current.readOnly)]),
           stateModule.EditorState.changeFilter.of(transaction => transaction.newDoc.length <= 32000),
@@ -57,7 +58,7 @@ export function PracticeCodeEditor(props: PracticeCodeEditorProps) {
               latest.current.onSelection(id, update.state.sliceDoc(range.from, range.to));
             }
           }),
-          viewModule.EditorView.theme({ "&": { fontSize: "13px", height: "100%" }, ".cm-scroller": { fontFamily: "var(--mono)", overflow: "auto" }, ".cm-content": { minHeight: "280px" }, ".cm-gutters": { backgroundColor: "#f4f5ef", color: "#7b8379", border: "none" }, "&.cm-focused": { outline: "2px solid #658875" } }),
+          viewModule.EditorView.theme({ "&": { fontSize: "13px", height: "100%" }, ".cm-scroller": { fontFamily: "var(--mono)", overflow: "auto" }, ".cm-content": { minHeight: "100%" }, ".cm-gutters": { backgroundColor: "#f4f5ef", color: "#7b8379", border: "none" }, "&.cm-focused": { outline: "2px solid #658875" } }),
         ],
       });
       currentFile.current = fileInfo.id;

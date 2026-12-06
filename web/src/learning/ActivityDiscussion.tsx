@@ -1,14 +1,17 @@
 import {useCallback, useEffect, useLayoutEffect, useRef, useState} from "react";
+import {createPortal} from "react-dom";
 import {ApiError} from "../api";
+import {ChatRunStatus, latestChatTurn} from "../ChatRunStatus";
 import {domainApi} from "../domainApi";
 import type {Draft, SessionDetail, SessionMessage} from "../domainTypes";
 import type {Run} from "../types";
 import {Markdown} from "../Markdown";
 import {ReferenceChips} from "../materials/ReferenceChips";
-import {ReferenceContext, type ReferenceSelection} from "../materials/referenceContext";
+import {prepareReferenceSelection, ReferenceContext, type ReferenceSelection} from "../materials/referenceContext";
 import {MemoryConfirmation} from "../memory/MemoryConfirmation";
 import {humanError, time} from "../ui";
 import type {ActivityTarget} from "./activityApi";
+import {DiscussionTextarea} from "./DiscussionComposer";
 import {LearningHandoff} from "./LearningHandoff";
 import type {HandoffTarget} from "./handoffApi";
 import {useLearningActivity} from "./useLearningActivity";
@@ -68,7 +71,7 @@ export function LearningActivityPanel({spaceId, target, selectedSessionId, onSes
     nodeTarget={target.kind === "node" ? target : undefined} enableHandoff={enableHandoff} />;
 }
 export function ActivityDiscussion({activity, spaceId, title, watchRun, onWritableSession, referenceDraftUpdate, pageImageUpdate, leaveGuard, practice = false,
-  nodeTarget, enableHandoff, onHandoffSession}: {
+  nodeTarget, enableHandoff, onHandoffSession, practiceRefresh, practiceActionBusy}: {
   activity: ActivityController; spaceId: string; title: string; watchRun?: (run: Run | string) => void;
   onWritableSession?: (sessionId?: string) => void; practice?: boolean;
   referenceDraftUpdate?: {sessionId: string; draft: Draft; focusTutor?: boolean};
@@ -77,7 +80,10 @@ export function ActivityDiscussion({activity, spaceId, title, watchRun, onWritab
   nodeTarget?: HandoffTarget;
   enableHandoff?: boolean;
   onHandoffSession?: (sessionId: string) => void;
+  practiceRefresh?: {sessionId: string};
+  practiceActionBusy?: boolean;
 }) {
+  const compact = Boolean(nodeTarget) && !practice;
   const sessionId = activity.selected?.id || "";
   const [detail, setDetail] = useState<SessionDetail>();
   const [messages, setMessages] = useState<SessionMessage[]>([]);
@@ -88,9 +94,19 @@ export function ActivityDiscussion({activity, spaceId, title, watchRun, onWritab
   const [saving, setSaving] = useState(false);
   const [savedText, setSavedText] = useState("");
   const [selection, setSelection] = useState<ReferenceSelection>();
+  const [requiresConfirmation, setRequiresConfirmation] = useState(false);
+  const [referenceRecovery, setReferenceRecovery] = useState<{retryQuestion?: string}>();
   const [planCounter, setPlanCounter] = useState(0);
   const [pendingSend, setPendingSend] = useState(false);
   const [handoffPending, setHandoffPending] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [menuHost, setMenuHost] = useState<HTMLDivElement | null>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const menuButton = useRef<HTMLButtonElement>(null);
+  const stream = useRef<HTMLDivElement>(null);
+  const atBottom = useRef(true);
+  const appliedReferenceUpdate = useRef<typeof referenceDraftUpdate>(undefined);
+  const readDiscussion = useRef<() => Promise<void>>(undefined);
   const handoffBlocked = useRef(false);
   const onHandoffBlockingChange = useCallback((blocking: boolean) => {
     handoffBlocked.current = blocking; setHandoffPending(blocking);
@@ -101,7 +117,9 @@ export function ActivityDiscussion({activity, spaceId, title, watchRun, onWritab
   const localDrafts = useRef(new Map<string, string>());
   const savedDrafts = useRef(new Map<string, string>());
   const saveFlight = useRef<Promise<Draft> | undefined>(undefined);
-  const attempted = useRef<{id: string; text: string; session: SessionDetail["session"]; activityRevision: number; draftRevision: number; referencesRevision?: number; selection: ReferenceSelection} | undefined>(undefined);
+  const attempted = useRef<{id: string; text: string; session: SessionDetail["session"]; activityRevision: number;
+    fromComposer: boolean; draftRevision?: number; referencesRevision?: number; selection: ReferenceSelection} | undefined>(undefined);
+  const sendingRef = useRef(false);
   const viewedDiscussion = detail?.session.id === sessionId ? detail.session : activity.selected;
   const historicalNode = nodeTarget && viewedDiscussion && !matchesNodeTarget(viewedDiscussion.current_focus, nodeTarget) &&
     viewedDiscussion.prior_activity_targets?.some(prior => matchesNodeTarget(prior, nodeTarget)) ? nodeTarget : undefined;
@@ -112,25 +130,53 @@ export function ActivityDiscussion({activity, spaceId, title, watchRun, onWritab
   useEffect(() => {
     const ticket = ++epoch.current; let alive = true;
     setDetail(undefined); setMessages([]); setDraft(undefined); setText(localDrafts.current.get(sessionId) || ""); setSavedText(""); setError(""); attempted.current = undefined; setPendingSend(false);
+    setSelection(undefined); setRequiresConfirmation(false); setReferenceRecovery(undefined); atBottom.current = true;
+    appliedReferenceUpdate.current = undefined;
     if (!sessionId) return;
+    let newestRead = 0;
     const read = async (first = false) => {
+      const readNumber = ++newestRead;
       try {
         const [next, rows, composer] = await Promise.all([domainApi.session(sessionId), domainApi.messages(sessionId), first ? domainApi.draft(sessionId, "message_composer", "default") : Promise.resolve(undefined)]);
         if (!alive || ticket !== epoch.current) return;
-        setDetail(next); setMessages(rows);
+        if (readNumber === newestRead) {setDetail(next); setMessages(rows);}
         if (composer) {savedDrafts.current.set(sessionId, composer.content); setDraft(composer); setText(localDrafts.current.get(sessionId) ?? composer.content); setSavedText(composer.content);}
       } catch (failure) {if (alive) setError(humanError(failure));}
     };
+    readDiscussion.current = read;
     void read(true); const timer = window.setInterval(() => {void read(); void activity.refresh().catch(() => undefined);}, 1800);
-    return () => {alive = false; epoch.current++; window.clearInterval(timer);};
+    return () => {alive = false; epoch.current++; readDiscussion.current = undefined; window.clearInterval(timer);};
   }, [sessionId]);
+  useEffect(() => {
+    if (practiceRefresh?.sessionId === sessionId) void readDiscussion.current?.();
+  }, [practiceRefresh, sessionId]);
+  useEffect(() => {
+    if (!menuOpen) return;
+    const closeOutside = (event: PointerEvent) => {
+      if (event.target instanceof Node && !menu.current?.contains(event.target)) setMenuOpen(false);
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.stopPropagation(); setMenuOpen(false); menuButton.current?.focus();
+    };
+    document.addEventListener("pointerdown", closeOutside);
+    document.addEventListener("keydown", closeOnEscape, {capture: true});
+    return () => {
+      document.removeEventListener("pointerdown", closeOutside);
+      document.removeEventListener("keydown", closeOnEscape, {capture: true});
+    };
+  }, [menuOpen]);
   useEffect(() => {
     if (!pageImageUpdate || pageImageUpdate.sessionId !== sessionId) return;
     setMessages(rows => rows.some(item => item.id === pageImageUpdate.message.id) ? rows : [...rows, pageImageUpdate.message]);
     if (pageImageUpdate.run) watchRun?.(pageImageUpdate.run);
   }, [pageImageUpdate, sessionId]);
+  const draftLoaded = Boolean(draft);
   useEffect(() => {
-    if (referenceDraftUpdate?.sessionId !== sessionId || !draft) return;
+    if (!referenceDraftUpdate || appliedReferenceUpdate.current === referenceDraftUpdate ||
+        referenceDraftUpdate.sessionId !== sessionId || draft?.session_id !== sessionId ||
+        (referenceDraftUpdate.focusTutor && !writable)) return;
+    appliedReferenceUpdate.current = referenceDraftUpdate;
     const next = referenceDraftUpdate.draft;
     if ((next.references_revision || 0) < (draft.references_revision || 0)) return;
     setDraft(previous => previous ? {...previous, references: next.references, references_revision: next.references_revision} : previous);
@@ -139,14 +185,24 @@ export function ActivityDiscussion({activity, spaceId, title, watchRun, onWritab
       if (!textRef.current.trim() && !next.content.trim()) {localDrafts.current.set(sessionId, "请解释这段内容。"); setText("请解释这段内容。");}
       input.current?.focus();
     }
-  }, [referenceDraftUpdate]);
-  const save = async () => {
-    if (saveFlight.current) return saveFlight.current;
-    if (!draft || !writable || textRef.current === savedText) return draft;
-    const ticket = epoch.current; const content = textRef.current;
-    const operation = domainApi.saveDraft(sessionId, "message_composer", "default", content, draft.revision);
+  }, [referenceDraftUpdate, sessionId, draftLoaded, writable]);
+  const save = async (base = draft) => {
+    const ticket = epoch.current;
+    if (saveFlight.current) base = await saveFlight.current;
+    if (!base || ticket !== epoch.current || !writable || textRef.current === base.content) return base;
+    const content = textRef.current;
+    const operation = domainApi.saveDraft(sessionId, "message_composer", "default", content, base.revision);
     saveFlight.current = operation; setSaving(true);
-    try {const next = await operation; savedDrafts.current.set(sessionId, content); if (ticket === epoch.current) {setDraft(next); setSavedText(content);} return next;}
+    try {
+      const next = await operation;
+      savedDrafts.current.set(sessionId, content);
+      if (ticket === epoch.current) {
+        setDraft(previous => (previous?.references_revision || 0) > (next.references_revision || 0)
+          ? {...next, references: previous?.references, references_revision: previous?.references_revision} : next);
+        setSavedText(content);
+      }
+      return next;
+    }
     finally {saveFlight.current = undefined; setSaving(false);}
   };
   useEffect(() => {
@@ -165,27 +221,42 @@ export function ActivityDiscussion({activity, spaceId, title, watchRun, onWritab
     const protect = (event: BeforeUnloadEvent) => {if (hasUnsavedDraft() || sending || pendingSend || saveFlight.current || handoffBlocked.current) event.preventDefault();};
     window.addEventListener("beforeunload", protect); return () => window.removeEventListener("beforeunload", protect);
   }, [text, savedText, sending, pendingSend]);
-  const send = async () => {
-    if (!detail || !draft || !writable || sending || (!attempted.current && (!text.trim() || !selection)) || practice) return;
-    if (attempted.current && attempted.current.text !== text.trim()) {setError("上次消息结果未确认，请先用原问题确认提交。"); return;}
-    setSending(true); setError(""); const ticket = epoch.current;
+  const send = async (retryQuestion?: string, syncReferences = false) => {
+    const pending = attempted.current;
+    const question = (retryQuestion ?? textRef.current).trim();
+    if (!detail || !draft || !writable || sendingRef.current || (!pending && !question) || practice) return;
+    if (pending?.fromComposer && pending.text !== question) {setError("上次消息结果未确认，请先用原问题确认提交。"); return;}
+    sendingRef.current = true;
+    setSending(true); setError(""); setReferenceRecovery(undefined);
+    const ticket = epoch.current;
     try {
       if (!attempted.current) {
-        const saved = await save();
-        // Composer revision participates in the preview token. Re-read after saving.
-        if (saved?.revision !== draft.revision) {setPlanCounter(value => value + 1); setError("草稿已保存，请核对更新后的引用预览再发送。"); return;}
-        attempted.current = {id: crypto.randomUUID(), text: text.trim(), session: detail.session, activityRevision: activity.state!.revision,
-          draftRevision: saved!.revision, referencesRevision: draft.references_revision, selection: selection!};
+        const fromComposer = retryQuestion === undefined;
+        const latestDraft = syncReferences ? await domainApi.draft(sessionId, "message_composer", "default") : draft;
+        if (ticket !== epoch.current) return;
+        if (syncReferences) {
+          setDraft(latestDraft); setSavedText(latestDraft.content); savedDrafts.current.set(sessionId, latestDraft.content);
+        }
+        const saved = fromComposer ? await save(latestDraft) : undefined;
+        const prepared = await prepareReferenceSelection(sessionId, selection);
+        if (ticket !== epoch.current) return;
+        attempted.current = {id: crypto.randomUUID(), text: question, session: detail.session, activityRevision: activity.state!.revision,
+          fromComposer, draftRevision: fromComposer ? (saved?.revision ?? draft.revision) : undefined,
+          referencesRevision: fromComposer ? (saved?.references_revision ?? latestDraft.references_revision) : undefined, selection: prepared};
       }
       const request = attempted.current;
       const reply = await domainApi.send(request.session, request.text, request.id, request.draftRevision, undefined, request.referencesRevision,
         {expected_activity_revision: request.activityRevision, ...request.selection});
       if (ticket !== epoch.current) return;
       attempted.current = undefined; setPendingSend(false); setMessages(rows => rows.some(item => item.id === reply.message.id) ? rows : [...rows, reply.message]);
-      if (localDrafts.current.get(sessionId)?.trim() === request.text) localDrafts.current.set(sessionId, reply.draft_state?.content || "");
-      savedDrafts.current.set(sessionId, reply.draft_state?.content || "");
-      setText(current => current.trim() === request.text ? reply.draft_state?.content || "" : current); setSavedText(reply.draft_state?.content || "");
-      if (reply.draft_state) setDraft(reply.draft_state); setPlanCounter(value => value + 1); watchRun?.(reply.run);
+      if (request.fromComposer) {
+        if (localDrafts.current.get(sessionId)?.trim() === request.text) localDrafts.current.set(sessionId, reply.draft_state?.content || "");
+        savedDrafts.current.set(sessionId, reply.draft_state?.content || "");
+        setText(current => current.trim() === request.text ? reply.draft_state?.content || "" : current); setSavedText(reply.draft_state?.content || "");
+      }
+      if (reply.draft_state) setDraft(reply.draft_state);
+      if (reply.run) setDetail(current => current && ({...current, runs: [reply.run, ...current.runs.filter(run => run.id !== reply.run.id)]}));
+      setPlanCounter(value => value + 1); watchRun?.(reply.run);
       try {
         const next = await domainApi.session(sessionId); if (ticket === epoch.current) setDetail(next);
       } catch (failure) {
@@ -193,24 +264,84 @@ export function ActivityDiscussion({activity, spaceId, title, watchRun, onWritab
       }
     } catch (failure) {
       if (ticket !== epoch.current) return;
-      if (failure instanceof ApiError && failure.status < 500) {attempted.current = undefined; setPendingSend(false); setPlanCounter(value => value + 1); void activity.refresh();}
-      else setPendingSend(true);
+      if (failure instanceof ApiError && failure.status < 500) {
+        const retry = attempted.current?.fromComposer === false ? attempted.current.text : retryQuestion;
+        attempted.current = undefined; setPendingSend(false); setPlanCounter(value => value + 1);
+        void activity.refresh().catch(() => undefined);
+        if (failure.status === 409 && ["REFERENCE_SET_CHANGED", "REFERENCE_CONFIRMATION_REQUIRED"].includes(failure.code))
+          setReferenceRecovery({retryQuestion: retry});
+      } else setPendingSend(Boolean(attempted.current));
       setError(humanError(failure));
-    } finally {if (ticket === epoch.current) setSending(false);}
+    } finally {
+      sendingRef.current = false;
+      if (ticket === epoch.current) setSending(false);
+    }
   };
-  return <section className="conversation-panel activity-discussion" aria-label={`${title}讨论`}>
-    <h3>{title}</h3><ActivityControls activity={activity} locked={sending || pendingSend || saving || handoffPending} />
+  const visibleMessages = messages.filter(message => !historicalNode || matchesNodeTarget(message.context_snapshot?.focus, historicalNode));
+  const lastMessageId = visibleMessages.at(-1)?.id;
+  useLayoutEffect(() => {
+    if (lastMessageId && stream.current && atBottom.current)
+      stream.current.scrollTo({top: stream.current.scrollHeight, behavior: "smooth"});
+  }, [sessionId, lastMessageId]);
+  const latestTurn = latestChatTurn(visibleMessages, detail?.runs || []);
+  const locked = sending || pendingSend || saving || handoffPending || practiceActionBusy;
+  const canReuse = !locked && !activity.busy && activity.state?.legal_actions.includes("reuse_or_start");
+  const canSend = writable && !sending && (pendingSend || Boolean(text.trim() && (!requiresConfirmation || selection?.reference_plan_token)));
+  const startDiscussion = () => {setMenuOpen(false); void activity.act("reuse_or_start");};
+  const draftReferences = <ReferenceChips references={draft?.references || []} spaceId={spaceId} disabled={!writable || sending || pendingSend} onRemove={async index => {
+    if (!draft || !writable) return;
+    try {
+      const {referenceInput} = await import("../materials/references");
+      const next = await domainApi.saveReferences(sessionId, (draft.references || []).filter((_, position) => position !== index).map(referenceInput), draft.references_revision || 0);
+      setDraft(previous => previous ? {...previous, references: next.references, references_revision: next.references_revision} : previous);
+      setPlanCounter(value => value + 1);
+    } catch (failure) {setError(humanError(failure));}
+  }} />;
+  return <section className={`conversation-panel activity-discussion${compact ? " activity-discussion-compact" : ""}`} aria-label={`${title}讨论`}>
+    {compact ? <header className="activity-discussion-header">
+      <select aria-label="查看活动讨论历史" title={activity.selected?.title || title} value={activity.selected?.id || ""}
+        disabled={locked || activity.busy || !activity.state?.history.length}
+        onChange={event => activity.setSelected(activity.state?.history.find(item => item.id === event.target.value))}>
+        {!activity.selected && <option value="" disabled>{activity.loading ? "正在读取讨论…" : title}</option>}
+        {activity.state?.history.map(session => <option key={session.id} value={session.id}>
+          {session.title} · {({active: "进行中", paused: "已暂停", completed: "已完成"} as Record<string, string>)[session.status] || session.status}
+          {session.id === activity.state?.current_session_id ? " · 当前" : ""}
+        </option>)}
+      </select>
+      <button type="button" className="activity-icon-button" aria-label="开启新一轮" title="开启新一轮"
+        disabled={locked || activity.busy || !activity.state?.legal_actions.includes("new_round")} onClick={() => void activity.act("new_round")}>+</button>
+      <div className="activity-discussion-menu" ref={menu}>
+        <button type="button" ref={menuButton} className="activity-icon-button" aria-label="更多讨论操作" title="更多讨论操作"
+          aria-expanded={menuOpen} onClick={() => setMenuOpen(value => !value)}>⋯</button>
+        <div className="activity-discussion-actions" hidden={!menuOpen}>
+          <button type="button" disabled={!canReuse} onClick={startDiscussion}>{activity.state?.current_session_id ? "打开当前讨论" : "开始讨论"}</button>
+          {activity.selected && !activity.canSend && activity.selected.status !== "completed" &&
+            <button type="button" disabled={locked || activity.busy || !activity.selected.legal_actions?.includes("continue_existing")}
+              onClick={() => {setMenuOpen(false); void activity.act("continue_existing", activity.selected);}}>继续此讨论</button>}
+          <div ref={setMenuHost} />
+        </div>
+      </div>
+    </header> : <><h3>{title}</h3><ActivityControls activity={activity} locked={locked} /></>}
+    <div className="domain-messages" aria-live="polite" ref={stream} onScroll={event => {
+      const element = event.currentTarget;
+      atBottom.current = element.scrollHeight - element.clientHeight - element.scrollTop < 64;
+    }}>
     {enableHandoff && nodeTarget && !activity.loading && <LearningHandoff spaceId={spaceId} target={nodeTarget}
       preferredSessionId={activity.selected?.id} activity={activity.state}
       blocked={activity.busy || activity.hasPendingAction || sending || pendingSend || saving}
+      renderActions={compact ? actions => menuHost && createPortal(actions, menuHost) : undefined}
+      onPanelOpen={() => {setMenuOpen(false); stream.current?.scrollTo({top: 0});}}
       beforeSwitch={() => !saveFlight.current && (!hasUnsavedDraft() || window.confirm("当前讨论草稿尚未保存。继续切换讨论？"))}
       onBlockingChange={onHandoffBlockingChange} onRefreshActivity={() => void activity.refresh().catch(() => undefined)} onApply={result => {
         activity.applySelection(result);
         if (result.session) onHandoffSession?.(result.session.id);
       }} />}
     {historicalNode && <p className="fine-print">正在只读查看这条讨论留在当前路线版本的消息。</p>}
-    <div className="domain-messages" aria-live="polite">{messages.filter(message => !historicalNode ||
-      matchesNodeTarget(message.context_snapshot?.focus, historicalNode)).map(message => <article key={message.id} className={`domain-message message-${message.role}`} data-message-id={message.id}>
+    {compact && activity.selected && !activity.canSend && !historicalNode && <p className="fine-print">正在只读查看历史。切换历史不会恢复讨论。</p>}
+    {compact && activity.error && <p role="alert">{activity.error}</p>}
+    {compact && !activity.loading && !sessionId && !menuOpen && <button type="button" className="activity-start"
+      disabled={!canReuse} onClick={startDiscussion}>{activity.state?.current_session_id ? "打开当前讨论" : "开始讨论"}</button>}
+    {visibleMessages.map(message => <article key={message.id} className={`domain-message message-${message.role}`} data-message-id={message.id}>
       <div className="domain-message-meta"><strong>{message.role === "user" ? "你" : "AI 导师"}</strong><small>{time(message.created_at)}</small></div>
       {message.page_image && <div className="page-image-badge">
         <strong>{({pending: "页面图片待发送", sent: "已发送页面图片", not_sent: "页面图片未发送", unknown: "页面图片发送结果未知"})[message.page_image.delivery_status || "unknown"]}</strong>
@@ -228,16 +359,39 @@ export function ActivityDiscussion({activity, spaceId, title, watchRun, onWritab
       }</p>}
       {message.future_context?.available === false && <p className="fine-print">此回答保留供历史查看；来源已失效或无法核实，将不用于后续请求。</p>}
       {!historicalNode && detail?.session.id === sessionId && <MemoryConfirmation session={detail.session} message={message} />}
-    </article>)}</div>
+    </article>)}
+    {!practice && !historicalNode && <ChatRunStatus run={latestTurn.run} hasAssistantReply={latestTurn.hasAssistantReply}
+      canRetry={writable && !sending && !pendingSend && (!requiresConfirmation || Boolean(selection?.reference_plan_token))}
+      retryQuestion={latestTurn.message?.content} onRetry={question => send(question)} />}
+    </div>
     {sessionId && <>{practice ? <p className="fine-print">在练习区输入问题并点击解释、提示或修改建议，消息会持续保存在此讨论。</p> : <form className="composer-form" onSubmit={event => {event.preventDefault(); void send();}}>
-      <ReferenceChips references={draft?.references || []} spaceId={spaceId} disabled={!writable || sending || pendingSend} onRemove={async index => {
-        if (!draft || !writable) return;
-        try {const {referenceInput} = await import("../materials/references"); const next = await domainApi.saveReferences(sessionId, (draft.references || []).filter((_, position) => position !== index).map(referenceInput), draft.references_revision || 0); setDraft(previous => previous ? {...previous, references: next.references, references_revision: next.references_revision} : previous); setPlanCounter(value => value + 1);} catch (failure) {setError(humanError(failure));}
-      }} />
-      <ReferenceContext sessionId={sessionId} spaceId={spaceId} refreshKey={`${draft?.revision}:${draft?.references_revision}:${messages.length}:${planCounter}`} disabled={!writable || sending || pendingSend} onSelection={setSelection} />
-      <label>给当前导师留言<textarea ref={input} value={text} rows={3} disabled={!writable || sending || pendingSend} onChange={event => {localDrafts.current.set(sessionId, event.target.value); setText(event.target.value);}} /></label>
-      <button type="submit" disabled={!writable || sending || (!attempted.current && (!selection || !text.trim()))}>{sending ? "发送中…" : pendingSend ? "确认原消息提交" : "发送"}</button>
+      {!compact && draftReferences}
+      <ReferenceContext key={sessionId} sessionId={sessionId} spaceId={spaceId}
+        refreshKey={`${draft?.revision}:${draft?.references_revision}:${messages.length}:${planCounter}`}
+        disabled={!writable || sending || pendingSend} onSelection={setSelection} onConfirmationRequired={setRequiresConfirmation}
+        compact={compact} draftReferences={compact && Boolean(draft?.references?.length) ? draftReferences : undefined} />
+      <div className={compact ? "discussion-capsule" : "activity-composer-fields"}>
+        <DiscussionTextarea aria-label="给当前导师留言" placeholder={compact ? "给当前导师留言" : undefined}
+          inputRef={input} value={text} disabled={!writable || sending || pendingSend}
+          onChange={event => {localDrafts.current.set(sessionId, event.target.value); setText(event.target.value);}}
+          onEnter={() => {if (canSend) void send();}} />
+        <button type="submit" className={compact ? "discussion-send" : undefined} disabled={!canSend}
+          aria-label={sending ? "发送中…" : pendingSend ? "确认原消息提交" : "发送"}
+          title={pendingSend ? "确认原消息提交" : "发送"}>{sending ? "…" : pendingSend ? "确认原消息提交" :
+            compact ? <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M12 19V5m-6 6 6-6 6 6" />
+            </svg> : "发送"}</button>
+      </div>
+      {referenceRecovery && selection && !requiresConfirmation && <button type="button" className="quiet"
+        disabled={!writable || sending} onClick={() => void send(referenceRecovery.retryQuestion, true)}>同步最新引用并重发</button>}
+      {referenceRecovery?.retryQuestion && <button type="button" className="quiet" disabled={!writable || sending} onClick={() => {
+        const question = referenceRecovery.retryQuestion!;
+        if (text.trim() && text.trim() !== question && !window.confirm("用原问题替换当前输入，重新核对引用？")) return;
+        localDrafts.current.set(sessionId, question); setText(question); setReferenceRecovery(undefined);
+        input.current?.focus();
+      }}>将原问题放回输入框</button>}
+      {error && <p role="alert">{error}</p>}
     </form>}</>}
-    {error && <p role="alert">{error}</p>}
+    {error && (!sessionId || practice) && <p role="alert">{error}</p>}
   </section>;
 }

@@ -1,32 +1,37 @@
-.learning-workspace { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; height: var(--workspace-available-height, calc(100dvh - 120px)); }
-.learning-workspace-heading, .learning-workspace-tools { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 14px; margin-bottom: 8px; flex: 0 0 auto; }
-.learning-workspace-heading { padding-bottom: 12px; border-bottom: 1px solid var(--border); font-size: 13px; }
+.learning-workspace { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; height: var(--workspace-available-height, calc(100dvh - 120px)); overflow: hidden; }
+.learning-workspace-heading, .learning-workspace-tools { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 5px 10px; margin-bottom: 5px; flex: 0 0 auto; }
+.learning-workspace-heading { padding-bottom: 5px; border-bottom: 1px solid var(--border); font-size: 13px; }
 .learning-workspace-heading h1 { flex: 1; overflow-wrap: anywhere; font-family: inherit; font-size: 13px; line-height: 1.5; margin: 0; }
-.learning-workspace-heading button, .learning-workspace-tools button { padding: 6px 9px; font-size: 11px; }
+.learning-workspace-heading button, .learning-workspace-tools button { padding: 4px 8px; font-size: 11px; }
 .learning-workspace-tools [role="group"] { display: flex; flex-wrap: wrap; gap: 5px; }
 .learning-workspace-tools [aria-pressed="true"] { color: var(--green); border-color: #91aa8e; background: #edf2e9; }
 .learning-workspace-notes { position: absolute; z-index: 30; top: 52px; right: 10px; display: grid; grid-template-columns: 1fr 1fr; gap: 14px; width: min(620px, calc(100% - 20px)); max-height: min(72vh, 720px); overflow: auto; padding: 14px; border: 1px solid #9fb395; border-radius: 10px; background: #fbfcf9; box-shadow: 0 16px 45px rgb(28 48 24 / 22%); }
 .learning-workspace-notes:focus-visible { outline: 3px solid var(--green); outline-offset: 2px; }
 .learning-workspace-notes > .panel { margin: 0; min-width: 0; padding: 16px; }
 .learning-workspace-panes { display: grid; min-width: 0; flex: 1; min-height: 0; }
-.learning-workspace-panes.direction-side.mode-split { grid-template-columns: clamp(640px, var(--learning-ratio), calc(100% - 332px)) 12px minmax(320px, 1fr); }
+.learning-workspace-panes.direction-side.mode-split { grid-template-columns: clamp(460px, var(--learning-ratio), calc(100% - 372px)) 12px minmax(360px, 1fr); }
 .learning-workspace-panes.direction-stack.mode-split { grid-template-rows: minmax(0, var(--learning-ratio)) 12px minmax(0, 1fr); grid-template-columns: minmax(0, 1fr); }
 .learning-workspace-panes.mode-main, .learning-workspace-panes.mode-ai { grid-template-columns: minmax(0, 1fr); }
-.learning-workspace-main, .learning-workspace-ai { min-width: 0; min-height: 0; overflow: auto; border: 1px solid var(--border); border-radius: 8px; background: #fff; }
+.learning-workspace-main, .learning-workspace-ai { min-width: 0; min-height: 0; overflow: hidden; border: 1px solid var(--border); border-radius: 8px; background: #fff; }
 .learning-workspace-main-content { height: 100%; min-height: 0; min-width: 0; }
 .learning-workspace-main-content.compare { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; align-items: stretch; }
-.learning-workspace-ai { overflow: hidden; }
+.learning-workspace-ai { display: flex; flex-direction: column; }
+.learning-assistance-tabs { display: flex; align-self: start; gap: 2px; margin: 6px 10px; padding: 2px; background: var(--green-soft); border-radius: 7px; flex: 0 0 auto; }
+.learning-assistance-tabs button { font-size: 12px; line-height: 1.4; padding: 4px 10px; border: 1px solid transparent; border-radius: 5px; background: transparent; }
+.learning-assistance-tabs button[aria-selected="true"] { color: var(--green); background: white; border-color: var(--border); }
+.learning-assistance-panel { flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
 .learning-workspace-resource { height: 100%; min-height: 0; min-width: 0; }
-.learning-workspace-practice { height: 100%; min-height: 0; overflow: auto; padding: 16px; }
+.learning-workspace-practice { height: 100%; min-height: 0; overflow: hidden; }
+.learning-workspace-practice > .error-text { margin: 12px; }
 .learning-workspace-practice > .panel { padding: 0; margin: 0; border: 0; box-shadow: none; }
-.learning-workspace-ai > .conversation-panel { display: flex; height: 100%; min-height: 0; flex-direction: column; margin: 0; border: 0; }
+.learning-assistance-panel > .conversation-panel { display: flex; height: 100%; min-height: 0; flex-direction: column; margin: 0; border: 0; }
 .learning-workspace-ai .conversation-panel > .panel-heading { padding: 14px 18px; flex-shrink: 0; }
 .learning-workspace-ai .session-context { padding: 8px 18px; flex-shrink: 0; }
 .learning-workspace-ai .conversation-history { flex: 1; height: auto; min-height: 80px; max-height: none; padding: 0 14px; }
 .learning-workspace-ai .domain-messages { min-height: 0; max-height: none; }
 .learning-workspace-ai .conversation-timeline { min-height: 0; max-height: none; }
 .learning-workspace-ai .composer-form { flex-shrink: 0; padding: 12px 18px; }
-.learning-workspace-ai .composer-form textarea { min-height: 72px; max-height: 180px; }
+.learning-assistance-panel > .conversation-panel .composer-form textarea:not(.discussion-capsule textarea) { min-height: 72px; max-height: 180px; }
 .learning-workspace-ai .row-actions { padding: 5px 18px; font-size: 10px; flex-shrink: 0; }
 .learning-workspace-ai .row-actions button { font-size: 10px; padding: 3px 5px; }
 .learning-workspace-separator { display: grid; place-items: center; min-width: 0; min-height: 0; width: 12px; padding: 0; border: 0; background: transparent; touch-action: none; cursor: col-resize; }
@@ -63,6 +68,8 @@
 .run-tray-list { display: grid; gap: 5px; padding: 8px 0; }
 .run-tray-list button { display: flex; align-items: center; gap: 9px; padding: 6px 9px; font-size: 11px; }
 .run-tray > .run-status-summary:empty { display: none; }
+.workspace main:has(.learning-workspace) > .run-tray { gap: 5px; margin-bottom: 5px; }
+.workspace main:has(.learning-workspace) > .run-tray > details > summary { padding: 3px 8px; }
 .run-success-toast { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 11px; margin: 0; padding: 6px 10px; }
 .run-success-toast button { font-size: 10px; padding: 3px 6px; }
 @media (max-width: 1100px) {
@@ -77,6 +84,9 @@
 
 @media (max-width: 760px) {
   .learning-workspace-notes { position: fixed; inset: 74px 8px auto; width: auto; max-height: min(68dvh, 620px); grid-template-columns: minmax(0, 1fr); }
+  .learning-workspace-tools { position: relative; }
   .learning-workspace-tools > [role="group"] { flex-wrap: wrap; }
   .learning-workspace-tools > [role="group"] button { flex: 1 1 auto; }
+  .learning-workspace-practice-entry { position: static; }
+  .learning-workspace-entry-popover { left: 0; width: min(420px, 100%); }
 }

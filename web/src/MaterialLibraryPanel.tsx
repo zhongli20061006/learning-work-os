@@ -25,7 +25,7 @@ const terminal = new Set(["succeeded", "failed", "cancelled", "interrupted"]);
 const uuid = () => crypto.randomUUID();
 
 type UploadState = "waiting" | "uploading" | "saved" | "failed";
-type UploadJob = {key: string; name: string; requestId: string; state: UploadState; detail?: string};
+type UploadJob = {key: string; name: string; requestId: string; state: UploadState; detail?: string; materialId?: string};
 type UploadOutcome = {saved: true; response: MaterialUploadResponse} | {saved: false; detail: string};
 type PendingReference = {input: SourceReferenceInput; label: string; inputs?: SourceReferenceInput[]};
 
@@ -34,14 +34,16 @@ function referenceLabel(input: SourceReferenceInput) {
   return `图片区域 ${String(input.locator.width)}×${String(input.locator.height)} · 仅位置引用`;
 }
 
-function uploadStateName(job: UploadJob) {
+function uploadStateName(job: UploadJob, liveStatus?: string) {
+  if (job.state === "saved" && liveStatus && liveStatus !== "not_requested")
+    return `原件已保存 · ${parseStatusName(liveStatus)}`;
   return ({
     waiting: "等待上传", uploading: "上传中…",
     saved: "原件已保存 · 未解析", failed: "上传失败",
   } as Record<UploadState, string>)[job.state] || job.state;
 }
 
-function parseStatusName(value: string) {
+export function parseStatusName(value: string) {
   return ({
     not_requested: "未解析", queued: "排队中", running: "解析中", ready: "可读取",
     partial: "部分可读", failed: "解析失败", unsupported: "B3/B4 读取器待提供",
@@ -51,7 +53,7 @@ function parseStatusName(value: string) {
 
 export function MaterialLibraryPanel({spaceId, compact = false, onReferencesSaved, onPageImageSent, tutorSessionId, tutorBusy = false,
   presentation = "default", managementOpen, onManagementOpenChange, managementContent, onSelectMaterial, focusReading = false,
-  initialMaterialId, initialLocator, initialDiscussionSessionId, nodeTarget}: {
+  initialMaterialId, initialLocator, initialDiscussionSessionId, nodeTarget, onMaterialsUploaded, onLibraryChanged, refreshSignal = 0}: {
   spaceId: string; compact?: boolean; tutorSessionId?: string; tutorBusy?: boolean;
   onReferencesSaved?: (sessionId: string, draft: Draft, focusTutor?: boolean) => void;
   onPageImageSent?: (sessionId: string, result: {message: SessionMessage; run: Run | null}) => void;
@@ -61,6 +63,9 @@ export function MaterialLibraryPanel({spaceId, compact = false, onReferencesSave
   initialMaterialId?: string; initialLocator?: ReadingLocator;
   initialDiscussionSessionId?: string;
   nodeTarget?: Extract<ActivityTarget, {kind: "node"}>;
+  onMaterialsUploaded?: (materialIds: string[]) => Promise<{linked: number; failed: string[]}> | void;
+  onLibraryChanged?: () => void;
+  refreshSignal?: number;
 }) {
   const resume = useLearningResumeWriter(spaceId);
   const [restore, setRestore] = useState<{id: string; locator?: ReadingLocator} | undefined>(
@@ -90,8 +95,7 @@ export function MaterialLibraryPanel({spaceId, compact = false, onReferencesSave
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [parsing, setParsing] = useState(false);
-  const [runStatus, setRunStatus] = useState("");
+  const [parseRuns, setParseRuns] = useState<Record<string, string>>({});
   const [uploads, setUploads] = useState<UploadJob[]>([]);
   const [showDeleted, setShowDeleted] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -106,6 +110,8 @@ export function MaterialLibraryPanel({spaceId, compact = false, onReferencesSave
   const savingReference = useRef(false);
   const textPreview = useRef<HTMLPreElement>(null);
   const selected = items.find(item => item.id === selectedId);
+  const runStatus = selected ? parseRuns[selected.id] : undefined;
+  const parsing = Boolean(runStatus);
   const pageImageSource = useMemo(() => ({spaceId, materialId: selected?.id, sha: document?.source_sha256,
     parseResultId: document?.current_parse_result_id, lifecycle: selected?.lifecycle_state}),
     [spaceId, selected?.id, selected?.lifecycle_state, document?.source_sha256, document?.current_parse_result_id]);
@@ -149,8 +155,8 @@ export function MaterialLibraryPanel({spaceId, compact = false, onReferencesSave
     folderInput.current?.setAttribute("directory", "");
   }, []);
 
-  const updateUpload = (key: string, state: UploadState, detail?: string) =>
-    setUploads(list => list.map(job => job.key === key ? {...job, state, detail} : job));
+  const updateUpload = (key: string, state: UploadState, detail?: string, materialId?: string) =>
+    setUploads(list => list.map(job => job.key === key ? {...job, state, detail, materialId} : job));
 
   const refresh = async (preferred?: string, includeDeleted = showDeleted) => {
     const ticket = ++listTicket.current;
@@ -173,14 +179,13 @@ export function MaterialLibraryPanel({spaceId, compact = false, onReferencesSave
     }
   };
 
-  useEffect(() => { void refresh(undefined, showDeleted); }, [spaceId, showDeleted]);
+  useEffect(() => { void refresh(undefined, showDeleted); }, [spaceId, showDeleted, refreshSignal]);
 
   useEffect(() => {
     const materialId = selected?.id || "";
     selectedRef.current = materialId;
     const ticket = ++detailTicket.current;
-    parseTicket.current += 1;
-    setParsing(false); setRunStatus(""); setParseResult(undefined); setResultBody(undefined);
+    setParseResult(undefined); setResultBody(undefined);
     setReference(undefined); setPageImagePreview(undefined); setWriteMessage("");
     if (!selected) {
       setDocument(undefined); setFiles([]); setText("");
@@ -201,7 +206,7 @@ export function MaterialLibraryPanel({spaceId, compact = false, onReferencesSave
           throw new Error("原阅读位置缺少准确解析版本，请重新选择阅读位置。");
         const frozenResultId = restoredLocator ? restoredLocator.parse_result_id : response.document.current_parse_result_id;
         let detail: {result: MaterialParseResult; body: Record<string, unknown>} | undefined;
-        if (frozenResultId && (restoredLocator?.parse_result_id || ["docx", "pptx", "xlsx"].includes(response.document.media_kind))) {
+        if (frozenResultId) {
           detail = await api.materialParseResult(materialId, frozenResultId, spaceId);
           if (!current()) return;
           if (detail.result.id !== frozenResultId || detail.result.material_id !== materialId ||
@@ -220,6 +225,7 @@ export function MaterialLibraryPanel({spaceId, compact = false, onReferencesSave
         }
         setDocument({...response.document, current_parse_result_id: frozenResultId});
         setFiles(response.files);
+        if (detail) {setParseResult(detail.result); setResultBody(detail.body);}
         if (response.document.media_kind === "text" || response.document.media_kind === "code") {
           const blob = await api.materialOriginal(materialId, spaceId);
           const body = await blob.blob.text();
@@ -385,7 +391,7 @@ export function MaterialLibraryPanel({spaceId, compact = false, onReferencesSave
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
         const response = await api.uploadMaterial(spaceId, form());
-        updateUpload(job.key, "saved");
+        updateUpload(job.key, "saved", undefined, response.material.id);
         return {saved: true, response};
       } catch (failure) {
         // A network failure has an unknown result: replay the same request identity once.
@@ -396,6 +402,23 @@ export function MaterialLibraryPanel({spaceId, compact = false, onReferencesSave
       }
     }
     return {saved: false, detail: "上传结果未知"};
+  };
+
+  const refreshAfterUpload = async (saved: string[], description: string, failures: string[] = []) => {
+    let suffix = "；原件已保存，未自动解析。";
+    try {
+      const association = await onMaterialsUploaded?.(saved);
+      if (association) {
+        if (association.failed.length)
+          failures.push(`节点关联失败：${association.failed.join("；")}`);
+        if (association.linked === saved.length) suffix = "并关联到当前节点；原件已保存，未自动解析。";
+        else if (association.linked) suffix = `，其中 ${association.linked} 项已关联到当前节点${suffix}`;
+      }
+    } catch (failure) {
+      failures.push(`节点关联失败：${humanError(failure)}`);
+    }
+    await refresh(saved[0]);
+    setMessage(description + suffix);
   };
 
   const upload = async (kind: "file" | "directory", list: FileList | null) => {
@@ -417,13 +440,11 @@ export function MaterialLibraryPanel({spaceId, compact = false, onReferencesSave
           if (outcome.saved) saved.push(outcome.response.material.id);
           else failures.push(`${entry.name}（${outcome.detail}）`);
         }
+        const errors = failures.length ? [`${failures.length} 个文件上传失败：${failures.join("；")}`] : [];
         if (saved.length) {
-          await refresh(saved[0]);
-          setMessage(`已上传 ${saved.length} 个文件；原件已保存，未自动解析。`);
+          await refreshAfterUpload(saved, `已上传 ${saved.length} 个文件`, errors);
         }
-        if (failures.length) {
-          setError(`${failures.length} 个文件上传失败：${failures.join("；")}`);
-        }
+        if (errors.length) setError(errors.join("；"));
       } else {
         const paths = entries.map(entry => (entry as File & {webkitRelativePath?: string}).webkitRelativePath || entry.name);
         const job: UploadJob = {
@@ -432,9 +453,16 @@ export function MaterialLibraryPanel({spaceId, compact = false, onReferencesSave
         setUploads([job]);
         const outcome = await postUpload("directory", job, entries, paths, job.name);
         if (outcome.saved) {
-          setMessage(`已上传文件夹「${outcome.response.material.title}」，` +
-            `${outcome.response.material.files?.length || 0} 个文件已保存原件，未自动解析。`);
-          await refresh(outcome.response.material.id);
+          const {material} = outcome.response;
+          const description = `已上传文件夹「${material.title}」`;
+          if (onMaterialsUploaded) {
+            const errors: string[] = [];
+            await refreshAfterUpload([material.id], description, errors);
+            if (errors.length) setError(errors.join("；"));
+          } else {
+            setMessage(`${description}，${material.files?.length || 0} 个文件已保存原件，未自动解析。`);
+            await refresh(material.id);
+          }
         } else {
           setError(`上传文件夹「${job.name}」失败：${outcome.detail}`);
         }
@@ -449,41 +477,48 @@ export function MaterialLibraryPanel({spaceId, compact = false, onReferencesSave
   const startParse = async () => {
     if (!selected || parsing || busy) return;
     const materialId = selected.id;
-    const ticket = ++parseTicket.current;
-    setParsing(true); setError(""); setMessage(""); setRunStatus("排队中");
+    const ticket = parseTicket.current;
+    const mounted = () => parseTicket.current === ticket;
+    const updateStatus = (status: string) => setParseRuns(runs => ({...runs, [materialId]: status}));
+    let reachedTerminal = false;
+    setError(""); setMessage(""); updateStatus("queued");
     try {
       const response = await api.parseMaterial(materialId, {space_id: spaceId, request_id: uuid()});
       let run = response.run;
-      if (parseTicket.current !== ticket) return;
-      setRunStatus(run.status);
-      while (!terminal.has(run.status) && parseTicket.current === ticket) {
+      if (!mounted()) return;
+      updateStatus(run.status);
+      while (!terminal.has(run.status) && mounted()) {
         await new Promise(resolve => setTimeout(resolve, 650));
-        if (parseTicket.current !== ticket) return;
+        if (!mounted()) return;
         run = await api.run(run.id);
-        if (parseTicket.current !== ticket) return;
-        setRunStatus(run.status);
+        if (!mounted()) return;
+        updateStatus(run.status);
       }
-      if (parseTicket.current !== ticket) return;
-      const stillSelected = selectedRef.current === materialId;
-      if (terminal.has(run.status) && run.status === "succeeded") {
+      if (!mounted()) return;
+      reachedTerminal = true;
+      await refresh();
+      if (!mounted() || selectedRef.current !== materialId) return;
+      if (run.status === "succeeded") {
         const detail = await api.materialParseResult(materialId, response.result.id, spaceId);
-        if (parseTicket.current !== ticket) return;
-        await refresh(stillSelected ? materialId : undefined);
-        if (!stillSelected) return;
+        if (!mounted() || selectedRef.current !== materialId) return;
         setParseResult(detail.result);
         setResultBody(detail.body);
         const summary = detail.body.summary as {ready?: number; partial?: number} | undefined;
         const partial = summary?.partial || 0;
         const readable = (summary?.ready || 0) + partial;
         setMessage(`解析完成：${readable} 个文件可读取${partial ? `（其中 ${partial} 个部分可读）` : ""}。`);
-      } else if (terminal.has(run.status)) {
-        await refresh();
-        if (stillSelected) setError(run.error || `解析 ${run.status}`);
-      }
+      } else setError(run.error || `解析 ${run.status}`);
     } catch (failure) {
-      if (parseTicket.current === ticket) setError(humanError(failure));
+      if (mounted() && selectedRef.current === materialId) setError(humanError(failure));
     } finally {
-      if (parseTicket.current === ticket) {setParsing(false); setRunStatus("");}
+      if (mounted()) {
+        if (reachedTerminal) onLibraryChanged?.();
+        setParseRuns(runs => {
+          const next = {...runs};
+          delete next[materialId];
+          return next;
+        });
+      }
     }
   };
 
@@ -545,6 +580,7 @@ export function MaterialLibraryPanel({spaceId, compact = false, onReferencesSave
       }
       setShowDeleted(true);
       await refresh(detailTicket.current === ticket ? materialId : undefined, true);
+      onLibraryChanged?.();
     } catch (failure) {
       if (detailTicket.current === ticket) setError(humanError(failure));
     } finally {setBusy(false);}
@@ -587,7 +623,7 @@ export function MaterialLibraryPanel({spaceId, compact = false, onReferencesSave
         </div>
       </div>
       {managementContent}
-      {!!uploads.length && <ul className="material-library-uploads" aria-label="上传进度">{uploads.map(job => <li key={job.key} data-state={job.state}><code>{job.name}</code><small>{uploadStateName(job)}{job.detail ? ` · ${job.detail}` : ""}</small></li>)}</ul>}
+      {!!uploads.length && <ul className="material-library-uploads" aria-label="上传进度">{uploads.map(job => <li key={job.key} data-state={job.state}><code>{job.name}</code><small>{uploadStateName(job, items.find(item => item.id === job.materialId)?.document?.parse_status)}{job.detail ? ` · ${job.detail}` : ""}</small></li>)}</ul>}
       <ul className="material-library-list" aria-label="资料库条目">{items.map(item => <li key={item.id} className={selected?.id === item.id ? "selected" : ""}>
         <button type="button" onClick={() => selectMaterial(item)}>
           <span>{item.title}</span><small>{item.lifecycle_state === "deleted" ? "已删除 · " : ""}{parseStatusName(item.document?.parse_status || "not_requested")} · {item.files?.length || 0} 个文件 · {item.node_link_count ? `${item.node_link_count} 个节点` : "未关联节点"}</small>

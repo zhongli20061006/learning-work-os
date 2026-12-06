@@ -25,7 +25,7 @@ export function startReaderWorker(dataDir: string): ChildProcess | undefined {
 }
 
 /** Generate an OOXML fixture with the pinned reader libraries, never with handcrafted XML. */
-export function buildOfficeDocument(kind: "docx" | "pptx" | "xlsx"): Buffer {
+export function buildOfficeDocument(kind: "docx" | "pptx" | "xlsx", options: {truncatedParagraph?: boolean} = {}): Buffer {
   const script = [
     "import io, sys",
     "kind = sys.argv[1]",
@@ -38,6 +38,7 @@ export function buildOfficeDocument(kind: "docx" | "pptx" | "xlsx"): Buffer {
     "    from PIL import Image",
     "    picture = io.BytesIO(); Image.new('RGB', (8, 6), 'navy').save(picture, format='PNG')",
     "    document.add_picture(io.BytesIO(picture.getvalue()))",
+    "    if sys.argv[2] == 'partial': document.add_paragraph('长' * 21000)",
     "    buffer_obj = buffer",
     "    document.save(buffer_obj)",
     "elif kind == 'pptx':",
@@ -58,5 +59,6 @@ export function buildOfficeDocument(kind: "docx" | "pptx" | "xlsx"): Buffer {
     "    workbook.save(buffer)",
     "sys.stdout.buffer.write(buffer.getvalue())",
   ].join("\n");
-  return execFileSync(backendPython, ["-c", script, kind], {cwd: backendDir, maxBuffer: 16 * 1024 * 1024});
+  return execFileSync(backendPython, ["-c", script, kind, options.truncatedParagraph ? "partial" : "complete"],
+    {cwd: backendDir, maxBuffer: 16 * 1024 * 1024});
 }

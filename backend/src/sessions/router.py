@@ -159,14 +159,14 @@ async def _reference_allowance(session, theme, data_dir, content=None):
     from src.model_gateway.service import preflight_budget
 
     draft = await _composer_row(session, theme.id)
+    normalized = (content if content is not None else (draft.content if draft else "")).strip()
     evidence_ids = list(await session.scalars(select(SessionEvidence.assessment_id).where(
         SessionEvidence.session_id == theme.id)))
     snapshot = await freeze_context(session, theme.project_id, theme.space_id, theme.id, theme.current_focus,
         assessment_ids=evidence_ids, data_dir=data_dir, include_conversation=True,
         include_memory=(theme.current_focus or {}).get("kind") != "practice",
-        verified_source_references=[], persist=False, memory_question=content if content is not None else draft.content if draft else "")
-    payload = await chat_payload(session, snapshot, pending_content=content if content is not None else
-                                 draft.content if draft else "", data_dir=data_dir)
+        verified_source_references=[], persist=False, memory_question=normalized)
+    payload = await chat_payload(session, snapshot, pending_content=normalized, data_dir=data_dir)
     budget = await preflight_budget(session, "chat", payload)
     # References are JSON inside a JSON message string: escaping can double
     # their bytes. This conservative allowance never promises excess tokens.

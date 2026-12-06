@@ -1,4 +1,4 @@
-import {useEffect, useId, useRef, useState} from "react";
+import {useEffect, useId, useRef, useState, type ReactNode} from "react";
 import {ApiError} from "../api";
 import {humanError, time} from "../ui";
 import type {ActivityState} from "./activityApi";
@@ -29,11 +29,14 @@ const retryText: Record<Write["kind"], string> = {
   generate: "确认原生成请求", adopt: "确认原开启讨论请求", transfer: "确认原跨版继续请求",
 };
 
-export function LearningHandoff({spaceId, target, preferredSessionId, activity, blocked, beforeSwitch, onApply, onBlockingChange, onRefreshActivity}: {
+export function LearningHandoff({spaceId, target, preferredSessionId, activity, blocked, beforeSwitch, onApply, onBlockingChange, onRefreshActivity,
+  renderActions, onPanelOpen}: {
   spaceId: string; target: HandoffTarget; preferredSessionId?: string; activity?: ActivityState;
   blocked: boolean; beforeSwitch: () => boolean; onApply: (result: ActivityState) => void;
   onBlockingChange: (blocking: boolean) => void;
   onRefreshActivity: () => void;
+  renderActions?: (actions: ReactNode) => ReactNode;
+  onPanelOpen?: () => void;
 }) {
   const titleId = useId();
   const [mode, setMode] = useState<"handoff" | "transfer">();
@@ -117,6 +120,7 @@ export function LearningHandoff({spaceId, target, preferredSessionId, activity, 
   const open = (next: typeof mode) => {
     if (pending || busy.current) return;
     setMode(next); setNotice(""); setError("");
+    if (next) onPanelOpen?.();
   };
   const reviewSources = async () => {
     const original = lookup?.sessions.find(item => item.id === sourceId);
@@ -183,11 +187,12 @@ export function LearningHandoff({spaceId, target, preferredSessionId, activity, 
       request_id: crypto.randomUUID(), handoff: {run_id: runId, sections: cleaned}}});
   };
 
-  return <div className="learning-handoff">
-    <div className="row-actions">
+  const actions = <div className="row-actions">
       <button type="button" disabled={Boolean(pending) || reading} onClick={() => open("handoff")}>带着已有进度继续</button>
       <button type="button" disabled={Boolean(pending) || reading} onClick={() => open("transfer")}>继续旧路线讨论</button>
-    </div>
+    </div>;
+  return <div className="learning-handoff">
+    {renderActions ? renderActions(actions) : actions}
     {notice && <p role="status">{notice}</p>}
     {mode && <section aria-labelledby={titleId} className="learning-handoff-panel">
       <div className="row-actions">

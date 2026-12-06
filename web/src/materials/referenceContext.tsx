@@ -1,4 +1,4 @@
-import {useEffect, useState} from "react";
+import {useEffect, useState, type ReactNode} from "react";
 import {ApiError, request} from "../api";
 import type {SourceReference} from "../types";
 import {humanError} from "../ui";
@@ -12,7 +12,7 @@ export interface ReferencePlan {
   unavailable: ReferencePlanItem[]; suppressed: ReferencePlanItem[];
   budget: {max_references: number; max_quote_chars: number; quote_chars: number; total_count: number};
 }
-export interface ReferenceSelection {reference_plan_token: string; selected_reference_keys: string[]; reference_policy_revision: number}
+export interface ReferenceSelection {reference_plan_token?: string; selected_reference_keys?: string[]; reference_policy_revision: number}
 export const referenceContextApi = {
   preview: (sessionId: string) => request<ReferencePlan>(`/sessions/${encodeURIComponent(sessionId)}/reference-context`),
   policy: (sessionId: string, suppressed_keys: string[], expected_revision: number, request_id: string) =>
@@ -20,17 +20,21 @@ export const referenceContextApi = {
 };
 export async function prepareReferenceSelection(sessionId: string, selected?: ReferenceSelection): Promise<ReferenceSelection> {
   const plan = await referenceContextApi.preview(sessionId);
-  if (plan.requires_confirmation && selected?.reference_plan_token !== plan.plan_token)
+  if (!plan.requires_confirmation) return {reference_policy_revision: plan.policy_revision};
+  if (selected?.reference_plan_token !== plan.plan_token || !selected.selected_reference_keys)
     throw new ApiError("请先在引用预览中确认本次发送的资料与预算。", "REFERENCE_CONFIRMATION_REQUIRED", 409);
-  return {reference_plan_token: plan.plan_token, selected_reference_keys: plan.requires_confirmation
-    ? selected!.selected_reference_keys : plan.included.map(item => item.key), reference_policy_revision: plan.policy_revision};
+  return {reference_plan_token: plan.plan_token, selected_reference_keys: selected.selected_reference_keys,
+    reference_policy_revision: plan.policy_revision};
 }
 const referenceReason = (reason?: string) => ({reference_count: "超过引用条数上限", quote_budget: "引用文字超限",
   gateway_budget: "上下文预算不足", REFERENCE_CHANGED: "原件或解析版本已改变", MATERIAL_CHANGED: "原件内容已改变",
   REFERENCE_UNAVAILABLE: "原位置或解析结果不可用", CONTENT_LIFECYCLE_CLOSED: "原资料已关闭",
   CONTEXT_UNAVAILABLE: "当前资料范围已不可用"}[reason || ""] || "来源无法核验，请重新选择");
-export function ReferenceContext({sessionId, spaceId, refreshKey, disabled, onSelection}: {
+export function ReferenceContext({sessionId, spaceId, refreshKey, disabled, onSelection, onConfirmationRequired, draftReferences, compact}: {
   sessionId: string; spaceId?: string; refreshKey?: unknown; disabled?: boolean; onSelection: (selection: ReferenceSelection | undefined) => void;
+  onConfirmationRequired?: (required: boolean) => void;
+  draftReferences?: ReactNode;
+  compact?: boolean;
 }) {
   const [plan, setPlan] = useState<ReferencePlan>();
   const [selected, setSelected] = useState<string[]>([]);
@@ -38,12 +42,15 @@ export function ReferenceContext({sessionId, spaceId, refreshKey, disabled, onSe
   const [error, setError] = useState("");
   const [counter, setCounter] = useState(0);
   const [saving, setSaving] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   useEffect(() => {
     let alive = true; onSelection(undefined); setPlan(undefined); setError(""); setConfirmed(false);
     referenceContextApi.preview(sessionId).then(next => {
       if (!alive) return;
       setPlan(next); const keys = next.included.map(item => item.key); setSelected(keys);
-      if (!next.requires_confirmation) onSelection({reference_plan_token: next.plan_token, selected_reference_keys: keys, reference_policy_revision: next.policy_revision});
+      onConfirmationRequired?.(next.requires_confirmation);
+      if (next.requires_confirmation) setExpanded(true);
+      else onSelection({reference_policy_revision: next.policy_revision});
     }).catch(failure => {if (alive) setError(humanError(failure));});
     return () => {alive = false;};
   }, [sessionId, refreshKey, counter]);
@@ -58,8 +65,11 @@ export function ReferenceContext({sessionId, spaceId, refreshKey, disabled, onSe
   };
   if (!plan) return error ? <p role="alert">引用预览失败：{error}</p> : <p className="fine-print">正在核对本轮引用…</p>;
   const candidates = [...plan.included, ...plan.proposed_omissions];
-  return <details className="reference-context" open={plan.requires_confirmation}>
-    <summary>本轮资料引用 · {candidates.length} 项{plan.requires_confirmation ? " · 需要确认引用" : ""}</summary>
+  return <details className={`reference-context${compact ? " reference-context-compact" : ""}`}
+    open={expanded} onToggle={event => setExpanded(event.currentTarget.open)}>
+    <summary>本轮资料引用{compact ? `（${candidates.length} 项）` : ` · ${candidates.length} 项`}{plan.requires_confirmation ? " · 需要确认引用" : ""}</summary>
+    <div className="reference-context-body">
+    {draftReferences && <div className="reference-draft">{draftReferences}</div>}
     <p className="fine-print">同一讨论继承有效引用；最多 {plan.budget.max_references} 项 / {plan.budget.max_quote_chars} 字。移除只影响此轮后续发送。</p>
     {candidates.map(item => <div key={item.key}>
       {plan.requires_confirmation && <label><input type="checkbox" checked={selected.includes(item.key)} disabled={disabled || saving}
@@ -77,5 +87,6 @@ export function ReferenceContext({sessionId, spaceId, refreshKey, disabled, onSe
       setError(""); setConfirmed(true); onSelection({reference_plan_token: plan.plan_token, selected_reference_keys: selected, reference_policy_revision: plan.policy_revision});
     }}>{confirmed ? "已确认所选引用" : "确认所选引用并允许发送"}</button>}
     {error && <p role="alert">{error}</p>}
+    </div>
   </details>;
 }

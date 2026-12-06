@@ -68,6 +68,8 @@
 
 2026-11-03 重放修正：已绑定 Practice assist 用原请求重放时返回原 Run/Message 及当前 Session/Activity 修订、当前 draft_state，draft_cleared=false；只读投影，不再次清空草稿或新增消息/Run。当前草稿可能含提交后的新输入，调用方不能以旧提交覆盖它；旧无 Session 的 Run 保留旧响应。
 
+2026-12-06 起，普通消息的引用预算预览与提交预检均按去除首尾空白后的问题计算。无需确认时，前端只提交引用策略修订，服务端根据当前有效引用重新核验。超条数、超预算、来源失效或策略版本变化时，沿用相关 409 拒绝与原确认规则。需要确认时，仍需提交当前计划 token 和用户选中的引用键。
+
 实际引用唯一保存在 ContextSnapshot.resolved_context.source_references；同 locator 的多个 quote_fragments 分别核验/计预算，不拼造连续原文。reference_plan 只记选择与未纳入原因。超限或不可用项须明确确认；草稿/策略/来源/预算变化返回 REFERENCE_SET_CHANGED，禁止静默裁剪或自动换请求 ID 重发。完整实际 payload 在入队提交前按 Gateway 同一准备/估算核预算，拒绝不留 Message/Run/Usage；Worker 和最终出站再次核验，预检不承诺供应商实际 token/费用。
 
 新增冻结迁移 0020/0021/0022，接 A 的 0019；旧 NULL Session 和原业务/费用行保留，活动 Run 冲突拒绝迁移，不删记录求通过。当前源码和原持久验收库head=0022，已按另行明确授权完成一致性备份/副本恢复验证、0018→0022与前端/API/Worker原入口同步；正式0015保持。原启动器仍拒绝不匹配库，不自动迁移。
