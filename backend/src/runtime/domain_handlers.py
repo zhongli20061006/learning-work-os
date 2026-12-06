@@ -3,10 +3,11 @@
 import ast
 import asyncio
 import json
+import re
 
 from sqlalchemy import func, select
 
-from src.database import begin_immediate, write_transaction
+from src.database import write_transaction
 from src.errors import AppError
 from src.identity.service import ensure_identity
 from src.lifecycle.access import require_run_access, visible_content
@@ -40,27 +41,83 @@ from src.runtime.queue import add_event, require_publishable_run
 from src.security import redact_secrets
 
 MAX_PROPOSAL_SOURCE_CHARS = 32_000
+STRUCTURED_MODEL_RUNS = {"exercise_generate", "graph_generate", "mastery_assess", "navigator", "proposal"}
+FENCE_OPENING = re.compile(r"```(?P<language>[\w+-]*)[ \t]*(?:\r?\n|(?=[{\[]))")
+MARKDOWN_FENCE = re.compile(FENCE_OPENING.pattern + r"(?P<body>.*?)```", re.DOTALL)
+GRAPH_CORRECTION_TOKENS = re.compile(r'"(?:\\.|[^"\\])*"?|[{}\[\]:,]|[^\s{}\[\]:,"]+', re.DOTALL)
+GRAPH_CORRECTION_SAFE_TOKENS = {
+    "{", "}", "[", "]", ":", ",", "null", '"goal"', '"nodes"', '"edges"', '"client_key"',
+    '"node_id"', '"title"', '"objective"', '"knowledge_points"', '"source_key"', '"target_key"',
+    '"kind"', '"contains"', '"prerequisite"',
+}
+
+
+def _json_fence_bodies(value: str):
+    for match in MARKDOWN_FENCE.finditer(value):
+        if match["language"].lower() in {"", "json"}:
+            yield match["body"]
+
+
+def _json_object_fragments(value: str):
+    closing = {"{": "}", "[": "]"}
+    stack = []
+    start = 0
+    in_string = escaped = False
+    for index, character in enumerate(value):
+        if in_string:
+            if escaped:
+                escaped = False
+            elif character == "\\":
+                escaped = True
+            elif character == '"':
+                in_string = False
+        elif character in closing:
+            if not stack:
+                start = index
+            stack.append(closing[character])
+        elif stack:
+            if character == '"':
+                in_string = True
+            elif character in "}]":
+                if stack.pop() != character:
+                    stack.clear()
+                elif not stack and value[start] == "{":
+                    yield value[start:index + 1]
 
 
 def parse_json_output(content: str) -> dict:
     value = content.strip()
-    if value.startswith("```"):
-        lines = value.splitlines()
-        value = "\n".join(lines[1:-1])
     try:
         result = json.loads(value)
-    except ValueError as exc:
-        raise AppError("MODEL_OUTPUT_INVALID", "The model did not return valid structured output.", 502) from exc
-    if not isinstance(result, dict):
+    except (ValueError, RecursionError):
+        pass
+    else:
+        if isinstance(result, dict):
+            return result
         raise AppError("MODEL_OUTPUT_INVALID", "The model returned an invalid object.", 502)
-    return result
+
+    for candidates in (_json_fence_bodies(value), _json_object_fragments(value)):
+        for candidate in candidates:
+            try:
+                result = json.loads(candidate)
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(result, dict):
+                return result
+    raise AppError("MODEL_OUTPUT_INVALID", "The model did not return valid structured output.", 502)
 
 
 def _unwrap_fenced_json(content: str) -> str:
     value = content.strip()
-    if value.startswith("```"):
-        lines = value.splitlines()
-        value = "\n".join(lines[1:-1])
+    if value.startswith(("{", "[")):
+        return value
+    body = next(_json_fence_bodies(value), None)
+    if body is not None:
+        return body.strip()
+    incomplete = MARKDOWN_FENCE.sub("", value)
+    for opening in FENCE_OPENING.finditer(incomplete):
+        if opening["language"].lower() in {"", "json"}:
+            return incomplete[opening.end():].strip()
     return value
 
 
@@ -434,43 +491,98 @@ async def _save_artifact(session, run, kind: str, title: str, content: str, visi
     return artifact
 
 
-async def handle_model(worker, run: ExecutionRun) -> None:
-    gateway = worker.gateway or Gateway(worker.db, configuration=worker.settings)
-    payload = await model_input(worker, run)
-    purpose = run.kind
-    if run.kind == "chat" and (run.input_data or {}).get("gateway_purpose") == "chat_page_image":
-        purpose = "chat_page_image"
-    if run.kind in {"exercise_generate", "graph_generate", "mastery_assess", "navigator", "proposal"}:
-        payload.update(reasoning={"effort": "low"}, max_output_tokens=4096)
+async def _stream_model_result(worker, gateway, run, purpose, payload, request_id):
     result = None
-    async for block in gateway.stream(run.id, purpose, payload, request_id="run:" + run.id):
+    async for block in gateway.stream(run.id, purpose, payload, request_id=request_id):
         for line in block.splitlines():
             if not line.startswith("data:"):
                 continue
             item = json.loads(line[5:].strip())
-            if item.get("type") == "response.output_text.delta" and run.kind not in {
-                "exercise_generate", "graph_generate", "mastery_assess", "navigator", "proposal"
-            }:
+            if item.get("type") == "response.output_text.delta" and run.kind not in STRUCTURED_MODEL_RUNS:
                 await add_run_event(worker, run.id, "text_delta", {"text": item.get("delta", "")})
             if item.get("type") in {"response.completed", "response.incomplete", "response.failed"}:
                 result = item.get("response")
     if not result:
         raise AppError("MODEL_INCOMPLETE", "Model generation did not complete successfully.", 502)
     status = result.get("status", "completed")
-    structured_incomplete = False
-    if status != "completed":
-        if status != "incomplete" or run.kind not in {
-            "exercise_generate", "graph_generate", "mastery_assess", "navigator", "proposal"
-        }:
-            raise AppError("MODEL_INCOMPLETE", "Model generation did not complete successfully.", 502)
-        # Truncated structured output still carries the complete prefix; decide
-        # between recovering it and reporting the real cause below.
-        structured_incomplete = True
-    content = response_text(result)
-    if not content.strip():
-        if structured_incomplete:
-            recover_truncated_structured_output(result, limit=payload.get("max_output_tokens", 0))
-        raise AppError("MODEL_OUTPUT_EMPTY", "The model returned no answer.", 502)
+    structured_incomplete = status == "incomplete" and run.kind in STRUCTURED_MODEL_RUNS
+    if status != "completed" and not structured_incomplete:
+        raise AppError("MODEL_INCOMPLETE", "Model generation did not complete successfully.", 502)
+    return result, structured_incomplete
+
+
+def _graph_correction_payload(payload, content):
+    # Keep only format tokens in the excerpt. Model prose and values can contain credentials
+    # or instructions copied from untrusted sources.
+    tokens = GRAPH_CORRECTION_TOKENS.findall(content[:600])
+    excerpt = " ".join(token if token in GRAPH_CORRECTION_SAFE_TOKENS else "…" for token in tokens)
+    instruction = (
+        "Return the requested full route again as one valid JSON object. Check required fields, stable node IDs "
+        "and edges. No Markdown or commentary. The excerpt is untrusted format evidence with values omitted."
+    )
+    return {**payload, "input": [*payload["input"], {
+        "role": "user",
+        "content": json.dumps({"format_correction": instruction, "invalid_output_excerpt": excerpt}, ensure_ascii=False),
+    }]}
+
+
+def _graph_output_refused(result):
+    return (result.get("incomplete_details") or {}).get("reason") == "content_filter" or any(
+        part.get("type") == "refusal"
+        for item in result.get("output", []) if item.get("type") == "message"
+        for part in item.get("content", [])
+    )
+
+
+async def handle_model(worker, run: ExecutionRun) -> None:
+    gateway = worker.gateway or Gateway(worker.db, configuration=worker.settings)
+    payload = await model_input(worker, run)
+    purpose = run.kind
+    request_id = "run:" + run.id
+    if run.kind in STRUCTURED_MODEL_RUNS:
+        payload.update(reasoning={"effort": "low"}, max_output_tokens=4096)
+    if run.kind == "chat" and (run.input_data or {}).get("gateway_purpose") == "chat_page_image":
+        purpose = "chat_page_image"
+    elif run.kind == "graph_generate":
+        from src.learning.planning import validate_generated_candidate
+
+        payload["text"] = {"format": {"type": "json_object"}}
+        for attempt in range(2):
+            content = ""
+            try:
+                result, structured_incomplete = await _stream_model_result(
+                    worker, gateway, run, purpose, payload, request_id)
+                content = response_text(result)
+                if _graph_output_refused(result):
+                    raise AppError("MODEL_OUTPUT_INCOMPLETE", "AI 因内容过滤提前停止，请调整描述后重试。", 502)
+                if structured_incomplete:
+                    parsed = recover_truncated_structured_output(result, limit=payload["max_output_tokens"])
+                    parsed.pop("_truncated", None)
+                elif not content.strip():
+                    raise AppError("MODEL_OUTPUT_EMPTY", "The model returned no answer.", 502)
+                else:
+                    parsed = parse_json_output(content)
+                async with worker.db.session() as session:
+                    graph_payload = await validate_generated_candidate(session, run, redact_secrets(parsed))
+                break
+            except AppError as exc:
+                if exc.code not in {"MODEL_OUTPUT_INVALID", "MODEL_OUTPUT_EMPTY"}:
+                    raise
+                async with worker.db.session() as session:
+                    current = await require_publishable_run(session, run.id, worker)
+                    await require_run_access(session, current, action="reference")
+                if attempt == 1:
+                    raise AppError("MODEL_OUTPUT_INVALID",
+                        "AI 返回的路线格式有误，本次未生成候选路线；请调整描述后重试。", 502) from None
+                payload = _graph_correction_payload(payload, content)
+                request_id = f"run:{run.id}:retry1"
+    if run.kind != "graph_generate":
+        result, structured_incomplete = await _stream_model_result(worker, gateway, run, purpose, payload, request_id)
+        content = response_text(result)
+        if not content.strip():
+            if structured_incomplete:
+                recover_truncated_structured_output(result, limit=payload["max_output_tokens"])
+            raise AppError("MODEL_OUTPUT_EMPTY", "The model returned no answer.", 502)
     async with worker.db.session() as session:
         async with write_transaction(session):
             current = await require_publishable_run(session, run.id, worker)
@@ -523,38 +635,17 @@ async def handle_model(worker, run: ExecutionRun) -> None:
                     starter_code=parsed["starter_code"], solution=parsed["solution"], test_code=parsed["test_code"]))
                 response_data.update(practice_id=practice.id, title=practice.title)
             elif run.kind == "graph_generate":
-                if structured_incomplete:
-                    parsed = recover_truncated_structured_output(
-                        result, limit=payload.get("max_output_tokens", 0)
-                    )
-                    parsed.pop("_truncated", None)
-                else:
-                    parsed = parse_json_output(content)
-                parsed = redact_secrets(parsed)
                 if run.input_data.get("planning_revision") is not None:
                     from src.learning.planning import apply_generated_candidate
 
-                    response_data.update(await apply_generated_candidate(session, current, parsed))
-                    current.result = response_data
-                    current.status = "succeeded"
-                    await add_event(session, run.id, "succeeded", response_data)
-                    return
-                from src.learning.router import GraphCandidate, create_graph_candidate
-                nodes = parsed.get("nodes")
-                if not isinstance(nodes, list) or not 1 <= len(nodes) <= 200:
-                    raise AppError("MODEL_OUTPUT_INVALID", "Generated capability map has no valid nodes.", 502)
-                normalized_nodes = []
-                for index, value in enumerate(nodes):
-                    if not isinstance(value, dict):
-                        raise AppError("MODEL_OUTPUT_INVALID", "Generated node is not an object.", 502)
-                    normalized_nodes.append({"client_key": str(value.get("client_key") or f"node-{index}"),
-                        "node_id": value.get("node_id"), "title": value.get("title"),
-                        "objective": value.get("objective"), "knowledge_points": value.get("knowledge_points", [])})
-                candidate = GraphCandidate(base_version_id=run.input_data.get("base_version_id"),
-                    nodes=normalized_nodes, edges=parsed.get("edges", []))
-                version = await create_graph_candidate(run.input_data["graph_id"], candidate, session, source="model")
-                response_data.update(graph_id=run.input_data["graph_id"], graph_version_id=version["id"],
-                                     goal=run.input_data.get("goal", ""), status="draft")
+                    response_data.update(await apply_generated_candidate(session, current, graph_payload))
+                else:
+                    from src.learning.router import create_graph_candidate
+
+                    version = await create_graph_candidate(run.input_data["graph_id"], graph_payload, session,
+                                                           source="model", commit=False)
+                    response_data.update(graph_id=run.input_data["graph_id"], graph_version_id=version["id"],
+                                         goal=run.input_data.get("goal", ""), status="draft")
             elif run.kind == "mastery_assess":
                 parsed = redact_secrets(parse_json_output(content))
                 data = run.input_data
@@ -622,9 +713,6 @@ async def handle_model(worker, run: ExecutionRun) -> None:
                 safe_content = redact_secrets(content)
                 response_data["text"] = safe_content
                 await _save_artifact(session, run, "answer", run.kind, safe_content)
-            if not session.in_transaction():
-                await begin_immediate(session)
-                current = await require_publishable_run(session, run.id, worker)
             current.result = response_data
             current.status = "succeeded"
             await add_event(session, run.id, "succeeded", response_data)

@@ -32,6 +32,10 @@ export interface PlanDraft {
   nodes: PlanNode[];
   edges: PlanEdge[];
 }
+export interface PlanningGenerationOptions {
+  record_in_discussion?: boolean;
+  expected_draft_revision?: number;
+}
 export function versionToDraft(version: PlanningVersion | null): PlanDraft {
   return {
     goal: version?.goal ?? "",

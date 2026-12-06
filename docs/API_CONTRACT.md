@@ -448,4 +448,6 @@ Material、Session、Assessment、Artifact 分别使用 deleted、archived/redac
 
 批准范围及精确字段见唯一活动计划§4.2/4.4，本节是现有API真源的增量索引。规划新增`GET/POST /graphs/{id}/planning`、`POST /graphs/{id}/planning/candidates`、`POST /graphs/{id}/planning/generate`、`POST /graphs/{id}/planning/decision`及候选选择入口；GET不写入，写操作验证expected_revision/request_id、同图同Space绑定、active基线和当前候选。既有Session消息/草稿、GraphCandidate/decision与Run合同保持；所有权限/CAS由后端复验。
 
+路线共创的 `POST /graphs/{id}/planning/generate` 可传 `record_in_discussion: true` 与可选的 `expected_draft_revision`。新请求将需求写入当前规划讨论和冻结上下文，版本匹配时清除已提交草稿。生成成功时在同一事务中发布候选、更新指针和写入助手摘要。原请求重放返回原 Run，同一规划讨论已有活动任务时拒绝新的互动生成。省略 `record_in_discussion` 继续沿用只生成候选的行为。模型请求使用 JSON 对象模式。仅输出格式无效或为空时可使用独立请求 ID 自动纠错一次，每次均独立核对 Run 状态和网关预算。
+
 交互新增`GET /practices/{id}/interaction`、`GET/PUT /practices/{id}/workspace`、`POST /practices/{id}/interaction/check`、`POST /practices/{id}/assist`、`POST /practices/{id}/edit-proposals/{proposal_id}/decision`，显式`mode=interactive_review`复用attempts，node生成以显式交互请求选择新形式。只读初值revision0，不因GET创建行；保存/检查/建议/接受均校验当前版本与归属；检查request_id幂等，接受校验文件hash并原子更新。公开响应不含grading/答案；AI explain/hint/suggest_change复用Run与预算，不获得执行或自动掌握写入权限。旧API与默认模式保持，失败继续结构化AppError。接口实现和合成回归已核对，真实模型质量与产品验收仍未验证，详见 VERIFICATION。

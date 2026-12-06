@@ -45,6 +45,8 @@ class PlanningGenerate(InputModel):
     candidate_version_id: Identifier | None = None
     feedback: Goal
     request_id: Key
+    record_in_discussion: bool = Field(default=False, strict=True)
+    expected_draft_revision: int | None = Field(default=None, ge=0, strict=True)
 
 
 class PlanningDecision(InputModel):

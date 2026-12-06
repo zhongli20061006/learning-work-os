@@ -357,3 +357,227 @@ async def test_generate_freezes_visible_discussion_and_ignores_later_messages(pl
                        context_snapshot_id=snapshot.id))
         await db.commit()
         assert "LATER_MESSAGE" not in str(snapshot.resolved_context)
+
+
+
+async def test_blank_plan_generation_records_discussion_and_clears_only_matching_draft(planning_client, tmp_path):
+    import json
+
+    import httpx
+    from test_runtime_handlers import provider_stream
+
+    from src.model_gateway.service import Gateway
+    from src.models import Message, Project
+    from src.runtime.worker import Worker
+
+    project, _, graph, path = await setup_plan(planning_client)
+    async with planning_client.db.session() as db:
+        (await db.get(Project, project["id"])).goal = ""
+        await db.commit()
+    initial = await start(planning_client, path)
+    sid = initial["session"]["id"]
+    draft_url = f"/sessions/{sid}/drafts/message_composer/default"
+    draft = await planning_client.put(draft_url, json={"content": "从零学习线性代数", "expected_revision": 0})
+    body = {"expected_revision": 1, "candidate_version_id": None, "feedback": "从零学习线性代数",
+            "request_id": "first-roadmap", "record_in_discussion": True, "expected_draft_revision": draft.json()["revision"]}
+    queued = await planning_client.post(path + "/generate", json=body)
+    assert queued.status_code == 201, queued.text
+    run_id = queued.json()["id"]
+    assert queued.json()["input_data"]["goal"] == body["feedback"]
+    assert (await planning_client.post(path + "/generate", json=body)).json()["id"] == run_id
+    second_tab = await planning_client.post(path + "/generate", json={**body, "request_id": "second-tab"})
+    assert second_tab.status_code == 409 and second_tab.json()["error"]["code"] == "session_busy"
+    cleared = (await planning_client.get(draft_url)).json()
+    assert cleared["content"] == "" and cleared["revision"] == draft.json()["revision"] + 1
+    async with planning_client.db.session() as db:
+        sent = await db.scalar(select(Message).where(Message.run_id == run_id))
+        assert sent.role == "user" and sent.content == body["feedback"] and sent.request_id == "plan-gen:first-roadmap"
+        snapshot = await db.get(ContextSnapshot, sent.context_snapshot_id)
+        assert snapshot.resolved_context["planning"]["discussion"][-1] == {
+            "message_id": sent.id, "role": "user", "content": body["feedback"],
+        }
+
+    requests = []
+    first_nodes = [
+        {"client_key": "vectors", "title": "向量", "objective": "理解向量", "knowledge_points": [" ", " 加法 "]},
+        {"client_key": "theory", "title": "理论", "objective": "学习理论", "knowledge_points": []},
+    ]
+    answers = [{"goal": "学会线性代数", "nodes": first_nodes, "edges": None}]
+
+    def respond(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, text=provider_stream(json.dumps(answers.pop(0), ensure_ascii=False)))
+
+    gateway = Gateway(planning_client.db, api_key="test", transport=httpx.MockTransport(respond))
+    worker = Worker(planning_client.db, data_dir=tmp_path, gateway=gateway)
+    assert await worker.claim() == run_id
+    await worker.execute(run_id)
+    state = (await planning_client.get(path)).json()
+    version = state["candidate"]
+    assert version["goal"] == "学会线性代数" and version["edges"] == []
+    assert version["nodes"][0]["knowledge_points"] == ["加法"]
+    assert state["workspace"]["candidate_version_id"] == version["id"]
+    assert (await planning_client.put(draft_url, json={
+        "content": "另外想问的问题", "expected_revision": cleared["revision"],
+    })).status_code == 200
+    next_body = {**body, "expected_revision": 2, "candidate_version_id": version["id"],
+                 "feedback": "改成矩阵实作", "request_id": "second-roadmap"}
+    revision_run = (await planning_client.post(path + "/generate", json=next_body)).json()["id"]
+    assert (await planning_client.get(draft_url)).json()["content"] == "另外想问的问题"
+    answers.append({
+        "goal": "从向量到矩阵", "nodes": [
+            {**first_nodes[0], "node_id": version["nodes"][0]["node_id"], "objective": "计算向量"},
+            {"client_key": "matrix", "title": "矩阵", "objective": "计算矩阵"},
+        ],
+        "edges": [{"source_key": "vectors", "target_key": "matrix", "kind": "prerequisite"}],
+    })
+    assert await worker.claim() == revision_run
+    await worker.execute(revision_run)
+    assert len(requests) == 2
+    latest = (await planning_client.get(path)).json()
+    async with planning_client.db.session() as db:
+        last = await db.get(ExecutionRun, revision_run)
+        assert last.status == "succeeded"
+        assert latest["workspace"]["candidate_version_id"] == last.result["graph_version_id"] != version["id"]
+        assert latest["workspace"]["revision"] == 3
+        assert latest["active_version"] is None
+        assert (await db.get(LearningGraph, graph["id"])).active_version_id is None
+        messages = list(await db.scalars(select(Message).where(Message.session_id == sid).order_by(Message.seq)))
+        assert [message.role for message in messages] == ["user", "assistant", "user", "assistant"]
+        assert [message.run_id for message in messages] == [run_id, run_id, revision_run, revision_run]
+        assert "版本 2" in messages[-1].content and "从向量到矩阵" in messages[-1].content
+        assert "2 个节点" in messages[-1].content and "1 条关系" in messages[-1].content
+        assert "新增 1" in messages[-1].content and "修改 1" in messages[-1].content and "移除 1" in messages[-1].content
+
+
+@pytest.mark.parametrize("first_result", [
+    "malformed", "schema", "cycle", "foreign-node", "empty", "both-invalid", "truncated",
+    "filtered", "cancelled", "budget-exhausted",
+])
+async def test_graph_generate_retry_and_worker_terminal_status(planning_client, tmp_path, first_result):
+    import json
+
+    import httpx
+    from test_runtime_handlers import provider_stream
+
+    from src.model_gateway.service import Gateway
+    from src.models import Message, ProviderConfig, RunEvent, UsageRecord
+    from src.runtime.queue import cancel_run
+    from src.runtime.worker import Worker
+
+    _, _, _, path = await setup_plan(planning_client)
+    initial = await start(planning_client, path)
+    sid = initial["session"]["id"]
+    queued = await planning_client.post(path + "/generate", json={
+        "expected_revision": 1, "feedback": "增加练习", "request_id": "generate-and-retry",
+    })
+    assert queued.status_code == 201, queued.text
+    run_id = queued.json()["id"]
+    good = {"goal": "学习矩阵", "nodes": candidate()["nodes"], "edges": []}
+    bad = {
+        "malformed": '{"goal":"bad", "password":"UNSAFE_RAW_RESPONSE", "broken":[]',
+        "schema": json.dumps({**good, "nodes": [{"client_key": "a", "title": ""}]}),
+        "cycle": json.dumps({**good, "edges": [{"source_key": "a", "target_key": "a", "kind": "prerequisite"}]}),
+        "foreign-node": json.dumps({**good, "nodes": [{**good["nodes"][0], "node_id": "made-up"}]}),
+        "empty": "",
+        "both-invalid": json.dumps({**good, "unknown": "unexpected"}),
+        "truncated": json.dumps(good)[:-3],
+        "filtered": "",
+        "cancelled": "invalid",
+        "budget-exhausted": "invalid",
+    }[first_result]
+    requests = []
+
+    async def respond(request):
+        requests.append(json.loads(request.content))
+        answer = bad if len(requests) == 1 or first_result == "both-invalid" else json.dumps(good)
+        stream = provider_stream(answer)
+        if first_result in {"filtered", "truncated"}:
+            reason = "content_filter" if first_result == "filtered" else "max_output_tokens"
+            stream = stream.replace("response.completed", "response.incomplete").replace(
+                '"status": "completed"', f'"status": "incomplete", "incomplete_details": {{"reason": "{reason}"}}')
+        if first_result in {"cancelled", "budget-exhausted"}:
+            # A second writer must be able to complete while the provider is responding.
+            async with planning_client.db.session() as db:
+                if first_result == "cancelled":
+                    await cancel_run(db, run_id)
+                else:
+                    (await db.scalar(select(ProviderConfig))).run_token_limit = 0
+                await db.commit()
+        return httpx.Response(200, text=stream)
+
+    gateway = Gateway(planning_client.db, api_key="test", transport=httpx.MockTransport(respond))
+    worker = Worker(planning_client.db, data_dir=tmp_path, gateway=gateway)
+    assert await worker.claim() == run_id
+    await worker.execute(run_id)
+    no_second_call = first_result in {"truncated", "filtered", "cancelled", "budget-exhausted"}
+    assert len(requests) == (1 if no_second_call else 2)
+    assert all(request["text"]["format"]["type"] == "json_object" for request in requests)
+    expected_ids = {f"run:{run_id}"}
+    if not no_second_call:
+        assert requests[0]["input"] != requests[1]["input"]
+        expected_ids.add(f"run:{run_id}:retry1")
+    assert "UNSAFE_RAW_RESPONSE" not in json.dumps(requests)
+    expected = {
+        "both-invalid": "failed", "filtered": "failed", "budget-exhausted": "failed", "cancelled": "cancelled",
+    }.get(first_result, "succeeded")
+    async with planning_client.db.session() as db:
+        run = await db.get(ExecutionRun, run_id)
+        usage = list(await db.scalars(select(UsageRecord).where(UsageRecord.run_id == run_id)))
+        assert {item.request_id for item in usage} == expected_ids
+        assert all("output" not in item.response_payload for item in usage)
+        assert await db.scalar(select(func.count()).select_from(Message).where(Message.session_id == sid)) == 0
+        assert run.status == expected
+        assert await db.scalar(select(func.count()).select_from(LearningGraphVersion)) == int(expected == "succeeded")
+        if first_result == "both-invalid":
+            assert "AI 返回的路线格式有误，本次未生成候选路线；请调整描述后重试。" in run.error
+        if expected != "succeeded":
+            events = list(await db.scalars(select(RunEvent).where(RunEvent.run_id == run_id).order_by(RunEvent.seq)))
+            assert events[-1].type == expected
+    latest = (await planning_client.get(path)).json()
+    assert latest["workspace"]["revision"] == (2 if expected == "succeeded" else 1)
+
+
+
+
+
+async def test_legacy_graph_generation_keeps_active_version_and_stable_node(planning_client, tmp_path):
+    import json
+
+    import httpx
+    from test_runtime_handlers import provider_stream
+
+    from src.model_gateway.service import Gateway
+    from src.runtime.worker import Worker
+
+    _, space, graph, _ = await setup_plan(planning_client)
+    _, active = await graph_version(planning_client, space)
+    assert (await planning_client.post(f"/graph-versions/{active['id']}/decision", json={
+        "decision": "confirm",
+    })).status_code == 200
+    queued = await planning_client.post(f"/graphs/{graph['id']}/generate", json={
+        "goal": "熟练使用函数", "base_version_id": active["id"],
+    })
+    assert queued.status_code == 201, queued.text
+    run_id = queued.json()["id"]
+    node_id = active["nodes"][0]["node_id"]
+    output = {
+        "notes": "legacy output with extra metadata",
+        "nodes": [{"node_id": node_id, "title": "Functions", "objective": "Use functions",
+                   "knowledge_points": ["return"], "notes": "retained identity"}],
+        "edges": None,
+    }
+    gateway = Gateway(planning_client.db, api_key="test", transport=httpx.MockTransport(
+        lambda request: httpx.Response(200, text=provider_stream(json.dumps(output)))))
+    worker = Worker(planning_client.db, data_dir=tmp_path, gateway=gateway)
+    assert await worker.claim() == run_id
+    await worker.execute(run_id)
+    async with planning_client.db.session() as db:
+        run = await db.get(ExecutionRun, run_id)
+        assert run.status == "succeeded"
+    graph_detail = (await planning_client.get(f"/spaces/{space['id']}/graph")).json()
+    assert graph_detail["active_version"]["id"] == active["id"]
+    version = next(value for value in graph_detail["versions"] if value["id"] == run.result["graph_version_id"])
+    assert version["status"] == "draft" and version["base_version_id"] == active["id"]
+    assert version["nodes"][0]["node_id"] == node_id
+    assert version["nodes"][0]["node_revision_id"] == active["nodes"][0]["node_revision_id"]

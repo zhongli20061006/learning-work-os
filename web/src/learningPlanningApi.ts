@@ -1,6 +1,6 @@
 import { request } from "./api";
 import type { Run } from "./types";
-import type { PlanDraft, PlanningState } from "./learningPlanningTypes";
+import type { PlanDraft, PlanningGenerationOptions, PlanningState } from "./learningPlanningTypes";
 
 const path = (graphId: string) => `/graphs/${encodeURIComponent(graphId)}/planning`;
 export const learningPlanningApi = {
@@ -12,8 +12,8 @@ export const learningPlanningApi = {
       expected_revision, source_candidate_version_id, request_id, ...draft,
     }),
   generate: (graphId: string, expected_revision: number, candidate_version_id: string | null,
-    feedback: string, request_id: string) => request<Run>(`${path(graphId)}/generate`, "POST", {
-      expected_revision, candidate_version_id, feedback, request_id,
+    feedback: string, request_id: string, options?: PlanningGenerationOptions) => request<Run>(`${path(graphId)}/generate`, "POST", {
+      expected_revision, candidate_version_id, feedback, request_id, ...options,
     }),
   decide: (graphId: string, expected_revision: number, candidate_version_id: string,
     expected_active_version_id: string | null, decision: "confirm" | "reject") =>

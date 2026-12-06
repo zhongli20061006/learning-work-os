@@ -5,10 +5,12 @@ import hashlib
 import json
 
 from fastapi import APIRouter
-from sqlalchemy import select, update
+from pydantic import ValidationError
+from sqlalchemy import func, select, update
 
 from src.agents.registry import resolve_agent
 from src.content_sharing import require_owned_space, retain_content
+from src.database import begin_immediate
 from src.dependencies import SessionDep
 from src.errors import AppError
 from src.identity.service import ensure_identity, get_default_workspace
@@ -20,6 +22,7 @@ from src.learning.planning_contracts import (
 )
 from src.lifecycle.access import public_message, require_content_access, require_run_access
 from src.models import (
+    ContextSnapshot,
     ExecutionRun,
     LearningGraph,
     LearningGraphVersion,
@@ -27,6 +30,7 @@ from src.models import (
     Project,
     Session,
     SessionAssociation,
+    SessionDraft,
     Space,
 )
 from src.models.learning import LearningPlanRequest, LearningPlanSession, LearningPlanWorkspace
@@ -153,7 +157,14 @@ async def _pack(session, graph, refs):
 
 
 def _hash(payload):
-    return hashlib.sha256(json.dumps(payload.model_dump(), sort_keys=True, ensure_ascii=False,
+    data = payload.model_dump()
+    if isinstance(payload, PlanningGenerate):
+        # Keep existing generate receipts replayable when the options are unused.
+        if not payload.record_in_discussion:
+            data.pop("record_in_discussion")
+        if payload.expected_draft_revision is None:
+            data.pop("expected_draft_revision")
+    return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False,
                                      separators=(",", ":")).encode()).hexdigest()
 
 
@@ -230,7 +241,7 @@ async def _save(session, graph, workspace, payload, *, source="manual", source_v
     version = await session.get(LearningGraphVersion, detail["id"])
     version.goal = payload.goal
     await _advance(session, workspace, candidate_version_id=version.id)
-    return version
+    return version, detail
 
 
 @router.post("/graphs/{graph_id}/planning/candidates", status_code=201)
@@ -292,9 +303,36 @@ async def _freeze_discussion(session, session_id):
     return list(reversed(discussion)), truncated
 
 
+async def _add_discussion_message(session, run, role, content, *, request_id=None):
+    seq = await session.scalar(select(func.coalesce(func.max(Message.seq), 0) + 1).where(
+        Message.session_id == run.session_id))
+    message = Message(session_id=run.session_id, seq=seq, context_snapshot_id=run.context_snapshot_id,
+        request_id=request_id, role=role, content=content, run_id=run.id)
+    session.add(message)
+    await session.flush()
+    return message
+
+
+async def _clear_sent_draft(session, session_id, expected_revision):
+    if expected_revision is None:
+        return
+    draft = await session.scalar(select(SessionDraft).where(
+        SessionDraft.session_id == session_id, SessionDraft.kind == "message_composer",
+        SessionDraft.target_id == "default"))
+    if draft is None and expected_revision == 0:
+        session.add(SessionDraft(session_id=session_id, kind="message_composer", target_id="default",
+            content="", revision=1))
+    elif draft is not None and draft.revision == expected_revision:
+        draft.content = ""
+        draft.revision += 1
+
+
 @router.post("/graphs/{graph_id}/planning/generate", status_code=201)
 async def generate_candidate(graph_id: str, payload: PlanningGenerate, session: SessionDep):
     from src.agents.context import freeze_context
+    from src.learning.router import _version_detail
+
+    await begin_immediate(session)
     graph, space = await _graph(session, graph_id, write=True)
     replay = await _replay(session, graph, "generate", payload)
     if replay is not None:
@@ -303,33 +341,115 @@ async def generate_candidate(graph_id: str, payload: PlanningGenerate, session: 
     _check(workspace, graph, payload.expected_revision)
     await _theme(session, workspace, graph, write=True)
     candidate = await _version(session, graph, payload.candidate_version_id, reference=True)
+    project = await session.get(Project, space.project_id)
+    goal = ((candidate.goal if candidate else None) or graph.goal or project.goal or payload.feedback).strip()
+    if not goal:
+        raise AppError("INPUT_INVALID", "请描述你本次的学习目标。", 422)
+    message_request_id = f"plan-gen:{payload.request_id}"
+    if payload.record_in_discussion:
+        active_run = await session.scalar(select(ExecutionRun.id).where(
+            ExecutionRun.session_id == workspace.session_id,
+            ExecutionRun.kind.in_(("graph_generate", "chat")),
+            ExecutionRun.status.in_(("queued", "running", "awaiting_approval", "awaiting_review")),
+            ExecutionRun.cancel_requested.is_(False),
+        ).limit(1))
+        if active_run:
+            raise AppError("session_busy", "此讨论已有进行中的任务，请等待完成或取消后再发送。", 409)
+        if await session.scalar(select(Message.id).where(
+            Message.session_id == workspace.session_id, Message.request_id == message_request_id,
+        )):
+            raise AppError("REQUEST_ID_CONFLICT", "此讨论已使用该请求编号。", 409)
     snapshot = await freeze_context(session, space.project_id, space.id, workspace.session_id,
                                     source="graph_planning")
-    from src.learning.router import _version_detail
-    # The explicit selected historical candidate is frozen without changing the editing pointer.
-    planning = dict(snapshot.resolved_context["planning"])
-    planning["candidate"] = await _version_detail(session, candidate) if candidate else None
-    planning["discussion"], planning["discussion_truncated"] = await _freeze_discussion(session, workspace.session_id)
-    snapshot.resolved_context = {**snapshot.resolved_context, "planning": planning}
-    project = await session.get(Project, space.project_id)
-    goal = (candidate.goal if candidate else None) or graph.goal or project.goal
-    if not goal.strip():
-        raise AppError("INPUT_INVALID", "请先保存本次候选目标。", 422)
     agent = await resolve_agent(session, "tutor")
     run = await create_run(session, space.project_id, "graph_generate", {
         "graph_id": graph.id, "goal": goal, "base_version_id": workspace.base_active_version_id,
         "session_id": workspace.session_id, "planning_revision": workspace.revision,
         "candidate_version_id": payload.candidate_version_id, "feedback": payload.feedback,
         "planning_request_id": payload.request_id,
+        **({"record_in_discussion": True} if payload.record_in_discussion else {}),
     }, session_id=workspace.session_id, context_snapshot_id=snapshot.id, agent_definition_id=agent.id)
+    if payload.record_in_discussion:
+        await _add_discussion_message(session, run, "user", payload.feedback, request_id=message_request_id)
+        await _clear_sent_draft(session, workspace.session_id, payload.expected_draft_revision)
+    # Freeze the explicit selected candidate and the visible discussion, including this send.
+    planning = dict(snapshot.resolved_context["planning"])
+    planning["candidate"] = await _version_detail(session, candidate) if candidate else None
+    planning["discussion"], planning["discussion_truncated"] = await _freeze_discussion(session, workspace.session_id)
+    snapshot.resolved_context = {**snapshot.resolved_context, "planning": planning}
     _receipt(session, graph, workspace, "generate", payload, {"run_id": run.id})
     await session.commit()
     return serialize(run)
 
 
+async def validate_generated_candidate(session, run, parsed):
+    from src.learning.router import GraphCandidate, validate_graph_candidate
+
+    data = run.input_data
+    planned = data.get("planning_revision") is not None
+    if not isinstance(parsed, dict) or (planned and set(parsed) - {"goal", "nodes", "edges"}):
+        raise AppError("MODEL_OUTPUT_INVALID", "模型路线包含未支持的字段。", 502)
+    nodes = parsed.get("nodes")
+    if isinstance(nodes, list):
+        nodes = [dict(node) if isinstance(node, dict) else node for node in nodes]
+        for node in nodes:
+            if isinstance(node, dict) and isinstance(node.get("knowledge_points"), list):
+                node["knowledge_points"] = [
+                    point.strip() if isinstance(point, str) else point
+                    for point in node["knowledge_points"] if not isinstance(point, str) or point.strip()
+                ]
+    edges = parsed.get("edges")
+    if edges is None:
+        edges = []
+    try:
+        if planned:
+            payload = PlanningCandidate(expected_revision=data["planning_revision"],
+                source_candidate_version_id=data.get("candidate_version_id"), request_id=run.id,
+                goal=parsed.get("goal", data["goal"]), nodes=nodes, edges=edges)
+        else:
+            # Preserve the older endpoint's node fields and default missing client keys.
+            if isinstance(nodes, list):
+                nodes = [
+                    {"client_key": str(node.get("client_key") or f"node-{index}"), "node_id": node.get("node_id"),
+                     "title": node.get("title"), "objective": node.get("objective"),
+                     "knowledge_points": node.get("knowledge_points", [])}
+                    if isinstance(node, dict) else node for index, node in enumerate(nodes)
+                ]
+            payload = GraphCandidate(base_version_id=data.get("base_version_id"), nodes=nodes, edges=edges)
+        await validate_graph_candidate(session, payload, graph_id=data["graph_id"], project_id=run.project_id)
+    except ValidationError:
+        raise AppError("MODEL_OUTPUT_INVALID", "模型路线不符合有界节点/关系合同。", 502) from None
+    except AppError as exc:
+        if exc.code != "GRAPH_INVALID":
+            raise
+        raise AppError("MODEL_OUTPUT_INVALID", "模型路线不符合节点与依赖关系规则。", 502) from None
+    return payload
+
+
+def _candidate_summary(version, detail, previous):
+    def node_content(route):
+        return {node["node_id"]: (node["title"], node["objective"], node["knowledge_points"])
+                for node in route.get("nodes", [])}
+
+    def relationships(route):
+        return {(edge["source_node_id"], edge["target_node_id"], edge["kind"])
+                for edge in route.get("edges", [])}
+
+    before, after = node_content(previous), node_content(detail)
+    old_edges, new_edges = relationships(previous), relationships(detail)
+    modified = sum(before[key] != after[key] for key in before.keys() & after.keys())
+    return (
+        f"已生成路线版本 {version.version}。\n目标：{version.goal}\n"
+        f"包含 {len(after)} 个节点、{len(new_edges)} 条关系。"
+        f"与本次基线相比，节点新增 {len(after.keys() - before.keys())}、修改 {modified}、"
+        f"移除 {len(before.keys() - after.keys())}；关系新增 {len(new_edges - old_edges)}、"
+        f"移除 {len(old_edges - new_edges)}。"
+    )
+
+
 async def apply_generated_candidate(session, run, parsed):
-    """Late/cancelled results never move a newer pointer; caller owns final commit."""
-    from pydantic import ValidationError
+    """Publish a validated candidate and the discussion reply under the same CAS."""
+    payload = parsed if isinstance(parsed, PlanningCandidate) else await validate_generated_candidate(session, run, parsed)
     graph, _ = await _graph(session, run.input_data["graph_id"], write=True)
     await session.refresh(run)
     if run.cancel_requested or run.status in {"cancelled", "interrupted", "failed"}:
@@ -341,18 +461,17 @@ async def apply_generated_candidate(session, run, parsed):
         _conflict(workspace, "Planning Session or active baseline changed after generation.")
     await require_run_access(session, run, action="reference")
     source = await _version(session, graph, run.input_data.get("candidate_version_id"), reference=True)
-    if not isinstance(parsed, dict) or set(parsed) - {"goal", "nodes", "edges"}:
-        raise AppError("MODEL_OUTPUT_INVALID", "模型路线包含未支持的字段。", 502)
-    try:
-        payload = PlanningCandidate(expected_revision=workspace.revision,
-            source_candidate_version_id=run.input_data.get("candidate_version_id"), request_id=run.id,
-            goal=parsed.get("goal", run.input_data["goal"]), nodes=parsed.get("nodes"), edges=parsed.get("edges", []))
-    except ValidationError as exc:
-        raise AppError("MODEL_OUTPUT_INVALID", "模型路线不符合有界节点/关系合同。", 502) from exc
-    version = await _save(session, graph, workspace, payload, source="model", source_version=source)
+    version, detail = await _save(session, graph, workspace, payload, source="model", source_version=source)
     _receipt(session, graph, workspace, "model-result", payload, _refs(workspace))
-    return {"graph_id": graph.id, "graph_version_id": version.id, "goal": version.goal,
-            "status": "draft", "planning_revision": workspace.revision}
+    result = {"graph_id": graph.id, "graph_version_id": version.id, "goal": version.goal,
+              "status": "draft", "planning_revision": workspace.revision}
+    if run.input_data.get("record_in_discussion"):
+        snapshot = await session.get(ContextSnapshot, run.context_snapshot_id)
+        planning = snapshot.resolved_context["planning"]
+        previous = planning["candidate"] or planning["active_version"] or {}
+        message = await _add_discussion_message(session, run, "assistant", _candidate_summary(version, detail, previous))
+        result["message_id"] = message.id
+    return result
 
 
 @router.post("/graphs/{graph_id}/planning/decision")

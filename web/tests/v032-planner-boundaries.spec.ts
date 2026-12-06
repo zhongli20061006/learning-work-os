@@ -13,9 +13,11 @@ test("规划深链拒绝同一用户可访问但不属于此图的Session，读�
     }
     const own = await project(`规划归属 ${Date.now()}`);
     const foreign = await project(`外部规划归属 ${Date.now()}`);
-    expect((await api.post(`/api/v1/graphs/${own.graph.id}/planning`, { data: {
+    const start = await api.post(`/api/v1/graphs/${own.graph.id}/planning`, { data: {
       expected_revision: 0, start_new_session: false, request_id: crypto.randomUUID(),
-    } })).status()).toBe(200);
+    } });
+    expect(start.status()).toBe(200);
+    const {session: ownSession} = await start.json();
     const foreignSession = (await (await api.post(`/api/v1/spaces/${foreign.space.id}/sessions`, {
       data: { title: "FOREIGN_SESSION_MUST_NOT_DISPLAY" },
     })).json()).session;
@@ -32,6 +34,14 @@ test("规划深链拒绝同一用户可访问但不属于此图的Session，读�
     expect(bodyReads).toEqual([]);
     await expect(page.getByText("FOREIGN_SESSION_MUST_NOT_DISPLAY", { exact: true })).toHaveCount(0);
     await expect(page.getByLabel("路线讨论输入", { exact: true })).toBeDisabled();
+    await page.route(url => url.pathname === `/api/v1/sessions/${ownSession.id}`,
+      route => route.fulfill({status: 503, json: {error: {code: "UNAVAILABLE", message: "模拟讨论读取失败"}}}), {times: 1});
+    await page.getByRole("button", {name: "切回当前路线讨论", exact: true}).click();
+    await expect(page.getByRole("alert")).toContainText("模拟讨论读取失败");
+    await expect(page.getByLabel("路线讨论输入", { exact: true })).toBeEditable();
+    await page.getByRole("button", {name: "重试读取", exact: true}).click();
+    await expect(page.getByRole("alert")).toHaveCount(0);
+    expect(bodyReads).toEqual([]);
   } finally { await api.dispose(); }
 });
 

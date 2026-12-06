@@ -421,3 +421,43 @@ def test_graph_generate_salvages_a_truncated_candidate_and_reports_it():
     source = inspect.getsource(domain_handlers.handle_model)
     graph_branch = source.split('elif run.kind == "graph_generate":', 1)[1].split("elif run.kind ==", 1)[0]
     assert "recover_truncated_structured_output" in graph_branch
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ('路线如下 {"goal":"带 \\"引号\\" 和 {括号} 的目标","nested":{"ok":true}} 以上。', {
+            "goal": '带 "引号" 和 {括号} 的目标', "nested": {"ok": True},
+        }),
+        ('外层 {无效}。\n\n这里是路线：\n```json\n{"goal":"线代"}\n```\n完成。', {
+            "goal": "线代",
+        }),
+        ('前言\n```\n{"goal":"只用围栏"}\n```\n后记', {
+            "goal": "只用围栏",
+        }),
+        (' ```text\n{"goal":"说明中的例子"}\n```\n正式路线：```json\n{"goal":"最终路线"}\n```', {
+            "goal": "最终路线",
+        }),
+        ('前置 {错误 [} 后续 {"goal":"跳过不配对的括号"}', {"goal": "跳过不配对的括号"}),
+        (' {"goal":"路线"} ', {"goal": "路线"}),
+    ],
+)
+def test_structured_output_extracts_json_object(content, expected):
+    from src.runtime.domain_handlers import parse_json_output
+
+    assert parse_json_output(content) == expected
+
+
+@pytest.mark.parametrize("content", [
+    "没有路线",
+    '[{"goal":"不要展开列表"}]',
+    '"quoted {\\"ok\\": true}"',
+    '前言\n```json\n[{"goal":"不要展开列表"}]\n```\n后记',
+])
+def test_structured_output_rejects_non_objects(content):
+    from src.errors import AppError
+    from src.runtime.domain_handlers import parse_json_output
+
+    with pytest.raises(AppError) as error:
+        parse_json_output(content)
+    assert error.value.code == "MODEL_OUTPUT_INVALID"

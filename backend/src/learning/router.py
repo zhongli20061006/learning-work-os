@@ -631,15 +631,8 @@ def _same_competency(revision, candidate):
             and revision.knowledge_points == candidate.knowledge_points)
 
 
-async def create_graph_candidate(graph_id: str, payload: GraphCandidate, session: SessionDep, *,
-                                 source: str = "manual", commit: bool = True, source_version=None):
-    graph = await require_entity(session, LearningGraph, graph_id)
-    if source == "manual":
-        space = await require_owned_space(session, graph.space_id, active=True)
-    else:
-        # The existing background completion path keeps its original contract.
-        space = await require_entity(session, Space, graph.space_id)
-        await require_entity(session, Project, space.project_id)
+async def validate_graph_candidate(session, payload, *, graph_id: str, project_id: str) -> None:
+    """Check graph structure and stable node identities without creating rows."""
     keys = [node.client_key for node in payload.nodes]
     if len(set(keys)) != len(keys) or any(edge.kind not in {"contains", "prerequisite"} for edge in payload.edges):
         raise AppError("GRAPH_INVALID", "Candidate keys and edge types must be valid and unique.", 422)
@@ -650,8 +643,30 @@ async def create_graph_candidate(graph_id: str, payload: GraphCandidate, session
         raise AppError("GRAPH_INVALID", "Edges must reference nodes in the candidate.", 422)
     for kind in ("contains", "prerequisite"):
         _check_dag(key_set, payload.edges, kind)
+    supplied_ids = {node.node_id for node in payload.nodes if node.node_id}
+    if len(supplied_ids) != sum(bool(node.node_id) for node in payload.nodes):
+        raise AppError("GRAPH_INVALID", "A stable node identity can appear only once.", 422)
+    if supplied_ids:
+        owned_ids = set(await session.scalars(select(LearningNode.id).where(
+            LearningNode.id.in_(supplied_ids), LearningNode.graph_id == graph_id,
+            LearningNode.project_id == project_id,
+        )))
+        if supplied_ids != owned_ids:
+            raise AppError("GRAPH_INVALID", "Node identity must belong to this Graph.", 422)
+
+
+async def create_graph_candidate(graph_id: str, payload: GraphCandidate, session: SessionDep, *,
+                                 source: str = "manual", commit: bool = True, source_version=None):
+    graph = await require_entity(session, LearningGraph, graph_id)
+    if source == "manual":
+        space = await require_owned_space(session, graph.space_id, active=True)
+    else:
+        # The existing background completion path keeps its original contract.
+        space = await require_entity(session, Space, graph.space_id)
+        await require_entity(session, Project, space.project_id)
     await lock_project(session, space.project_id)
     await session.refresh(graph)
+    await validate_graph_candidate(session, payload, graph_id=graph.id, project_id=space.project_id)
     if source == "manual":
         await session.refresh(space)
         await require_owned_space(session, space.id, active=True)
@@ -667,9 +682,6 @@ async def create_graph_candidate(graph_id: str, payload: GraphCandidate, session
             and source_version.base_version_id == payload.base_version_id):
         source_id = source_version.id
     baselines = await _candidate_revisions(session, [key for key in (payload.base_version_id, source_id) if key])
-    supplied_ids = [node.node_id for node in payload.nodes if node.node_id]
-    if len(supplied_ids) != len(set(supplied_ids)):
-        raise AppError("GRAPH_INVALID", "A stable node identity can appear only once.", 422)
     await session.flush()
     version_num = int(await session.scalar(select(func.coalesce(func.max(LearningGraphVersion.version), 0)).where(
         LearningGraphVersion.graph_id == graph.id
@@ -682,8 +694,6 @@ async def create_graph_candidate(graph_id: str, payload: GraphCandidate, session
     _user, _workspace = await ensure_identity(session)
     for position, raw in enumerate(payload.nodes):
         node = await session.get(LearningNode, raw.node_id) if raw.node_id else None
-        if raw.node_id and (node is None or node.graph_id != graph.id or node.project_id != space.project_id):
-            raise AppError("GRAPH_INVALID", "Node identity must belong to this Graph.", 422)
         if node is None:
             node = LearningNode(graph_id=graph.id, project_id=space.project_id)
             session.add(node)

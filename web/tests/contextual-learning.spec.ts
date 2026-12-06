@@ -621,16 +621,16 @@ test("R1 reports graph generation as queued until a candidate is actually saved"
     await openApp(page, project.id);
     await page.getByRole("button", { name: "学习地图", exact: true }).click();
     await page.getByRole("button", {name: "路线共创", exact: true}).click();
-    await page.getByRole("button", {name: "开始路线讨论", exact: true}).click();
-    await page.getByLabel("路线修改意见", {exact: true}).fill("能够解释 Python 函数边界");
-    await page.getByRole("button", {name: "请求 AI 生成或修订候选", exact: true}).click();
-    await expect(page.getByText("已排队，等待 AI 回复", {exact: true})).toBeVisible();
+    const planner = page.getByRole("region", { name: "路线共创", exact: true });
+    await planner.getByLabel("路线讨论输入", {exact: true}).fill("能够解释 Python 函数边界");
+    await planner.getByRole("button", {name: "发送", exact: true}).click();
+    await expect(planner.getByRole("status").filter({hasText: "AI 任务已排队"})).toBeVisible();
     await expect(page.getByRole("dialog", { name: "运行详情" })).toHaveCount(0);
     await openTrackedRun(page);
     await expect(page.getByRole("dialog", { name: "运行详情" })).toContainText(
       "候选地图生成已排队",
     );
-    await expect(page.getByLabel("候选目标", {exact: true})).toHaveValue("");
+    await expect(planner.getByLabel("候选目标", {exact: true})).toHaveCount(0);
 
     const graph = await (
       await request.get(`/api/v1/spaces/${learningSpace!.id}/graph`)
