@@ -201,7 +201,7 @@ export function DomainWorkspace({
   routeTab?: string;
   routeMode?: string;
   routeSessionId?: string;
-  onLocationChange?: (change: Partial<PageRoute>, replace?: boolean) => void;
+  onLocationChange?: (change: Partial<PageRoute>, replace?: boolean) => boolean;
   action: Action;
   busy: boolean;
   runtime?: RuntimeStatus;
@@ -1488,9 +1488,32 @@ export function DomainWorkspace({
     setUiPreference("workDiscussionOpen", next);
     setDiscussionOpen(next);
   };
-  const selectTab = (next: Tab, planningVersionId?: string) => {
-    if (!confirmWorkspaceDrafts() || !nodeLeaveGuard.current()) return;
-    if (next !== tab && practiceDraftDirty && !window.confirm("回答尚未保存，切换页面会放弃修改。确定继续吗？")) return;
+  const tabTarget = (next: Tab, planningVersionId?: string, practiceId?: string): Partial<PageRoute> => {
+    const planning = next === "planning";
+    return {
+      tab: planning ? "map" : next,
+      mode: planning ? "planning" : undefined,
+      practice: next === "practice" ? practiceId : undefined,
+      session: undefined,
+      node: undefined,
+      version: planning ? planningVersionId : undefined,
+      material: undefined,
+      path: undefined,
+      nodeRevision: undefined, practiceSession: undefined, position: undefined,
+    };
+  };
+
+  const maySelectTab = (next: Tab, practiceId?: string) => {
+    const leavingAnswer = practiceDraftDirty && (next !== tab || practiceId !== selectedPracticeId);
+    const confirmed = leavingAnswer
+      ? window.confirm("回答尚未保存，切换页面或练习会放弃修改。确定继续吗？")
+      : confirmWorkspaceDrafts();
+    return confirmed && nodeLeaveGuard.current();
+  };
+
+  const selectTab = (next: Tab, planningVersionId?: string, practiceId = selectedPractice?.id) => {
+    const target = tabTarget(next, planningVersionId, practiceId);
+    if (!maySelectTab(next, practiceId) || !locationCallback.current?.(target)) return false;
     userNavigated.current = true;
     invalidateNodeBinding();
     sessionLoadEpoch.current++;
@@ -1498,21 +1521,21 @@ export function DomainWorkspace({
     sessionLoadController.current = undefined;
     setSessionLoading(false);
     setNodeKey("");
-    const planning = next === "planning";
-    const visibleTab = planning ? "map" : next;
-    setPlanningMode(planning);
-    setTab(planning ? "map" : next);
-    locationCallback.current?.({
-      tab: visibleTab,
-      mode: planning ? "planning" : undefined,
-      practice: next === "practice" ? selectedPracticeId || undefined : undefined,
-      session: undefined,
-      node: undefined,
-      version: planning ? planningVersionId : undefined,
-      material: undefined,
-      path: undefined,
-      nodeRevision: undefined, practiceSession: undefined, position: undefined,
-    });
+    setPlanningMode(next === "planning");
+    setTab(next === "planning" ? "map" : next);
+    return true;
+  };
+
+  const openOverviewPractice = (practice?: Practice) => {
+    const id = practice?.id;
+    if (practice && (!id || !practices.some(item => item.id === id && item.space_id === space.id))) {
+      setLocalError("练习不存在或不属于当前 Space，无法打开。");
+      return;
+    }
+    if (!selectTab("practice", undefined, id) || !id) return;
+    setSelectedPracticeId(id);
+    setRevealedSolution("");
+    void resumeWriter.write({kind: "practice", practice_id: id});
   };
 
   const navigationRestoreError = restoreError || sessionRestoreError;
@@ -1625,10 +1648,7 @@ export function DomainWorkspace({
           onOpenMemory={() => selectTab("memory")}
           onContinueSession={(sessionId) => void loadSession(sessionId, false)}
           onOpenMaterial={(material, path) => void openMaterial(material, path)}
-          onOpenPractice={(practice) => {
-            if (practice) {setSelectedPracticeId(practice.id); void resumeWriter.write({kind: "practice", practice_id: practice.id});}
-            selectTab("practice");
-          }}
+          onOpenPractice={openOverviewPractice}
         />
       )}
 
@@ -1982,16 +2002,7 @@ export function DomainWorkspace({
                       className={
                         selectedPractice?.id === item.id ? "active" : ""
                       }
-                      onClick={() => {
-                        if (!confirmWorkspaceDrafts()) return;
-                        if (practiceDraftDirty && !window.confirm("回答尚未保存，切换练习会放弃修改。确定继续吗？")) return;
-                        setSelectedPracticeId(item.id);
-                        locationCallback.current?.({node: undefined, nodeRevision: undefined, version: undefined,
-                          session: undefined, practiceSession: undefined, material: undefined, position: undefined,
-                          path: undefined, tab: "practice", practice: item.id});
-                        void resumeWriter.write({kind: "practice", practice_id: item.id});
-                        setRevealedSolution("");
-                      }}
+                      onClick={() => openOverviewPractice(item)}
                     >
                       {item.title}
                     </button>

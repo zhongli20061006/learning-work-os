@@ -661,7 +661,7 @@ export default function App() {
         routeTab={route.tab}
         routeMode={route.mode}
         routeSessionId={route.session}
-        onLocationChange={(change, replace = false) => go({...route, ...change}, replace, true)}
+        onLocationChange={(change, replace = false): boolean => go({...route, ...change}, replace, true)}
         action={action}
         busy={busy}
         runtime={runtime}

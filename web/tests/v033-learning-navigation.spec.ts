@@ -123,3 +123,93 @@ test("B1-A 无 Session 的节点深链不选择最近或第一条已有讨论", 
   const sessions = await (await request.get(`/api/v1/spaces/${space.id}/sessions`)).json();
   expect(sessions).toHaveLength(3);
 });
+
+test("概览指定乙题，选择、地址、续学和刷新一致，取消换题保留回答", async ({page, request}) => {
+  const {project, space} = await createLearningProject(request);
+  const writes: string[] = [];
+  try {
+    const ids: string[] = [];
+    for (const title of ["练习甲", "练习乙"]) {
+      const created = await request.post(`/api/v1/spaces/${space.id}/practices`, {data: {
+        title, type: "coding", instructions: "练习目标 " + title,
+        coding_config: {language: "python", starter_code: "pass", solution: "pass", test_code: "import unittest"},
+      }});
+      expect(created.ok()).toBeTruthy();
+      ids.push((await created.json()).id);
+    }
+    // The API does not promise list order. Make the first entry deterministic.
+    await page.route(`**/spaces/${space.id}/overview`, async route => {
+      const response = await route.fetch();
+      const data = await response.json();
+      data.practices.sort((a: {id: string}, b: {id: string}) => ids.indexOf(a.id) - ids.indexOf(b.id));
+      await route.fulfill({response, json: data});
+    });
+    const resume = `/api/v1/spaces/${space.id}/learning-resume`;
+    page.on("request", req => {
+      if (req.method() === "PUT" && new URL(req.url()).pathname === resume)
+        writes.push(req.postDataJSON().target.practice_id);
+    });
+    await openApp(page, project.id);
+    await expect(page.getByRole("button", {name: /练习甲.*打开练习/})).toBeVisible();
+    await page.getByRole("button", {name: "打开练习工作区"}).click();
+    await expect(page.locator(".practice-picker .active")).toHaveText("练习甲");
+    await page.getByRole("button", {name: "学习概览", exact: true}).click();
+    await expect(page.getByRole("heading", {name: "学习概览"})).toBeVisible();
+    await page.reload();
+    await expect(page.getByRole("button", {name: /练习乙.*打开练习/})).toBeVisible();
+    expect(writes).toEqual([]);
+    const saved = page.waitForResponse(r => new URL(r.url()).pathname === resume && r.request().method() === "PUT");
+    await page.getByRole("button", {name: /练习乙.*打开练习/}).click();
+    expect((await saved).ok()).toBeTruthy();
+    const expectSecond = async () => {
+      await expect(page.locator(".practice-editor h3")).toHaveText("练习乙");
+      await expect(page.locator(".practice-picker .active")).toHaveText("练习乙");
+      expect(new URL(page.url()).searchParams.get("practice")).toBe(ids[1]);
+      expect(writes).toEqual([ids[1]]);
+    };
+    await expectSecond();
+    await page.reload();
+    await expectSecond();
+    const editor = page.getByLabel("Python 代码", {exact: true});
+    await editor.fill("# 保留这份回答");
+    let confirmations = 0;
+    page.on("dialog", async dialog => { confirmations++; await dialog.dismiss(); });
+    await page.locator(".practice-picker").getByRole("button", {name: "练习甲"}).click();
+    expect(confirmations).toBe(1);
+    await expect(editor).toHaveValue("# 保留这份回答");
+    await expectSecond();
+    const stored = await (await request.get(resume)).json();
+    expect(stored.target.practice_id).toBe(ids[1]);
+    expect(stored.revision).toBe(1);
+  } finally {
+    await page.close();
+    await request.delete(`/api/v1/projects/${project.id}`);
+  }
+});
+
+test("概览拒绝无效题目地址时保持原页，不推进续学", async ({page, request}) => {
+  const {project, space} = await createLearningProject(request);
+  try {
+    await page.route(`**/spaces/${space.id}/overview`, async route => {
+      const response = await route.fetch();
+      const data = await response.json();
+      data.practices = [{id: "invalid-id", space_id: space.id, title: "无效题目", type: "coding"}];
+      await route.fulfill({response, json: data});
+    });
+    const writes: string[] = [];
+    page.on("request", req => {
+      if (req.method() === "PUT" && req.url().endsWith("/learning-resume")) writes.push(req.url());
+    });
+    await openApp(page, project.id);
+    const invalid = page.getByRole("button", {name: /无效题目.*打开练习/});
+    await expect(invalid).toBeVisible();
+    const original = page.url();
+    await invalid.click();
+    await expect(page.getByRole("heading", {name: "学习概览"})).toBeVisible();
+    expect(page.url()).toBe(original);
+    expect(writes).toEqual([]);
+  } finally {
+    await page.close();
+    await request.delete(`/api/v1/projects/${project.id}`);
+  }
+});
