@@ -75,3 +75,67 @@ test("U2 history and model settings stay available when execution status fails",
   await page.getByRole("tab", { name: "执行环境", exact: true }).click();
   await expect(page.getByRole("tabpanel").getByRole("alert")).toHaveText("测试用环境状态不可用");
 });
+
+for (const entry of ["学习记录", "设置与用量"]) {
+  for (const status of ["queued", "awaiting_approval", "awaiting_review"]) {
+    test(`历史运行只读 · ${entry} · ${status}`, async ({page, request}) => {
+      // Initialize the isolated provider row before settings and usage load concurrently.
+      if (entry === "设置与用量") expect((await request.get("/api/v1/settings")).ok()).toBeTruthy();
+      const project = await (await request.post("/api/v1/projects", {
+        data: {title: "历史运行 " + status, goal: "历史只读检查"},
+      })).json();
+      const id = "history-run-" + status;
+      const time = "2026-12-01T00:00:00Z";
+      const writes: string[] = [];
+      try {
+        await page.route("**/api/v1/history?*", route => route.fulfill({json: {
+          items: [{id, type: "run", title: "我的历史运行", status, created_at: time, updated_at: time,
+            origin: {kind: "project", label: project.title}, relations: [],
+            detail_target: {kind: "run", view: null, run_id: id}, can_continue: false}],
+          next_cursor: null,
+        }}));
+        await page.route("**/api/v1/runs/" + id, route => route.fulfill({json: {
+          id, project_id: project.id, kind: "exercise", status, created_at: time, updated_at: time,
+          permission_level: 0, input_data: {}, result: {}, cancel_requested: false,
+          approvals: status === "awaiting_approval"
+            ? [{id: "approval", kind: "等待授权", payload: {}, status: "pending", can_accept: true}] : [],
+        }}));
+        await page.route(`**/runs/${id}/artifacts`, route => route.fulfill({json: []}));
+        await page.route(`**/runs/${id}/events**`, route =>
+          route.fulfill({contentType: "text/event-stream", body: ""}));
+        page.on("request", req => {
+          if (req.method() === "POST" && /\/(cancel|decision|accept)$/.test(new URL(req.url()).pathname))
+            writes.push(req.url());
+        });
+        await openApp(page, project.id);
+        await page.getByRole("button", {name: entry, exact: true}).click();
+        await page.getByRole("button", {name: /我的历史运行/}).click();
+        await page.getByRole("button", {name: "查看只读运行详情"}).click();
+        const dialog = page.getByRole("dialog", {name: "运行详情"});
+        const check = async () => {
+          await expect(dialog.locator(".run-status")).toContainText(id.slice(0, 8));
+          if (status === "awaiting_approval") await expect(dialog.getByText("等待授权")).toBeVisible();
+          await expect(dialog.getByRole("button", {name: /取消运行|批准本次操作|拒绝本次操作|验收并应用成果|拒绝并取消成果/})).toHaveCount(0);
+          await expect(dialog.getByRole("checkbox")).toHaveCount(0);
+          await expect(dialog.getByText(/此处为历史只读详情/)).toBeVisible();
+          await dialog.getByRole("button", {name: "关闭运行详情"}).click();
+        };
+        await check();
+        const tray = page.getByLabel("运行入口", {exact: true});
+        await tray.locator(":scope > details > summary").click();
+        await tray.locator(".run-tray-list button").click();
+        await check();
+        await page.getByRole("navigation", {name: "主导航"}).getByRole("button", {name: "Learning", exact: true}).click();
+        await expect(page).toHaveURL(/view=learning$/);
+        if (await tray.locator(":scope > details").getAttribute("open") === null)
+          await tray.locator(":scope > details > summary").click();
+        await tray.locator(".run-tray-list button").click();
+        await check();
+        expect(writes).toEqual([]);
+      } finally {
+        await page.close();
+        await request.delete(`/api/v1/projects/${project.id}`);
+      }
+    });
+  }
+}

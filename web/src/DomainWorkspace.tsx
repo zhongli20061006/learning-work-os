@@ -176,6 +176,7 @@ export function DomainWorkspace({
   busy,
   runtime,
   openRun,
+  openHistoryRun,
   watchRun = openRun,
   refresh,
   exitGuard,
@@ -205,6 +206,7 @@ export function DomainWorkspace({
   busy: boolean;
   runtime?: RuntimeStatus;
   openRun: (run: Run | string) => void;
+  openHistoryRun: (id: string) => void;
   watchRun?: (run: Run | string) => void;
   refresh: () => Promise<void>;
   exitGuard?: { current: () => boolean };
@@ -1631,7 +1633,7 @@ export function DomainWorkspace({
       )}
 
       {tab === "records" && learningEnabled && (
-        <LearningRecords projectId={project.id} spaceId={space.id} onOpenRun={openRun}
+        <LearningRecords projectId={project.id} spaceId={space.id} onOpenRun={openHistoryRun}
           onNavigate={(target) => {
             if (!confirmWorkspaceDrafts() || !nodeLeaveGuard.current()) return;
             locationCallback.current?.(target);

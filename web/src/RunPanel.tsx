@@ -92,6 +92,7 @@ export function RunPanel({
     }
   }, [run?.id, run?.status]);
   const mutate = async <T,>(operation: () => Promise<T>, success?: string) => {
+    if (readOnly) return;
     setWorking(true);
     try {
       const result = await action(operation, success);
@@ -306,7 +307,7 @@ export function RunPanel({
               {run.status === "awaiting_review" &&
                 !currentMonitor.artifactsReady && (
                   <p role="status">
-                    正在读取运行成果，读取完成后可检查并验收。
+                    {readOnly ? "正在读取运行成果" : "正在读取运行成果，读取完成后可检查并验收。"}
                   </p>
                 )}
               {run.status === "awaiting_review" && !readOnly && (

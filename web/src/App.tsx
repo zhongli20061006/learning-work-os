@@ -90,7 +90,7 @@ export default function App() {
   const detailRunRef = useRef(runId);
   detailRunRef.current = runId;
   const [watchedRuns, setWatchedRuns] = useState<
-    { id: string; status?: string }[]
+    { id: string; status?: string; source: "history" | "workspace" }[]
   >([]);
   const watchedRunRegistry = useRef(watchedRuns);
   watchedRunRegistry.current = watchedRuns;
@@ -101,6 +101,7 @@ export default function App() {
       ...watchedRunRegistry.current,
       {
         id,
+        source: "workspace",
         status: typeof run === "string" ? undefined : run.status,
       },
     ];
@@ -109,7 +110,7 @@ export default function App() {
         ? current
         : [
             ...current,
-            { id, status: typeof run === "string" ? undefined : run.status },
+            { id, source: "workspace", status: typeof run === "string" ? undefined : run.status },
           ],
     );
     detailRunRef.current = "";
@@ -117,18 +118,28 @@ export default function App() {
   }, []);
   const openRun = useCallback((run: Run | string, options?: { readOnly?: boolean }) => {
     const id = typeof run === "string" ? run : run.id;
-    setWatchedRuns((current) =>
-      current.some((item) => item.id === id)
-        ? current
-        : [
-            ...current,
-            { id, status: typeof run === "string" ? undefined : run.status },
-          ],
-    );
+    setWatchedRuns((current) => {
+      const existing = current.find(item => item.id === id);
+      if (!existing) return [...current, {
+        id, source: options?.readOnly ? "history" : "workspace",
+        status: typeof run === "string" ? undefined : run.status,
+      }];
+      // A historical peek must not downgrade an existing workspace monitor.
+      if (options?.readOnly || existing.source === "workspace") return current;
+      return current.map(item => item.id === id ? {...item, source: "workspace"} : item);
+    });
     detailRunRef.current = id;
     setRunId(id);
     setReadOnlyRunId(options?.readOnly ? id : "");
   }, []);
+  const openHistoryRun = useCallback((id: string): void => {
+    openRun(id, {readOnly: true});
+  }, [openRun]);
+  const historyView = view === "settings" || (view === "learning" && route.tab === "records");
+  const openTrackedRun = (id: string) => {
+    if (historyView || watchedRuns.find(item => item.id === id)?.source === "history") openHistoryRun(id);
+    else openRun(id);
+  };
   const updateRunStatus = useCallback((id: string, status: string) => {
     setWatchedRuns((current) => {
       if (!current.some((item) => item.id === id)) return current;
@@ -555,7 +566,7 @@ export default function App() {
   let content;
   if (view === "settings") {
     content = <SettingsView action={action} busy={busy} onNavigate={(target) => { go(target); }}
-      onOpenRun={(id) => openRun(id, { readOnly: true })} />;
+      onOpenRun={openHistoryRun} />;
   } else if (view === "projects") {
     content = (
       <Projects
@@ -655,6 +666,7 @@ export default function App() {
         busy={busy}
         runtime={runtime}
         openRun={openRun}
+        openHistoryRun={openHistoryRun}
         watchRun={watchRun}
         refresh={refresh}
         exitGuard={domainExitGuard}
@@ -1011,10 +1023,10 @@ export default function App() {
               </button>
             </div>
           )}
-          <RunTray runs={watchedRuns} openedId={runId} open={id => openRun(id)}
+          <RunTray runs={watchedRuns} openedId={runId} open={openTrackedRun}
             close={() => {setRunId(""); setReadOnlyRunId("");}} action={action} refresh={refresh}
             streamOwnerId={streamOwnerId} onStatus={updateRunStatus}
-            readOnly={id => view === "settings" || readOnlyRunId === id} />
+            readOnly={id => historyView || readOnlyRunId === id} />
           {loading &&
           !currentOverview &&
           !independentEntry &&
