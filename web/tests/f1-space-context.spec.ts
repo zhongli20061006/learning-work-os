@@ -107,15 +107,17 @@ test("F1 pending memories follow their Session Space while confirmed project inh
     const foreign = await session(api, f.learning, "F1 其他空间记忆来源");
     for (const [source, content] of [[own, "F1 本空间待确认记忆"], [foreign, "F1 其他空间待确认记忆"]] as const) {
       expect((await api.post(`/api/v1/projects/${f.project.id}/memory-candidates`, {
-        data: { layer: "session", session_id: source.id, content },
+        data: { layer: "session", session_id: source.id, content, request_id: crypto.randomUUID() },
       })).status()).toBe(201);
     }
     const inheritedResponse = await api.post(`/api/v1/projects/${f.project.id}/memory-candidates`, {
-      data: { layer: "project", content: "F1 已确认的项目继承记忆" },
+      data: { layer: "project", content: "F1 已确认的项目继承记忆", request_id: crypto.randomUUID() },
     });
     expect(inheritedResponse.status()).toBe(201);
-    const inherited = await inheritedResponse.json() as { id: string };
-    expect((await api.post(`/api/v1/memory-candidates/${inherited.id}/decision`, { data: { decision: "confirm" } })).ok()).toBeTruthy();
+    const inherited = await inheritedResponse.json() as { id: string; revision: number };
+    expect((await api.post(`/api/v1/memory-candidates/${inherited.id}/decision`, {
+      data: { decision: "confirm", expected_revision: inherited.revision, request_id: crypto.randomUUID() },
+    })).ok()).toBeTruthy();
     const writes = writesOn(page);
     await openTarget(page, { view: "work", project: f.project.id, space: f.work.id, tab: "memory" });
     const pending = page.locator(".panel").filter({ has: page.getByRole("heading", { name: "待确认记忆", exact: true }) });
@@ -244,3 +246,31 @@ test("F1 local legacy node Session restores its exact version and Tutor without 
     await api.dispose();
   }
 });
+
+for (const tab of ["map", "resources", "session"]) {
+  test(`暂停历史 · Learning 普通会话从 ${tab} 打开不自动恢复`, async ({page}) => {
+    const api = await controlledApi();
+    const f = await fixture(api);
+    try {
+      const saved = await session(api, f.learning, "暂停学习历史");
+      const path = `/api/v1/sessions/${saved.id}`;
+      expect((await api.patch(path, {data: {
+        status: "paused", expected_revision: saved.revision,
+      }})).ok()).toBeTruthy();
+      const writes = writesOn(page);
+      await openTarget(page, {view: "learning", project: f.project.id, space: f.learning.id, tab});
+      await page.getByRole("button", {name: /暂停学习历史/}).click();
+      await expect(page.getByRole("heading", {name: saved.title, exact: true})).toBeVisible();
+      expect(writes).toEqual([]);
+      const input = page.getByLabel("给当前导师留言", {exact: true});
+      await expect(input).toBeDisabled();
+      expect((await (await api.get(path)).json()).session.status).toBe("paused");
+      await page.getByRole("button", {name: "恢复", exact: true}).click();
+      await expect(input).toBeEnabled();
+      expect(writes).toEqual([`POST ${path}/resume`]);
+    } finally {
+      await api.delete(`/api/v1/projects/${f.project.id}`);
+      await api.dispose();
+    }
+  });
+}

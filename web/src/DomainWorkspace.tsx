@@ -161,7 +161,6 @@ export function DomainWorkspace({
   startTab,
   initialSessionId,
   initialPlanningVersionId,
-  initialSessionReadOnly = false,
   initialNode,
   initialPracticeId,
   initialPracticeSessionId,
@@ -191,7 +190,6 @@ export function DomainWorkspace({
   startTab?: Tab;
   initialSessionId?: string;
   initialPlanningVersionId?: string;
-  initialSessionReadOnly?: boolean;
   initialNode?: {nodeId: string; versionId: string; revisionId?: string};
   initialPracticeId?: string;
   initialPracticeSessionId?: string;
@@ -724,7 +722,7 @@ export function DomainWorkspace({
   const maySwitchMain = () => mode !== "work" || (
     !busy && !mainSendingRef.current && !composerSavingRef.current &&
     (!draftDirty || window.confirm("主会话草稿尚未保存，切换会放弃修改。确定继续吗？")));
-  const loadSession = async (sessionId: string, resume = true, restoring = false, retainedActivity = false) => {
+  const loadSession = async (sessionId: string, resume: boolean, restoring = false, retainedActivity = false) => {
     // URL transitions already passed the navigation guard; do not ask twice.
     // A panel's own history selection keeps its local drafts mounted under the same Activity key.
     if (!restoring && (!confirmWorkspaceDrafts() || !maySwitchMain() || (!retainedActivity && !nodeLeaveGuard.current()))) return;
@@ -821,10 +819,10 @@ export function DomainWorkspace({
   useEffect(() => {
     setSessionRestoreError("");
     if (planningRoute || !initialSessionId || initialNode || activeSession?.session.id === initialSessionId) return;
-    void loadSession(initialSessionId, !initialSessionReadOnly, true).catch((failure) =>
+    void loadSession(initialSessionId, false, true).catch((failure) =>
       setLocalError(humanError(failure)),
     );
-  }, [initialSessionId, initialSessionReadOnly, planningRoute]);
+  }, [initialSessionId, planningRoute]);
 
   useEffect(() => {
     let alive = true;
@@ -947,7 +945,7 @@ export function DomainWorkspace({
         () => domainApi.patchSession(activeSession.session, { focus }),
         `已将 Session 焦点切到“${node.title}”`,
       );
-      if (updated) await loadSession(activeSession.session.id);
+      if (updated) await loadSession(activeSession.session.id, false);
     } else {
       await createSession(node.title, focus);
     }
@@ -1581,7 +1579,7 @@ export function DomainWorkspace({
             aria-label={`打开主会话 ${sessionTitle(item)}`}
             aria-current={activeSession?.session.id === item.id ? "true" : undefined}
             disabled={busy || sessionLoading || mainSending || composerSaving || auxiliarySessionId === item.id}
-            onClick={() => void loadSession(item.id)}>
+            onClick={() => void loadSession(item.id, false)}>
             <span>{sessionTitle(item)}</span><small>{item.lifecycle_state === "archived" ? "已归档" : auxiliarySessionId === item.id ? "辅助讨论中" : item.status === "completed" ? "已完成" : item.status === "paused" ? "已暂停" : ""}</small>
           </button>)}
           {spaceData && !allSessions.length && <p className="fine-print">还没有工作会话。</p>}
@@ -1967,7 +1965,7 @@ export function DomainWorkspace({
                 <button
                   className="session-link"
                   key={item.id}
-                  onClick={() => void loadSession(item.id)}
+                  onClick={() => void loadSession(item.id, false)}
                 >
                   <span>{sessionTitle(item)}</span>
                   <Badge status={item.status} />
@@ -2355,7 +2353,7 @@ export function DomainWorkspace({
                   <button
                     className="session-link"
                     key={item.id}
-                    onClick={() => void loadSession(item.id)}
+                    onClick={() => void loadSession(item.id, false)}
                   >
                     <span>{item.title}</span>
                     <Badge status={item.status} />
@@ -2381,7 +2379,7 @@ export function DomainWorkspace({
                 <button
                   className={`session-link ${activeSession?.session.id === item.id ? "active" : ""}`}
                   key={item.id}
-                  onClick={() => void loadSession(item.id)}
+                  onClick={() => void loadSession(item.id, false)}
                 >
                   <span>{sessionTitle(item)}</span>
                   <Badge status={item.status} />
@@ -2411,7 +2409,7 @@ export function DomainWorkspace({
                     {activeSession.session.status === "paused" && activeSession.session.lifecycle_state !== "archived" && (
                       <button
                         onClick={() =>
-                          void loadSession(activeSession.session.id)
+                          void loadSession(activeSession.session.id, true)
                         }
                       >
                         恢复

@@ -1,5 +1,9 @@
 # Learning OS Implementation Plan（当前 v0.3）
 
+## 界面改版 Batch 1（2026-12-12，WAITING_FOR_USER_ACCEPTANCE）
+
+已完成[改版计划](PLAN_UI_UX_REVAMP_AND_THEMES.md) 1.1–1.3。历史运行只读，切题按导航结果提交，打开暂停会话保留暂停状态。指定六文件 55 项浏览器回归及类型检查通过，见[验证记录](VERIFICATION.md)。本批仅本地提交，未部署到 18770。等待用户复核，Batch 2 未启动。
+
 ## 当前：路线共创双栏已接入 18770（2026-12-06）
 
 本轮完成空白项目首次生成、单输入框修订、候选路线卡片与变更预览，以及任务取消、读取恢复和结构化输出纠错。指定后端 115 项、浏览器 24 项、Ruff 和 TypeScript 检查通过，沿用原 `0026` 验收库。路线共创进入 `WAITING_FOR_USER_ACCEPTANCE`。见 [验证记录](VERIFICATION.md)。

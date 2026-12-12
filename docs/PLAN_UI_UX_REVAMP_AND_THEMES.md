@@ -1,6 +1,6 @@
 # Learning OS 界面改版与三套主题实施计划
 
-> **供后续执行者使用**　逐项勾选任务，获准实施后可按 `executing-plans` 分批推进。本文是只读审查和方案，不改变现行产品合同、验收状态或开发授权。
+> **供后续执行者使用**　逐项勾选任务，获准实施后可按 `executing-plans` 分批推进。审查表保留基线事实，后续进度按批次记录。勾选表示开发完成，产品验收单独记录。
 
 **目标**　先保证历史操作和续学位置可信，再统一页面地址与键盘操作，最后压缩核心学习流首屏并覆盖三套主题和外围页面。
 
@@ -8,9 +8,9 @@
 
 **技术栈与基线**　React 19、TypeScript、Vite、PDF.js、CodeMirror、Playwright，FastAPI 提供现有接口。2026-12-12 核对 `codex/v033-learning-experience`，HEAD 与 `82c0968c4c8fd2999c35f75f0653af70fe1ec586` 相同。初始仅见未跟踪的 `.idea/`。下文行号按该提交，从 1 开始，路径相对仓库根目录。
 
-**实施授权**　2026-12-12 整体方案已确认。本轮仅实施并验证 Batch 1 的 1.1–1.3，完成后停止，等待用户复核。Batch 2 尚未启动。
+**实施授权**　2026-12-12 整体方案已确认。Batch 1 的 1.1–1.3 已本地实施。类型检查及六文件 55 项自动回归通过，详见[验证记录](VERIFICATION.md)。当前为 `WAITING_FOR_USER_ACCEPTANCE`，等待用户复核。Batch 2 尚未启动。
 
-**初次审查的证据边界**　仅阅读仓库源码、文档、用例和 Git 状态，未启动应用、连接数据库、调用模型、运行测试或生成截图。文中“相符 / 有差异”对照本次需求描述。1055px、0/3 和实际触控框来自待复核现象。静态审查可确认机制，不能还原当时的窗口、内容和缩放偏好。第 5 节均为后续验收目标。
+**初次审查的证据边界**　仅阅读仓库源码、文档、用例和 Git 状态，未启动应用、连接数据库、调用模型、运行测试或生成截图。文中“相符 / 有差异”对照本次需求描述。1055px、0/3 和实际触控框来自待复核现象。静态审查可确认机制，不能还原当时的窗口、内容和缩放偏好。第 5 节为验收目标，实际覆盖以验证记录为准。
 
 **依据**　[产品基线](PRODUCT.md) 3–21、129–140 行，[交互规则](UX_V0_3.md) 3–41、81–91、188–195 行，[接口与页面地址](API_CONTRACT.md) 3–7、29–31、126、157 行。[验证记录](VERIFICATION.md) 3–23、72–92、150–158 行区分了已验收的 B5/B6、B7/B8 和仍待体验的 B9、共创及练习整改。[开发计划](DEVELOPMENT_PLAN.md) 3–9 行的旧验证不作为本次结果。下文 Batch 1–4 是本次任务编号，与旧版 B1–B9 区分。
 
@@ -92,14 +92,14 @@
 
 ### Batch 1 · 保证查看只读、点击与续学一致
 
-- [ ] **1.1　历史专用回调与写保护**　Codex 修改 `web/src/App.tsx`、`web/src/DomainWorkspace.tsx`、`web/src/LearningRecords.tsx`、`web/src/RunPanel.tsx`。从 App 提供 `openHistoryRun(id: string): void`，内部走 `openRun(id,{readOnly:true})`，设置和记录共用。保留 HistoryCenter 的单 ID 接口。详情只读时在 mutate 入口直接返回，成果加载文案改为“正在读取运行成果”。Antigravity 只核对只读提示与空态。
+- [x] **1.1　历史专用回调与写保护**　Codex 修改 `web/src/App.tsx`、`web/src/DomainWorkspace.tsx`、`web/src/RunPanel.tsx`，复用 `web/src/LearningRecords.tsx` 现有回调签名。从 App 提供 `openHistoryRun(id: string): void`，内部走 `openRun(id,{readOnly:true})`，设置和记录共用。保留 HistoryCenter 的单 ID 接口。详情只读时在 mutate 入口直接返回，成果加载文案改为“正在读取运行成果”。Antigravity 只核对只读提示与空态。
   - 仅从历史加入监控的 ID 随 watchedRuns 条目保留来源。托盘和通知重开时使用该来源。在设置或学习记录页，托盘一律只读。在其他页面，明确从原工作区操作的入口仍按原权限打开。既有工作监控与历史同 ID 时以当前打开意图为先，历史打开不永久锁死原入口。关闭清临时意图，条目淘汰清关联状态。不要再按 ID 建第二套监控。
   - `web/tests/history-center.spec.ts` 补两入口三状态和托盘重开，`web/tests/run-details.spec.ts` 保留真实工作区正向对照。撤回单元为回调、来源和面板守卫一起回退。
-- [ ] **1.2　概览按目标原子切题**　Codex 修改 `web/src/DomainWorkspace.tsx`、`web/src/App.tsx`。把已有 `onLocationChange` 的返回类型从 void 改为 boolean，显式返回 go 结果。抽出 `openOverviewPractice(practice?: Practice)`。保留 `web/src/LearningOverview.tsx` 传对象与无参两种意图，列表内切题复用同一选择流程。用 `web/tests/v033-learning-navigation.spec.ts` 整页覆盖，`web/tests/v033-b6-resume.spec.ts` 保留队列验证。
+- [x] **1.2　概览按目标原子切题**　Codex 修改 `web/src/DomainWorkspace.tsx`、`web/src/App.tsx`。把已有 `onLocationChange` 的返回类型从 void 改为 boolean，显式返回 go 结果。抽出 `openOverviewPractice(practice?: Practice)`。保留 `web/src/LearningOverview.tsx` 传对象与无参两种意图，列表内切题复用同一选择流程。用 `web/tests/v033-learning-navigation.spec.ts` 整页覆盖，`web/tests/v033-b6-resume.spec.ts` 保留队列验证。
   1. 在函数入口冻结点击 ID。明确 ID 必须在本空间列表中。无参只进入工作区，可沿用仍有效的选择，不产生题目点击写入。无效明确 ID 显式报错。
   2. 将 `selectTab` 拆成无副作用的目标构造、一次离开确认和导航成功后的状态提交。事件传入目标 ID，禁止 setter 后回读。确认需含 planningDirty、interactionDirty、nodeLeaveGuard 及放弃当前练习时的 practiceDraftDirty。同页换题也检查。App 仅在调用方已完成等价守卫时沿用 alreadyGuarded。取消或 go=false 时不清旧题、不换 key、不开始续学读写、不递增加载代次。
   3. 接受后沿用现有取消过期读取、清答案揭示和切换 tab 的流程，选中与地址同 ID。仅显式选题时调用一次 `resumeWriter.write({kind:"practice",practice_id:id})`。保持节点内练习的 node_target 和两条 Session 不动。URL 恢复 effect 只同步，不另发 PUT。撤回整条事件链，保留 1.1。
-- [ ] **1.3　暂停历史调用点兜底**　Codex 按第 2 节列出的历史按钮显式传 `loadSession(id,false)`，仅“恢复”及既有明确继续动作传 true。保留显式创建、节点活动、Work 辅助讨论的原有处理。以 `web/tests/f1-space-context.spec.ts` 和 `web/tests/work-layout.spec.ts` 补普通旧会话与节点会话对照。单独撤回调用点，不动服务端状态转换。
+- [x] **1.3　暂停历史调用点兜底**　Codex 按第 2 节列出的历史按钮显式传 `loadSession(id,false)`，仅“恢复”及既有明确继续动作传 true。保留显式创建、节点活动、Work 辅助讨论的原有处理。以 `web/tests/f1-space-context.spec.ts` 和 `web/tests/work-layout.spec.ts` 补普通旧会话与节点会话对照。单独撤回调用点，不动服务端状态转换。
 
 ### Batch 2 · 一次收口导航，复用阅读器，补移动交互
 
@@ -315,13 +315,14 @@ html[data-theme="tech-dark"] .pdf-reader[data-pdf-tone="soft"] .pdf-page-content
 | `web/tests/v033-learning-navigation.spec.ts:4-52,54-78,80-125` | 隔离 API 建项目、Graph，四入口、旧规划地址、无 Session 节点深链 | 错修订返回、混合能力、建项目来源、Explore 及阅读讨论 |
 | `web/tests/v033-planner-ai-first.spec.ts:8-21,47-82,165-179` | 打开刷新零写、输入升到 160px、生成修订与失败取消。`web/tests/f2_model_fixture.py:56-75,103-140` 模拟供应商响应 | 验了高度，没验首屏底边、通知和小屏遮挡 |
 | `web/tests/v033-learning-workspace-layout.spec.ts:4-47,78-103` | 隔离建单节点和会话，1440×900、1024×768、390×844 的分栏、宽度、截图与写请求 | 1366×768、实际触控框、第一屏输入、浮层焦点、皮肤 |
-| `web/tests/work-layout.spec.ts:6-43,106-167,177-235,305-375,427-475` | 隔离数据及延迟拦截，主辅草稿、CAS、移动历史、三栏几何、折叠偏好 | 侧栏空间、键盘闭环、首页长列表。43、235 行截图写固定路径，后续在首次重跑该文件前改用 testInfo.outputPath，避免覆盖旧证据。 |
+| `web/tests/work-layout.spec.ts:6-43,106-167,177-235,305-375,427-475` | 隔离数据及延迟拦截，主辅草稿、CAS、移动历史、三栏几何、折叠偏好 | 侧栏空间、键盘闭环、首页长列表。43、235 行截图已在 Batch 1 首次重跑该文件前改用 `testInfo.outputPath`，避免覆盖旧证据。 |
 
 **后续命令**　仓库根目录用 PowerShell 进入 web，按当前批选择命令，各行串行执行。`web/tests/ui-themes.spec.ts` 为拟新增，待 3.5 后运行。跨批共享 CSS 完成后回跑前面受影响的组。预期每组命中预定用例、退出码 0，失败检查 trace 和请求，不把零用例计为通过。
 
 ```powershell
 Set-Location -LiteralPath 'E:\learning work\web'
 # Batch 1
+npm run typecheck
 npm run test:e2e -- --workers=1 history-center.spec.ts run-details.spec.ts v033-b6-resume.spec.ts v033-learning-navigation.spec.ts f1-space-context.spec.ts work-layout.spec.ts
 # Batch 2
 npm run test:e2e -- --workers=1 u1-navigation.spec.ts v033-learning-navigation.spec.ts work-layout.spec.ts f1-project-navigation.spec.ts

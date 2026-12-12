@@ -30,7 +30,7 @@ test("R2 a late main selection cannot steal an auxiliary Session or discard its 
   } finally {release(); await f.cleanup();}
 });
 
-test("R2 narrow history selection returns to the selected primary conversation", async ({page}) => {
+test("R2 narrow history selection returns to the selected primary conversation", async ({page}, testInfo) => {
   const f = await fixture(page);
   try {
     await page.setViewportSize({width: 760, height: 850});
@@ -40,7 +40,7 @@ test("R2 narrow history selection returns to the selected primary conversation",
     await page.setViewportSize({width: 390, height: 844});
     await expect(primary.getByLabel("和 Work Agent 讨论", {exact: true})).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-    await page.screenshot({path: "../data/control/work-r2-20261015/isolated-mobile.png", fullPage: true});
+    await page.screenshot({path: testInfo.outputPath("isolated-mobile.png"), fullPage: true});
   } finally {await f.cleanup();}
 });
 
@@ -206,7 +206,7 @@ async function fixture(page: Page, legacyDiscussion?: boolean) {
   }};
 }
 
-test("R2 renders navigation history, primary workspace and independent discussion as three actual columns", async ({page}) => {
+test("R2 renders navigation history, primary workspace and independent discussion as three actual columns", async ({page}, testInfo) => {
   const f = await fixture(page);
   try {
     const history = page.getByRole("navigation", {name: "Work 会话历史"});
@@ -232,7 +232,7 @@ test("R2 renders navigation history, primary workspace and independent discussio
     expect((await (await f.api.get(`/api/v1/projects/${f.project.id}/overview`)).json()).runs).toHaveLength(0);
     await discussion.getByLabel("辅助讨论会话").selectOption(f.auxiliary.id);
     await expect(discussion.getByLabel("辅助讨论消息", {exact: true})).toBeEnabled();
-    await page.screenshot({path: "../data/control/work-r2-20261015/isolated-desktop.png", fullPage: true});
+    await page.screenshot({path: testInfo.outputPath("isolated-desktop.png"), fullPage: true});
   } finally {await f.cleanup();}
 });
 
@@ -651,4 +651,30 @@ test("U3 collapsing both sidebars leaves concurrent main and auxiliary sends act
     releaseAuxiliary();
     await f.cleanup();
   }
+});
+
+test("暂停历史 · Work 主会话仅在点击恢复后继续", async ({page}) => {
+  const f = await fixture(page);
+  try {
+    const path = `/api/v1/sessions/${f.main.id}`;
+    const detail = await (await f.api.get(path)).json();
+    expect((await f.api.patch(path, {data: {
+      status: "paused", expected_revision: detail.session.revision,
+    }})).ok()).toBeTruthy();
+    const resumes: string[] = [];
+    page.on("request", req => {
+      if (req.method() === "POST" && new URL(req.url()).pathname === path + "/resume") resumes.push(req.url());
+    });
+    await page.getByRole("button", {name: "打开主会话 主工作历史", exact: true}).click();
+    const primary = page.getByRole("region", {name: "主工作区", exact: true});
+    const input = primary.getByLabel("和 Work Agent 讨论", {exact: true});
+    await expect(input).toBeVisible();
+    expect(resumes).toHaveLength(0);
+    await expect(input).toBeDisabled();
+    expect((await (await f.api.get(path)).json()).session.status).toBe("paused");
+    await primary.getByRole("button", {name: "恢复", exact: true}).click();
+    await expect(input).toBeEnabled();
+    expect(resumes).toHaveLength(1);
+    expect((await (await f.api.get(path)).json()).session.status).toBe("active");
+  } finally {await f.cleanup();}
 });

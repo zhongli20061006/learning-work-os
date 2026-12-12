@@ -650,7 +650,6 @@ export default function App() {
             ? originSession.sessionId
             : route.session
         }
-        initialSessionReadOnly
         initialPlanningVersionId={route.mode === "planning" || route.tab === "planning" ? route.version : undefined}
         initialPracticeId={route.practice}
         initialPracticeSessionId={route.practiceSession}
