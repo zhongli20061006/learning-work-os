@@ -114,15 +114,22 @@ export function ImageReader({materialId, spaceId, title, onSelect, onAskPageImag
     canvas.style.height = `${Math.round(bitmap.height * scale)}px`;
     const context = canvas.getContext("2d");
     if (!context) return;
-    context.clearRect(0, 0, canvas.width, canvas.height);
-    context.drawImage(bitmap, 0, 0);
-    if (region) {
-      context.strokeStyle = "#2f6f4f";
+    const paint = () => {
+      context.clearRect(0, 0, canvas.width, canvas.height);
+      context.drawImage(bitmap, 0, 0);
+      if (!region) return;
+      const colors = getComputedStyle(canvas);
+      context.strokeStyle = colors.getPropertyValue("--media-stroke").trim();
       context.lineWidth = Math.max(1, 2 / scale);
       context.strokeRect(region.x, region.y, region.width, region.height);
-      context.fillStyle = "rgba(47,111,79,0.12)";
+      context.fillStyle = colors.getPropertyValue("--media-fill").trim();
       context.fillRect(region.x, region.y, region.width, region.height);
-    }
+    };
+    paint();
+    if (!region) return;
+    const observer = new MutationObserver(paint);
+    observer.observe(document.documentElement, {attributes: true, attributeFilter: ["data-theme"]});
+    return () => observer.disconnect();
   }, [bitmap, region, scale]);
 
   const point = (event: React.PointerEvent<HTMLCanvasElement>) => {

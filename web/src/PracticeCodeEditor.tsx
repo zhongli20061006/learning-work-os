@@ -31,7 +31,7 @@ export function PracticeCodeEditor(props: PracticeCodeEditorProps) {
     let active = true;
     setError("");
     void (async () => {
-      const [stateModule, viewModule, commandModule, languageModule] = await Promise.all([import("@codemirror/state"), import("@codemirror/view"), import("@codemirror/commands"), import("@codemirror/language")]);
+      const [stateModule, viewModule, commandModule, languageModule, {tags}] = await Promise.all([import("@codemirror/state"), import("@codemirror/view"), import("@codemirror/commands"), import("@codemirror/language"), import("@lezer/highlight")]);
       const fileInfo = latest.current.files.find(item => item.id === props.activeFileId);
       if (!fileInfo) return;
       const language = fileInfo.language === "cpp" ? (await import("@codemirror/lang-cpp")).cpp() : fileInfo.language === "python" ? (await import("@codemirror/lang-python")).python() : [];
@@ -46,7 +46,13 @@ export function PracticeCodeEditor(props: PracticeCodeEditorProps) {
           viewModule.keymap.of([...commandModule.defaultKeymap, ...commandModule.historyKeymap]),
           viewModule.lineNumbers(), viewModule.highlightActiveLine(),
           viewModule.EditorView.lineWrapping,
-          languageModule.syntaxHighlighting(languageModule.defaultHighlightStyle), language,
+          languageModule.syntaxHighlighting(languageModule.HighlightStyle.define([
+            {tag: [tags.keyword, tags.operatorKeyword, tags.typeName], color: "var(--code-keyword)"},
+            {tag: [tags.string, tags.regexp], color: "var(--code-string)"},
+            {tag: [tags.number, tags.bool, tags.null], color: "var(--code-number)"},
+            {tag: tags.comment, color: "var(--muted)", fontStyle: "italic"},
+            {tag: tags.invalid, color: "var(--danger)"},
+          ])), language,
           editability.current.of([stateModule.EditorState.readOnly.of(Boolean(latest.current.readOnly)), viewModule.EditorView.editable.of(!latest.current.readOnly)]),
           stateModule.EditorState.changeFilter.of(transaction => transaction.newDoc.length <= 32000),
           viewModule.EditorView.contentAttributes.of({ "aria-label": fileInfo.path, role: "textbox", "aria-multiline": "true", spellcheck: "false" }),
@@ -58,7 +64,16 @@ export function PracticeCodeEditor(props: PracticeCodeEditorProps) {
               latest.current.onSelection(id, update.state.sliceDoc(range.from, range.to));
             }
           }),
-          viewModule.EditorView.theme({ "&": { fontSize: "13px", height: "100%" }, ".cm-scroller": { fontFamily: "var(--mono)", overflow: "auto" }, ".cm-content": { minHeight: "100%" }, ".cm-gutters": { backgroundColor: "#f4f5ef", color: "#7b8379", border: "none" }, "&.cm-focused": { outline: "2px solid #658875" } }),
+          viewModule.EditorView.theme({
+            "&": {fontSize: "13px", height: "100%", color: "var(--code-text)", backgroundColor: "var(--code-bg)"},
+            ".cm-scroller": {fontFamily: "var(--mono)", overflow: "auto"},
+            ".cm-content": {minHeight: "100%", caretColor: "var(--code-text)"},
+            ".cm-gutters": {backgroundColor: "var(--code-bg)", color: "var(--muted)", border: "none"},
+            ".cm-activeLine": {backgroundColor: "var(--surface-selected)"},
+            ".cm-cursor": {borderLeftColor: "var(--code-text)"},
+            ".cm-content ::selection, .cm-content::selection": {backgroundColor: "var(--selection)"},
+            "&.cm-focused": {outline: "2px solid var(--focus)"},
+          }),
         ],
       });
       currentFile.current = fileInfo.id;

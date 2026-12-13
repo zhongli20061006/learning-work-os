@@ -49,6 +49,9 @@ test("V4 real choices, step operations and code edits save and restore without e
     await expect(editor).toHaveText("int main(){return 6;}");
     await workspace.getByRole("button", { name: "步骤 1：预测选择", exact: true }).click();
     await workspace.getByRole("button", { name: "步骤 3：代码修改", exact: true }).click();
+    await page.evaluate(() => {document.documentElement.dataset.theme = "tech-dark";});
+    await expect(workspace.locator(".cm-editor")).toHaveCSS("background-color", "rgb(16, 23, 32)");
+    await workspace.locator(".practice-code-editor").screenshot({path: testInfo.outputPath("editor.png")});
     await workspace.getByRole("button", { name: "撤销编辑", exact: true }).click();
     await expect(editor).toHaveText("int main(){return 5;}");
     await workspace.getByRole("button", { name: "重做编辑", exact: true }).click();

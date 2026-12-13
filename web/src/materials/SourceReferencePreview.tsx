@@ -71,7 +71,7 @@ export function SourceReferencePreview({reference, spaceId, onClose}: {reference
           parseResultId={reference.parse_result_id || ""} body={docxBody} initialBlockId={Number(reference.locator.block_id)} readOnly /></Suspense>
       : image ? <figure><svg role="img" aria-label="原始图片与引用区域" viewBox={`0 0 ${Number(reference.locator.display_width)} ${Number(reference.locator.display_height)}`}>
         <image href={image} width={Number(reference.locator.display_width)} height={Number(reference.locator.display_height)} />
-        <rect x={Number(reference.locator.x)} y={Number(reference.locator.y)} width={Number(reference.locator.width)} height={Number(reference.locator.height)} fill="rgba(47,111,79,.15)" stroke="#2f6f4f" strokeWidth="2" />
+        <rect x={Number(reference.locator.x)} y={Number(reference.locator.y)} width={Number(reference.locator.width)} height={Number(reference.locator.height)} fill="var(--media-fill)" stroke="var(--media-stroke)" strokeWidth="2" />
       </svg><figcaption>{describeReference(reference)}</figcaption></figure>
       : <pre className="pre-wrap">{text || reference.source_text || "此位置没有可读文字。"}</pre>}
   </section>;
