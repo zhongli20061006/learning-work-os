@@ -135,8 +135,7 @@ export function SpaceCreationPanel({
   return (
     <Panel title="在此 Space 创建内容" className="project-structure-form-area">
       <p className="fine-print">
-        创建不自动启动 AI 或执行器。任务仍可在独立 Work 中管理，材料只关联当前
-        Space，Session 保留此 Space 来源。
+        创建内容不会自动调用 AI 或运行任务。任务仍可在 Work 中管理，材料只关联当前空间，讨论会保留来源。
       </p>
       {error && (
         <div role="alert" className="alert error">
@@ -144,7 +143,7 @@ export function SpaceCreationPanel({
         </div>
       )}
       {space.status !== "active" ? (
-        <p className="muted">此 Space 已归档，不能新建内容。</p>
+        <p className="muted">此空间已归档，不能新建内容。</p>
       ) : (
         <>
           <form

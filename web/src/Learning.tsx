@@ -400,9 +400,9 @@ export function LearningHome({
   recentLearning?: ReactNode;
 } & Parameters<typeof IndependentLearning>[0]) {
   return (
-    <>
+    <div className="learning-home">
       <PageIntro eyebrow="LEARNING / 学习" title="从一个问题开始学习">
-        创建想学习的内容，或继续最近打开的学习。项目与 Space 可以帮助组织长期目标。
+        可以直接开始学习，或继续最近打开的内容。长期目标可按项目和空间整理。
       </PageIntro>
       {recentLearning}
       <IndependentLearning {...learningProps} />
@@ -416,6 +416,7 @@ export function LearningHome({
             {projects.map((project) => (
               <button
                 key={project.id}
+                aria-pressed={selectedProjectId === project.id}
                 className={`record-button ${selectedProjectId === project.id ? "active" : ""}`}
                 onClick={() => onSelectProject(project.id)}
               >
@@ -440,7 +441,7 @@ export function LearningHome({
         </div>
       </Panel>
       </details>
-    </>
+    </div>
   );
 }
 

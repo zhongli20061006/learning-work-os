@@ -3101,3 +3101,14 @@ td small {
   .work-home .intro-actions button { width: 100%; }
   .work-home .form-actions { gap: 8px; }
 }
+
+.explore-home > .panel { max-width: 780px; }
+.explore-home .field { min-width: 0; }
+.explore-home select { text-overflow: ellipsis; }
+:is(.explore-home, .learning-home) .record-button { padding: 12px; gap: 10px; }
+:is(.explore-home, .learning-home) .record-button > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+:is(.explore-home, .learning-home) .record-button .tiny { flex: none; }
+.recent-learning .record-list { max-height: 18rem; overflow: auto; }
+.recent-learning .record-button:focus-visible { outline-offset: -3px; }
+.project-grid :is(h2, p, button), .structure-details dd, .project-heading h2 { overflow-wrap: anywhere; }
+.project-grid button { max-width: 100%; white-space: normal; }

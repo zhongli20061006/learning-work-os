@@ -145,3 +145,65 @@ test("F1 history restores the exact node Tutor and preserves logical parents aft
     expect(writes).toEqual([]);
   } finally { await api.dispose(); }
 });
+
+test("4.2 Explore 按项目和阅读能力显示入口，选择之前不打开空间", async ({page, request}) => {
+  await page.setViewportSize({width:390,height:844});
+  const a = await projectFixture(request, "未开启阅读的项目");
+  const b = await projectFixture(request, "阅读资料项目");
+  const target = b.spaces.find(s => s.capabilities.includes("reading"))!;
+  try {
+    const writes = observeWrites(page);
+    await page.route("**/api/v1/projects", route => route.fulfill({json:[a.project,b.project]}));
+    await page.route(`**/projects/${a.project.id}/overview`, async route => {
+      const result = await route.fetch();
+      const data = await result.json();
+      await route.fulfill({json:{...data,spaces:data.spaces.map((s: {id:string},i: number) =>
+        i ? {...s,lifecycle_state:"archived"} : {...s,capabilities:["work"]})}});
+    });
+    await openRoute(page, {view:"explore"});
+    const main = page.getByRole("main");
+    const pick = main.getByLabel("探索项目");
+    await expect(pick).toHaveValue("");
+    await expect(main).not.toContainText("先创建项目");
+    await pick.selectOption(a.project.id);
+    const manage = main.getByRole("button",{name:"管理项目空间"});
+    await expect(manage).toBeVisible();
+    await expect(main.getByRole("button",{name:/进入阅读：/})).toHaveCount(0);
+    await manage.click();
+    await expect(main.getByRole("heading",{name:"项目空间",exact:true})).toBeVisible();
+    await expect(main).not.toContainText("Project Space");
+    await page.goBack();
+    await expect(pick).toHaveValue(a.project.id);
+    await pick.selectOption(b.project.id);
+    const read = main.getByRole("button",{name:"进入阅读：" + target.name,exact:true});
+    await expect(read).toBeVisible();
+    await expect(manage).toHaveCount(0);
+    await expect(main).not.toContainText("先创建项目");
+    expect(new URL(page.url()).searchParams.get("space")).toBeNull();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await read.click();
+    await expect(page).toHaveURL(new RegExp("space=" + target.id));
+    expect(new URL(page.url()).searchParams.get("project")).toBe(b.project.id);
+    expect(writes).toEqual([]);
+  } finally {
+    await request.delete("/api/v1/projects/" + a.project.id);
+    await request.delete("/api/v1/projects/" + b.project.id);
+  }
+});
+
+test("4.2 Explore 读取失败、重试和确无项目分开显示", async ({page}) => {
+  let fail = true;
+  await page.route("**/api/v1/projects", route => fail
+    ? route.fulfill({status:503,json:{detail:"项目读取失败"}}) : route.fulfill({json:[]}));
+  await openRoute(page, {view:"explore"});
+  const main = page.getByRole("main");
+  const create = main.getByRole("button",{name:"新建项目",exact:true});
+  await expect(main.getByRole("heading",{name:"暂时无法读取项目"})).toBeVisible();
+  await expect(create).toHaveCount(0);
+  fail = false;
+  await main.getByRole("button",{name:"重试读取"}).click();
+  await expect(create).toBeVisible();
+  await expect(main.getByLabel("探索项目")).toHaveCount(0);
+  await create.click();
+  await expect(page.getByRole("dialog",{name:"新建项目"})).toBeVisible();
+});

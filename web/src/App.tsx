@@ -41,7 +41,8 @@ export default function App() {
   const { route, addressError, go } = usePageNavigation(navigationGuard);
   const routeRef = useRef(route);
   routeRef.current = route;
-  const [projects, setProjects] = useState<Project[]>([]);
+  const [projectList, setProjects] = useState<Project[]>();
+  const projects = projectList ?? [];
   const [projectChoice, setProjectChoice] = useState(
     () => localStorage.getItem("learning-os-project") || "",
   );
@@ -335,7 +336,8 @@ export default function App() {
       setRuntime(runtimeStatus);
       if (projectRef.current !== requestedProjectId) return;
       const selected =
-        list.find((item) => item.id === projectRef.current) || (!routeRef.current.project ? list[0] : undefined);
+        list.find((item) => item.id === projectRef.current) ||
+        (!routeRef.current.project && viewRef.current !== "explore" ? list[0] : undefined);
       if (!selected) {
         if (routeRef.current.project) throw new Error("项目不存在或不可用。");
         projectRef.current = "";
@@ -568,6 +570,14 @@ export default function App() {
     ? {view: "projects", project: route.fromProject, space: route.fromSpace}
     : {view};
 
+  const reloadProjects = () => {
+    setError("");
+    setLoading(true);
+    refresh()
+      .catch((failure) => setError(humanError(failure)))
+      .finally(() => setLoading(false));
+  };
+
   let content;
   if (view === "settings") {
     content = <SettingsView action={action} busy={busy} onNavigate={(target) => { go(target); }}
@@ -683,9 +693,10 @@ export default function App() {
     );
   } else if (view === "explore") {
     content = (
-      <PageIntro eyebrow="EXPLORE / 探索" title="从已有材料出发">
-        先创建项目，再选择一个启用了阅读能力的 Space。
-      </PageIntro>
+      <ExploreHome projects={projectList} projectId={projectId} ready={Boolean(currentOverview)}
+        spaces={eligibleSpaces} loading={loading} retry={reloadProjects}
+        create={beginCreation} select={setProjectId} manage={() => go({view:"projects", project:projectId})}
+        open={space => go({view:"explore", project:projectId, space})} />
     );
   } else {
     content = (
@@ -787,7 +798,7 @@ export default function App() {
         // Conservatively protect the remaining forms, including modal creation forms.
         const target = event.target as HTMLElement;
         if (target.closest(".domain-workspace") || target.closest(".sidebar")) return;
-        if (target.closest(".history-search")) return;
+        if (target.closest(".history-search") || target.matches("select[data-explore-project]")) return;
         if (target.closest(".lifecycle-management")) return;
         if (independentEntry && !creating) return;
         if (target.matches("input, textarea, select")) {
@@ -883,6 +894,7 @@ export default function App() {
                 setProjectId(event.target.value);
               }}
             >
+              {!projectId && projects.length > 0 && <option value="" disabled>请选择项目</option>}
               {!projects.length && !loading && (
                 <option value="">还没有项目</option>
               )}
@@ -1005,11 +1017,7 @@ export default function App() {
                 return;
               }
               if (view === "projects") setProjectsRefresh((value) => value + 1);
-              setError("");
-              setLoading(true);
-              refresh()
-                .catch((failure) => setError(humanError(failure)))
-                .finally(() => setLoading(false));
+              reloadProjects();
             }}
             disabled={!independentEntry && (busy || loading)}
           >
@@ -1097,6 +1105,56 @@ export default function App() {
       )}
     </div>
   );
+}
+
+function ExploreHome({projects, projectId, ready, spaces, loading, retry, create, select, manage, open}: {
+  projects?: Project[];
+  projectId: string;
+  ready: boolean;
+  spaces: Space[];
+  loading: boolean;
+  retry: () => void;
+  create: () => void;
+  select: (id: string) => void;
+  manage: () => void;
+  open: (id: string) => void;
+}) {
+  if (loading) return <p role="status">正在读取项目和阅读空间…</p>;
+  if (!projects || (projectId && !ready)) return (
+    <PageIntro eyebrow="EXPLORE / 探索" title="暂时无法读取项目"
+      actions={<button onClick={retry}>重试读取</button>}>
+      请重试，或从项目列表检查项目和空间是否可用。
+    </PageIntro>
+  );
+  if (!projects.length) return (
+    <PageIntro eyebrow="EXPLORE / 探索" title="从已有材料出发"
+      actions={<button className="primary" onClick={create}>新建项目</button>}>
+      创建第一个项目后，就可以在阅读空间里整理资料、标注和讨论。
+    </PageIntro>
+  );
+  return <section className="explore-home">
+    <PageIntro eyebrow="EXPLORE / 探索" title="从已有材料出发">
+      选择资料所在的项目和阅读空间，继续阅读或讨论。
+    </PageIntro>
+    <Panel title={!projectId ? "选择项目" : spaces.length ? "选择阅读空间" : "此项目暂无可用的阅读空间"}>
+      <Field label="探索项目">
+        <select data-explore-project value={projectId} onChange={event => select(event.target.value)}>
+          <option value="" disabled>请选择项目</option>
+          {projects.map(project => <option key={project.id} value={project.id}>{project.title}</option>)}
+        </select>
+      </Field>
+      {projectId && (spaces.length ? <div className="record-list">
+        {spaces.map(space => <button key={space.id} className="record-button"
+          aria-label={`进入阅读：${space.name}`} onClick={() => open(space.id)}>
+          <span>{space.name}<small>{space.capabilities.map(capabilityLabel).join(" · ")}</small></span>
+          <span className="tiny">进入阅读</span>
+        </button>)}
+      </div> : <>
+        <p className="muted">可以切换项目，或在项目结构中管理启用阅读的空间。</p>
+        <div className="row-actions"><button onClick={manage}>管理项目空间</button></div>
+      </>)}
+    </Panel>
+  </section>;
 }
 
 function CreateProject({
@@ -1370,8 +1428,8 @@ function Projects({
         {selectedSpace
           ? `${selectedProject?.title} / ${selectedSpace.name}`
           : selectedProject
-            ? selectedProject.goal || "查看并管理此项目下的 Space。"
-            : "项目用于组织复杂目标；Learning 与 Work 也可以独立使用。"}
+            ? selectedProject.goal || "查看并管理此项目下的空间。"
+            : "项目用于组织长期目标。学习和工作也可以独立进行。"}
       </PageIntro>
       {spacesError && (
         <div className="alert error" role="alert">
@@ -1420,7 +1478,7 @@ function Projects({
       )}
       {selectedProject && !selectedSpaceId && (
         <Panel
-          title="Project Space"
+          title="项目空间"
           actions={
             <button
               className="quiet"
@@ -1433,7 +1491,7 @@ function Projects({
         >
           {loadingSpaces ? (
             <div className="loading" role="status">
-              正在读取 Space…
+              正在读取空间…
             </div>
           ) : currentSpaces.length ? (
             <div className="project-grid">
@@ -1444,8 +1502,8 @@ function Projects({
                     {space.lifecycle_state && space.lifecycle_state !== "active" && <span>{space.lifecycle_state === "archived" ? "已归档" : "已标记删除"}</span>}
                     <span>
                       {space.preset === "custom"
-                        ? "自定义 Space"
-                        : "Project Space"}
+                        ? "自定义空间"
+                        : "项目空间"}
                     </span>
                   </div>
                   <h2>{space.name}</h2>
@@ -1472,11 +1530,11 @@ function Projects({
         </Panel>
       )}
       {spaceContextPending && (
-        <p role="status">正在验证当前 Project 与 Space…</p>
+        <p role="status">正在核对项目和空间…</p>
       )}
       {spaceContextMissing && (
         <div role="alert" className="alert error">
-          当前 Space 不属于此 Project，或已不可用。请从项目结构重新选择。
+          当前空间不属于此项目或已不可用，请从项目结构重新选择。
         </div>
       )}
       {selectedSpace && (

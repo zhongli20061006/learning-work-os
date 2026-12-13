@@ -124,13 +124,13 @@ export function RecentLearning({ onOpen }: { onOpen: (route: PageRoute) => void 
     return () => { current = false; window.clearTimeout(deadline); controller.abort(); };
   }, [source]);
   const ready = resolved?.source === source;
-  return <Panel title="继续最近学习">
+  return <Panel className="recent-learning" title="继续最近学习">
     {!ready ? <p role="status">正在读取最近学习…</p> : <>
       {!resolved.hadRecords && <p className="muted">尚无最近打开记录；下方学习列表按最近更新排列</p>}
       {!!resolved.entries.length && <div className="record-list">
         {resolved.entries.map((entry) => <button className="record-button" key={pageAddress(entry.route)}
           aria-label={`继续最近 ${entry.title}`} onClick={() => onOpen(entry.route)}>
-          <span>{entry.title}<small>最近打开：{time(entry.openedAt)}</small></span>
+          <span>{entry.title}<small>{time(entry.openedAt)} 打开</small></span>
           <span className="tiny">继续学习</span>
         </button>)}
       </div>}
