@@ -833,7 +833,7 @@ fieldset {
 }
 .structure-details dt {
   color: var(--muted);
-  font-size: 10px;
+  font-size: var(--font-meta);
   margin-bottom: 6px;
 }
 .structure-details dd {
@@ -852,7 +852,7 @@ fieldset {
 }
 .space-capabilities legend {
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--font-label);
   font-weight: 600;
   padding: 0 5px;
 }
@@ -1550,7 +1550,7 @@ fieldset {
   color: var(--warning);
 }
 .runtime-summary p {
-  font-size: 10px;
+  font-size: var(--font-label);
   line-height: 1.8;
   color: var(--warning);
   margin: 8px 0 0;
@@ -1565,7 +1565,7 @@ fieldset {
 }
 .budget-values {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(auto-fit, minmax(min(135px, 100%), 1fr));
   gap: 16px;
   margin: 22px 0;
 }
@@ -1581,14 +1581,18 @@ fieldset {
   color: var(--muted);
 }
 .budget-values span {
-  font-size: 9px;
+  font-size: var(--font-meta);
   color: var(--muted);
 }
 .usage-totals {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(min(140px, 100%), 1fr));
   gap: 20px;
   padding: 10px 0 30px;
+}
+.usage-totals > div, .budget-values > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .usage-totals > div {
   display: flex;
@@ -1596,7 +1600,7 @@ fieldset {
   gap: 8px;
 }
 .usage-totals span {
-  font-size: 10px;
+  font-size: var(--font-meta);
   color: var(--muted);
 }
 .usage-totals strong {
@@ -1961,10 +1965,6 @@ td small {
   }
   .settings-layout .stack .panel {
     margin-bottom: 0;
-  }
-  .usage-totals {
-    grid-template-columns: 1fr 1fr;
-    gap: 25px;
   }
   .inline-form {
     flex-wrap: wrap;
@@ -2901,7 +2901,7 @@ td small {
 .history-result.selected { box-shadow: inset 3px 0 var(--accent); }
 .history-result-heading { display: flex; align-items: center; justify-content: space-between; gap: 0.65rem; }
 .history-result > strong { overflow-wrap: anywhere; }
-.history-result time { color: var(--muted); font-size: 0.85rem; }
+.history-result time { color: var(--muted); font-size: var(--font-meta); }
 .history-detail { position: sticky; top: 1rem; min-width: 0; padding: 1rem; border: 1px solid var(--line); border-radius: 0.8rem; background: var(--surface-raised); }
 .history-detail h3 { margin: 0.35rem 0 1rem; overflow-wrap: anywhere; }
 .history-detail-list { display: grid; gap: 0.75rem; margin: 0 0 1rem; }
@@ -2909,7 +2909,7 @@ td small {
 .history-detail-list dt { color: var(--muted); }
 .history-detail-list dd { margin: 0; overflow-wrap: anywhere; }
 .history-detail > button { margin: 0.35rem 0.5rem 0.35rem 0; }
-.history-record-id { margin: 1rem 0 0; color: var(--muted); font: 0.75rem ui-monospace, monospace; overflow-wrap: anywhere; }
+.history-record-id { margin: 1rem 0 0; color: var(--muted); font: var(--font-meta) ui-monospace, monospace; overflow-wrap: anywhere; }
 .history-pagination { display: flex; justify-content: space-between; gap: 0.75rem; padding: 0.35rem 0; }
 
 @media (max-width: 760px) {
@@ -3112,3 +3112,36 @@ td small {
 .recent-learning .record-button:focus-visible { outline-offset: -3px; }
 .project-grid :is(h2, p, button), .structure-details dd, .project-heading h2 { overflow-wrap: anywhere; }
 .project-grid button { max-width: 100%; white-space: normal; }
+
+/* Entry pages and management panels share text sizes without changing the reading workspace. */
+:is(.entry-page, .learning-records, .learning-memory) :is(
+  .page-intro p, .project-grid p, .panel .muted, .record-button, .structure-details dd,
+  .learning-overview-heading p, .empty p, input, textarea, select
+) { font-size: var(--font-body); }
+:is(.entry-page, .learning-records, .learning-memory) :is(
+  .intro-actions button, .panel-heading button, .row-actions button, .field > span,
+  .alert > button, .memory-list button, .section-toolbar > button
+) { font-size: var(--font-label); }
+:is(.entry-page, .learning-records, .learning-memory) :is(
+  small, .eyebrow, .card-meta, .tiny, .badge, .tag-list span, .field > small
+) { font-size: var(--font-meta); }
+:is(.entry-page, .learning-records, .learning-memory) .fine-print {
+  font-size: var(--font-meta) !important;
+}
+.entry-page .breadcrumbs,
+main:has(.learning-records, .learning-memory) .breadcrumbs { font-size: var(--font-meta); }
+.entry-page .page-intro { flex-wrap: wrap; }
+.entry-page .page-intro > * { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.entry-page .intro-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.entry-page .association-row { flex-wrap: wrap; overflow-wrap: anywhere; }
+.learning-memory .memory-row { overflow-wrap: anywhere; }
+.history-result-heading, .history-pagination { flex-wrap: wrap; }
+.workspace:has(> .entry-page, .learning-records, .learning-memory) .topbar :is(.topbar-path, .quiet, .badge) {
+  font-size: var(--font-meta);
+}
+.workspace:has(> .entry-page, .learning-records, .learning-memory) .project-heading h2 {
+  font-size: var(--font-label);
+}
+.settings-section .table-scroll { max-width: 100%; }
+.settings-section table { font-size: var(--font-label); }
+.settings-section .table-scroll:focus-visible { outline-offset: -2px; }

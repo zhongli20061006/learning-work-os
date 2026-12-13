@@ -73,6 +73,8 @@ export default function App() {
   const independentWork = view === "work" && !workContext;
   const independentEntry = independentLearning || independentWork;
   const selectedSpaceId = route.space || "";
+  const entryPage = independentEntry || view === "projects" || view === "settings" ||
+    (view === "explore" && !selectedSpaceId);
   const [workHistoryHost, setWorkHistoryHost] = useState<HTMLDivElement | null>(null);
   const originSession = route.session && route.project && route.space
     ? { projectId: route.project, spaceId: route.space, sessionId: route.session } : undefined;
@@ -1024,7 +1026,7 @@ export default function App() {
             刷新
           </button>
         </header>
-        <main id="main-content" tabIndex={-1}>
+        <main id="main-content" className={entryPage ? "entry-page" : undefined} tabIndex={-1}>
           {!(view === "learning" && route.node) && <Breadcrumbs items={crumbs} back={back} />}
           {createdProject && <div className="alert" role="status">
             <span>项目已创建，选择工作空间</span>
@@ -1498,8 +1500,11 @@ function Projects({
               {currentSpaces.map((space) => (
                 <Panel className="space-card" key={space.id}>
                   <div className="card-meta">
-                    <Badge status={space.status} />
-                    {space.lifecycle_state && space.lifecycle_state !== "active" && <span>{space.lifecycle_state === "archived" ? "已归档" : "已标记删除"}</span>}
+                    <Badge status={
+                      space.lifecycle_state === "deleted_pending" || space.lifecycle_state === "deleted"
+                        ? "已标记删除"
+                        : space.lifecycle_state === "archived" || space.status === "archived" ? "已归档" : "可用"
+                    } />
                     <span>
                       {space.preset === "custom"
                         ? "自定义空间"
@@ -1512,13 +1517,12 @@ function Projects({
                       ? space.capabilities.map(capabilityLabel).join(" · ")
                       : "未启用能力"}
                   </p>
-                  <button
-                    className="primary"
-                    onClick={() => selectSpace(space.id)}
-                  >
-                    进入 Space {space.name}
-                  </button>
-                  <button onClick={() => setManaging({kind: "space", item: space})}>管理 Space</button>
+                  <div className="row-actions">
+                    <button className="primary" onClick={() => selectSpace(space.id)}>
+                      进入 Space {space.name}
+                    </button>
+                    <button onClick={() => setManaging({kind: "space", item: space})}>管理 Space</button>
+                  </div>
                 </Panel>
               ))}
             </div>

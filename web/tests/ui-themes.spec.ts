@@ -13,6 +13,23 @@ test("默认暖纸基底与兼容色一致", async ({page}) => {
   expect(tokens).toEqual(["#16614F", "#FFFFFF", "#1F201E", "#F2F1EC"]);
 });
 
+async function checkPageText(main: Locator) {
+  const result = await main.evaluate(root => {
+    const small: string[] = [];
+    const header = document.querySelectorAll(".topbar .project-heading h2, .topbar .badge, .topbar .quiet, .topbar-path");
+    const content = root.querySelectorAll("p, small, .eyebrow, .tiny, .badge, .card-meta, .tag-list span, .field > span, .structure-details dt, .budget-values span, .usage-totals span, td, th, time, button");
+    for (const el of [...Array.from(header), ...Array.from(content)]) {
+      if (!el.getClientRects().length || !el.textContent?.trim()) continue;
+      const min = el.matches(".page-intro p, .project-grid p, .learning-overview-heading p") ? 14 : 12;
+      const size = parseFloat(getComputedStyle(el).fontSize);
+      if (size < min) small.push(el.tagName + "." + el.className + " " + size + " " + el.textContent.trim().slice(0, 16));
+    }
+    return {small:[...new Set(small)], overflow:document.documentElement.scrollWidth - innerWidth};
+  });
+  expect.soft(result, "外围页面字号和页面宽度").toEqual({small:[],overflow:0});
+  await expect(main).not.toContainText(/服务端分页前筛选|真实来源|B[234] 资料批次|B3\/B4 读取器|Project Space|独立作用域/);
+}
+
 const palettes = {
   paper: ["#FAF9F6", "#F2F1EC", "#FFFFFF", "#1F201E", "#16614F"],
   "tech-light": ["#F6F8FB", "#F0F3F8", "#FFFFFF", "#182335", "#2563EB"],
@@ -95,6 +112,8 @@ for (const [width, height] of [[1366,768], [1024,768], [390,844]]) {
           await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
           await checkPalette(theme, control);
           await geometry?.();
+          if (["work","learning","projects","explore","records","memory","settings","usage"].includes(name))
+            await checkPageText(page.getByRole("main"));
           if (name === "planner") {
             const send = page.locator(".planner-composer .discussion-send");
             await expect(send).toBeDisabled();
@@ -167,7 +186,22 @@ for (const [width, height] of [[1366,768], [1024,768], [390,844]]) {
       await page.locator(".learning-workspace-entry-popover").screenshot({path: testInfo.outputPath("practice.png")});
 
       await visit({view:"work"});
-      await matrix("work", page.getByRole("button", {name:"进入 Work Space", exact:true}));
+      await matrix("work", page.getByRole("button", {name:"进入 Work Space", exact:true}),
+        () => expectInFrame(page, page.getByRole("button", {name:"新建任务",exact:true})));
+      await visit({view:"learning"});
+      await matrix("learning", page.getByRole("button", {name:"进入学习项目",exact:true}));
+      await visit({view:"projects",project:project.id});
+      await expect(page.getByRole("heading", {name:"项目空间",exact:true})).toBeVisible();
+      await expect(page.locator(".space-card .badge").first()).toHaveText("可用");
+      await matrix("projects", page.getByRole("button", {name:"刷新结构",exact:true}));
+      // Explore home uses the project picker. A project deep link also requires a space.
+      await visit({view:"explore"});
+      const picker = page.getByLabel("探索项目", {exact:true});
+      await picker.selectOption(project.id);
+      await expect(picker).toHaveValue(project.id);
+      await matrix("explore", page.getByRole("button",{name:/^进入阅读：/}).first());
+      await visit({...base,tab:"memory"});
+      await matrix("memory", page.locator(".learning-memory .domain-main-column").getByRole("button",{name:"从本项目选择"}));
 
       const id = "theme-run", time = "2026-12-01T00:00:00Z";
       await page.route("**/api/v1/history?*", route => route.fulfill({json: {
@@ -192,7 +226,33 @@ for (const [width, height] of [[1366,768], [1024,768], [390,844]]) {
 
       // Initialize the isolated provider row before settings and usage load concurrently.
       expect((await request.get("/api/v1/settings")).ok()).toBeTruthy();
+      await page.route("**/api/v1/usage", route => route.fulfill({json:{
+        budget:{used_tokens:12345678,reserved_tokens:23456},totals:{},records:[{
+          id:"usage",created_at:time,model:"example-model-long-name-for-local-table-scroll",
+          purpose:"阅读讨论",status:"完成",input_tokens:12345,cached_tokens:6789,output_tokens:2100,
+          cost:0.123456,price_date:"2026-12-01",
+        }],
+      }}));
       await visit({view:"settings"});
+      const model = page.getByRole("tab", {name:"模型与 API"});
+      await model.click();
+      const usage = page.getByRole("region",{name:"模型用量明细"});
+      await expect(usage).toBeVisible();
+      await expect(page.getByLabel("DeepSeek API Key")).toHaveAttribute("type","password");
+      await matrix("usage", model, async () => {
+        // Closing the mobile drawer returns focus to the top bar on each theme change.
+        await usage.scrollIntoViewIfNeeded();
+        await expectInFrame(page, usage);
+        if (width <= 1024) {
+          const canScroll = await usage.evaluate(el => {
+            el.scrollLeft = el.scrollWidth;
+            const moved = el.scrollLeft > 0;
+            el.scrollLeft = 0;
+            return moved && getComputedStyle(el).overflowX === "auto";
+          });
+          expect(canScroll).toBe(true);
+        }
+      });
       const preferences = page.getByRole("tab", {name:"通用偏好"});
       await preferences.click();
       await matrix("settings", preferences);
