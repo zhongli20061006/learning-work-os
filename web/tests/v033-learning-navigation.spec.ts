@@ -1,5 +1,5 @@
 import { expect, test, type APIRequestContext } from "@playwright/test";
-import { openApp } from "./helpers";
+import { expectInFrame, openApp } from "./helpers";
 
 async function createLearningProject(request: APIRequestContext) {
   const response = await request.post("/api/v1/projects", { data: {
@@ -288,5 +288,40 @@ for (const target of ["map", "records", "session", "memory"]) {
     expect(Object.fromEntries(new URL(page.url()).searchParams)).toEqual(root);
     await page.goForward();
     await check();
+  });
+}
+
+for (const scenario of ["valid", "expired", "empty", "active", "retry"]) {
+  test(`概览主卡 ${scenario} 只提供一个明确下一步`, async ({page, request}) => {
+    await page.setViewportSize({width: 390, height: 844});
+    const {project, space, graph} = await createLearningProject(request);
+    if (scenario === "active") {
+      const version = await (await request.post(`/api/v1/graphs/${graph.id}/versions`, {data: {
+        nodes: [{client_key: "n", title: "向量", objective: "理解向量", knowledge_points: ["方向"]}], edges: [],
+      }})).json();
+      expect((await request.post(`/api/v1/graph-versions/${version.id}/decision`, {data: {
+        decision: "confirm", expected_active_version_id: null,
+      }})).ok()).toBeTruthy();
+    }
+    let reads = 0;
+    const writes: string[] = [];
+    page.on("request", r => {if (["POST","PUT","PATCH"].includes(r.method())) writes.push(r.url());});
+    await page.route(`**/spaces/${space.id}/learning-resume`, async route => {
+      reads++;
+      if (scenario === "retry" && reads === 1) return route.fulfill({status: 503, json: {detail: "稍后再试"}});
+      await route.fulfill({json: {revision: 1, sessions: {}, available: scenario === "valid", title: "向量的投影",
+        target: ["valid","expired"].includes(scenario) ? {kind: "material", material_id: crypto.randomUUID()} : null,
+        reason: scenario === "expired" ? "RESUME_SOURCE_CHANGED" : null}});
+    });
+    await openApp(page, project.id);
+    const card = page.locator(".learning-overview-lead");
+    if (scenario === "retry") await card.getByRole("button", {name: "重试读取"}).click({timeout: 5000});
+    const action = card.locator("button.primary");
+    await expect(action).toHaveText(scenario === "valid" ? "打开上次学习位置" : scenario === "expired" ?
+      "查看学习记录" : scenario === "active" ? "打开学习地图" : "路线共创");
+    if (scenario === "expired") await expect(card).not.toContainText("RESUME_SOURCE_CHANGED");
+    await expectInFrame(page, action, ".learning-overview-lead");
+    expect(reads).toBe(scenario === "retry" ? 2 : 1);
+    expect(writes).toEqual([]);
   });
 }

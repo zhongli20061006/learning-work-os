@@ -1,6 +1,6 @@
 import type { GraphDetail, Practice, Session, Space, SpaceOverview } from "./domainTypes";
 import type { Material, Project } from "./types";
-import { Badge, Empty, Panel, time } from "./ui";
+import { Empty, Panel, time } from "./ui";
 import {LearningResume} from "./learning/LearningResume";
 import type {PageRoute} from "./navigation";
 
@@ -18,7 +18,6 @@ export function LearningOverview({
   onOpenMap,
   onStartPlanning,
   onOpenRecords,
-  onOpenMemory,
   onContinueSession,
   onOpenMaterial,
   onOpenLibrary,
@@ -32,12 +31,11 @@ export function LearningOverview({
   onOpenMap: () => void;
   onStartPlanning: () => void;
   onOpenRecords: () => void;
-  onOpenMemory: () => void;
   onContinueSession: (sessionId: string) => void;
   onOpenMaterial: (material: Material, path?: string) => void;
   onOpenLibrary: () => void;
   onOpenPractice: (practice?: Practice) => void;
-  onResume?: (route: PageRoute) => void;
+  onResume: (route: PageRoute) => void;
 }) {
   const active = graph?.active_version;
   const recent = [...(spaceData?.sessions || [])]
@@ -49,32 +47,16 @@ export function LearningOverview({
   return <section className="learning-overview" aria-labelledby="learning-overview-title">
     <header className="learning-overview-heading">
       <div>
-        <span className="eyebrow">LEARNING / {space.name}</span>
         <h1 id="learning-overview-title">学习概览</h1>
-        <p>{project.goal || "从当前已启用路线继续，或打开真实学习记录。"}</p>
-      </div>
-      <div className="row-actions">
-        <button type="button" className="primary" onClick={onOpenMap}>打开学习地图</button>
-        <button type="button" onClick={onOpenRecords}>查看学习记录</button>
+        <p>{project.goal || space.name}</p>
       </div>
     </header>
-
     <div className="learning-overview-grid">
-      {onResume && <LearningResume projectId={project.id} spaceId={space.id} onOpen={onResume} />}
-      <Panel title="当前学习路线">
-        {active ? <>
-          <div className="row-between"><strong>{graph?.graph.goal || "已启用路线"}</strong><Badge status="confirmed" /></div>
-          <p className="fine-print">地图版本 {active.version} · {active.nodes.length} 个节点 · {active.edges.length} 条关系</p>
-          <p>{active.nodes.slice(0, 3).map(node => node.title).join("、") || "此版本还没有节点。"}</p>
-          <div className="row-actions">
-            <button type="button" onClick={onOpenMap}>继续当前路线</button>
-            <button type="button" onClick={onStartPlanning}>{active ? "调整路线" : "路线共创"}</button>
-          </div>
-        </> : <>
-          <Empty title="还没有已启用路线">打开学习地图，或主动进入路线共创后确认一份候选。</Empty>
-          <div className="row-actions"><button type="button" className="primary" onClick={onStartPlanning}>路线共创</button></div>
-        </>}
-      </Panel>
+      <section className="learning-overview-lead" aria-label="下一步">
+        <LearningResume projectId={project.id} spaceId={space.id} onOpen={onResume}
+          next={{loading: !graph, onMap: onOpenMap, onPlan: onStartPlanning, onRecords: onOpenRecords,
+            route: active ? {version: active.version, goal: graph?.graph.goal || "", count: active.nodes.length} : undefined}} />
+      </section>
 
       <Panel title="继续最近学习">
         {recent.length ? <div className="record-list">
@@ -83,7 +65,8 @@ export function LearningOverview({
             <span>{session.title || "历史讨论"}<small>{sessionLabel(session)} · {time(session.updated_at)}</small></span>
             <span className="tiny">查看原会话</span>
           </button>)}
-        </div> : <Empty title="尚无真实会话">首次开始讨论或练习后，这里才会出现可恢复来源。</Empty>}
+        </div> : <Empty title="还没有讨论">开始讨论后，可以在这里继续。</Empty>}
+        <div className="row-actions"><button onClick={onOpenRecords}>进入学习记录</button></div>
       </Panel>
 
       <Panel title="资料工作区">
@@ -111,19 +94,10 @@ export function LearningOverview({
             <span>{practice.title}<small>{practice.type || "练习"}</small></span>
             <span className="tiny">打开练习</span>
           </button>)}
-        </div> : <Empty title="尚无练习">练习作为独立可寻址工作区，不会因导航入口减少而消失。</Empty>}
+        </div> : <Empty title="尚无练习">可以在学习节点生成练习，或进入练习工作区。</Empty>}
         <div className="row-actions"><button type="button" onClick={() => onOpenPractice()}>打开练习工作区</button></div>
       </Panel>
 
-      <Panel title="记录与记忆职责">
-        <p><strong>学习记录</strong>承接真实活动、会话、练习结果与来源恢复。</p>
-        <p><strong>记忆管理</strong>独立承接待确认候选、项目与个人长期记忆及其作用域。</p>
-        <div className="row-actions">
-          <button type="button" onClick={onOpenRecords}>进入学习记录</button>
-          <button type="button" onClick={onOpenMemory}>进入记忆管理</button>
-        </div>
-        <p className="fine-print">概览不自动恢复暂停会话，不后台生成摘要，也不会仅因打开页面调用模型。</p>
-      </Panel>
     </div>
   </section>;
 }

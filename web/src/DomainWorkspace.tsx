@@ -1691,7 +1691,6 @@ export function DomainWorkspace({
           onOpenMap={() => selectTab("map")}
           onStartPlanning={() => selectTab("planning")}
           onOpenRecords={() => selectTab("records")}
-          onOpenMemory={() => selectTab("memory")}
           onContinueSession={(sessionId) => void loadSession(sessionId, false)}
           onOpenMaterial={openMaterial}
           onOpenLibrary={() => selectTab("resources")}
