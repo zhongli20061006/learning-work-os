@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { controlledApi } from "./helpers";
+import { controlledApi, expectInFrame } from "./helpers";
 
 async function mapFixture(withEdges: boolean, count = 4) {
   const api = await controlledApi();
@@ -87,3 +87,26 @@ test("V2 a narrow map with many unconnected long titles has no fabricated edges 
     expect(await (await api.get(`/api/v1/spaces/${space.id}/sessions`)).json()).toEqual([]);
   } finally { await api.delete(`/api/v1/projects/${project.id}`); await api.dispose(); }
 });
+
+for (const [width,height] of [[1366,768], [1024,768], [390,844]]) {
+  test(`地图首屏 ${width} 真实节点可操作`, async ({page}) => {
+    const f = await mapFixture(true, 3);
+    try {
+      await page.setViewportSize({width,height});
+      await page.goto(f.url);
+      const boxes = page.locator("[data-map-node] > rect");
+      await expect(boxes).toHaveCount(3);
+      await page.evaluate(() => document.fonts.ready);
+      expect(await page.evaluate(() => scrollY)).toBe(0);
+      for (let i = 0; i < (width === 390 ? 1 : 3); i++)
+        await expectInFrame(page, boxes.nth(i), ".learning-map-canvas");
+      const viewport = page.locator("[data-map-viewport]");
+      await page.getByRole("button", {name: "放大地图"}).click();
+      const transform = await viewport.getAttribute("transform");
+      await page.reload();
+      await expect(viewport).toHaveAttribute("transform", transform!);
+      await page.getByRole("button", {name: "列表", exact: true}).click();
+      await expect(page.locator(".learning-map-list li")).toHaveCount(3);
+    } finally {await f.api.dispose();}
+  });
+}

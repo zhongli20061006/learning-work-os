@@ -1,4 +1,5 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useAvailableHeight } from "./useAvailableHeight";
+import { useCallback, useLayoutEffect, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent, PointerEvent } from "react";
 import { masteryLabels } from "./domainTypes";
 import type { GraphNode, GraphVersion } from "./domainTypes";
@@ -46,7 +47,13 @@ function VersionMap({ version, onOpenNode, currentNodeId, onSelectNode }: Learni
   const [ready, setReady] = useState(Boolean(saved));
   const [openError, setOpenError] = useState("");
   const [opening, setOpening] = useState(false);
+  const manual = useRef(Boolean(saved));
+  const measure = useAvailableHeight();
   const host = useRef<HTMLDivElement>(null);
+  const attachCanvas = useCallback((element: HTMLDivElement | null) => {
+    host.current = element;
+    return measure(element);
+  }, [measure]);
   const drag = useRef<{ pointerId: number; x: number; y: number; original: Viewport } | null>(null);
   const markerId = `map-arrow-${useId().replace(/:/g, "")}`;
   const helpId = `${markerId}-help`;
@@ -62,21 +69,34 @@ function VersionMap({ version, onOpenNode, currentNodeId, onSelectNode }: Learni
     const scale = clampScale(Math.min((width - 32) / layout.width, (height - 32) / layout.height, 1));
     return { x: (width - layout.width * scale) / 2, y: (height - layout.height * scale) / 2, scale };
   };
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = host.current;
-    if (!element) return;
-    const observer = new ResizeObserver(entries => {
-      const width = Math.max(160, entries[0].contentRect.width);
-      const height = Math.max(260, entries[0].contentRect.height);
-      setSize({ width, height });
-      // A fresh viewport fits once. Returning to this exact version restores it.
-      if (!ready) { if (!saved) setView(fitView(width, height)); setReady(true); }
-    });
+    if (!element || !layout) return;
+    const resize = () => {
+      const width = Math.max(160, element.clientWidth);
+      const height = Math.max(260, element.clientHeight);
+      setSize({width, height});
+      if (!manual.current) {
+        const fit = fitView(width, height);
+        const first = layout.nodes[0];
+        if (first && width < 500 && fit.scale < .82) {
+          // Keep one readable target on phones. Explicit fit still shows the entire map.
+          const scale = Math.min(1, (width - 24) / first.width);
+          setView({x: width / 2 - (first.x + first.width / 2) * scale,
+            y: height / 2 - (first.y + first.height / 2) * scale, scale});
+        } else setView(fit);
+      }
+      setReady(true);
+    };
+    resize();
+    const observer = new ResizeObserver(resize);
     observer.observe(element);
     return () => observer.disconnect();
-    // Geometry is immutable for this version; avoid resetting user zoom during drags.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [layout, mode, ready, saved]);
+  }, [layout, mode]);
+  const resetView = () => {
+    manual.current = true;
+    setView(fitView(size.width, size.height));
+  };
   useEffect(() => {
     if (!ready) return;
     const key = preferenceKey(version.id);
@@ -86,6 +106,7 @@ function VersionMap({ version, onOpenNode, currentNodeId, onSelectNode }: Learni
 
   function select(node: GraphNode) { setSelectedId(node.node_id); onSelectNode?.(node.node_id); }
   function zoom(factor: number) {
+    manual.current = true;
     setView(previous => {
       const scale = clampScale(previous.scale * factor);
       const ratio = scale / previous.scale;
@@ -95,6 +116,7 @@ function VersionMap({ version, onOpenNode, currentNodeId, onSelectNode }: Learni
   function locate() {
     const node = layout?.nodes.find(item => item.node.node_id === locatedId);
     if (!node) return;
+    manual.current = true;
     select(node.node);
     const scale = Math.max(0.8, Math.min(view.scale, 1.3));
     setView({ x: size.width / 2 - (node.x + node.width / 2) * scale, y: size.height / 2 - (node.y + node.height / 2) * scale, scale });
@@ -110,11 +132,12 @@ function VersionMap({ version, onOpenNode, currentNodeId, onSelectNode }: Learni
     if (event.target !== event.currentTarget) return;
     const shifts: Record<string, [number, number]> = { ArrowLeft: [48, 0], ArrowRight: [-48, 0], ArrowUp: [0, 48], ArrowDown: [0, -48] };
     if (shifts[event.key]) {
+      manual.current = true;
       event.preventDefault(); const [x, y] = shifts[event.key];
       setView(previous => ({ ...previous, x: previous.x + x, y: previous.y + y }));
     } else if (event.key === "+" || event.key === "=") { event.preventDefault(); zoom(1.25); }
     else if (event.key === "-") { event.preventDefault(); zoom(0.8); }
-    else if (event.key === "0" || event.key === "Home") { event.preventDefault(); setView(fitView(size.width, size.height)); }
+    else if (event.key === "0" || event.key === "Home") { event.preventDefault(); resetView(); }
   }
   function pointerStart(event: PointerEvent<SVGSVGElement>) {
     if (event.button !== 0 || (event.target as Element).closest("[data-map-node]")) return;
@@ -125,12 +148,13 @@ function VersionMap({ version, onOpenNode, currentNodeId, onSelectNode }: Learni
   function pointerMove(event: PointerEvent<SVGSVGElement>) {
     const start = drag.current;
     if (!start || start.pointerId !== event.pointerId) return;
+    manual.current = true;
     setView({ ...start.original, x: start.original.x + event.clientX - start.x, y: start.original.y + event.clientY - start.y });
   }
 
   return <section className="learning-map" data-testid="learning-map" aria-label={`学习地图，版本 ${version.version}`}>
     <div className="learning-map-toolbar">
-      <div className="learning-map-summary"><strong>地图总览</strong><span>版本 {version.version} · {version.nodes.length} 个节点 · {version.edges.length} 条关系</span></div>
+      <div className="learning-map-summary"><span>版本 {version.version} · {version.nodes.length} 个节点 · {version.edges.length} 条关系</span></div>
       <div className="learning-map-mode" aria-label="地图展示方式">
         <button type="button" aria-pressed={mode === "map"} onClick={() => setMode("map")}>总览</button>
         <button type="button" aria-pressed={mode === "list"} onClick={() => setMode("list")}>列表</button>
@@ -139,14 +163,14 @@ function VersionMap({ version, onOpenNode, currentNodeId, onSelectNode }: Learni
     {!version.nodes.length ? <p className="learning-map-empty">此版本没有节点。</p> : <>
       {mode === "map" && <>
         <div className="learning-map-controls" role="group" aria-label="地图视图控制">
-          <button type="button" onClick={() => setView(fitView(size.width, size.height))} disabled={!layout}>适应全图</button>
+          <button type="button" onClick={resetView} disabled={!layout}>适应全图</button>
           <button type="button" aria-label="缩小地图" onClick={() => zoom(0.8)} disabled={!layout}>−</button>
           <output aria-label="地图缩放比例">{Math.round(view.scale * 100)}%</output>
           <button type="button" aria-label="放大地图" onClick={() => zoom(1.25)} disabled={!layout}>＋</button>
           <button type="button" onClick={locate} disabled={!layout || !locatedId}>定位当前节点</button>
         </div>
         {projection.error && <p role="alert">{projection.error}<button type="button" onClick={() => setMode("list")}>使用列表</button></p>}
-        {layout && <div className="learning-map-canvas" ref={host}>
+        {layout && <div className="learning-map-canvas" ref={attachCanvas}>
           <svg width="100%" height="100%" viewBox={`0 0 ${size.width} ${size.height}`} tabIndex={0} role="application" aria-label="学习地图画布" aria-describedby={helpId} onKeyDown={keyboard} onPointerDown={pointerStart} onPointerMove={pointerMove} onPointerUp={() => { drag.current = null; }} onPointerCancel={() => { drag.current = null; }} onLostPointerCapture={() => { drag.current = null; }}>
             <defs><marker id={markerId} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="currentColor" /></marker></defs>
             <g data-map-viewport="" transform={`translate(${view.x} ${view.y}) scale(${view.scale})`}>

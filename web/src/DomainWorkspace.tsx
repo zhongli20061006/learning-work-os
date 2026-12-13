@@ -1759,11 +1759,14 @@ export function DomainWorkspace({
       )}
 
       {tab === "map" && learningEnabled && !nodeLearning && !planningMode && (
-        <div className="domain-columns">
+        <div className="learning-map-page">
           <div className="domain-main-column">
-            <Panel
+            <Panel className="map-panel"
               title="学习目标与能力地图"
-              actions={
+              actions={<div className="map-actions">
+                <button className="primary" onClick={() => selectTab("planning")}>{activeVersion ? "调整这份地图" : "路线共创"}</button>
+                {readingEnabled && <button onClick={() => selectTab("resources")}>资料工作区</button>}
+                <button onClick={() => selectTab("practice")}>练习工作区</button>
                 <button
                   className="quiet"
                   onClick={() =>
@@ -1776,13 +1779,8 @@ export function DomainWorkspace({
                 >
                   刷新
                 </button>
-              }
+              </div>}
             >
-              <div className="row-actions">
-                <button className="primary" onClick={() => selectTab("planning")}>{activeVersion ? "调整这份地图" : "路线共创"}</button>
-                {readingEnabled && <button onClick={() => selectTab("resources")}>资料工作区</button>}
-                <button onClick={() => selectTab("practice")}>练习工作区</button>
-              </div>
               {activeVersion && <LearningMap version={activeVersion} onOpenNode={(node, versionId) => {
                 const version = graph?.versions.find(item => item.id === versionId);
                 if (version) return openNodeLearning(version, node);
