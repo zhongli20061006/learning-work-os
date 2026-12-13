@@ -1,4 +1,4 @@
-﻿import { expect, test, type APIRequestContext } from "@playwright/test";
+import { expect, test, type APIRequestContext } from "@playwright/test";
 import { openApp } from "./helpers";
 
 async function createLearningProject(request: APIRequestContext) {
@@ -213,3 +213,52 @@ test("概览拒绝无效题目地址时保持原页，不推进续学", async ({
     await request.delete(`/api/v1/projects/${project.id}`);
   }
 });
+
+test("2.1 Learning 侧栏只列可进入的学习空间，直达也校验能力", async ({page, request}) => {
+  const {project, space} = await createLearningProject(request);
+  const other = crypto.randomUUID();
+  await page.route(`**/projects/${project.id}/overview`, async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    const copy = data.spaces.find((s: {id: string}) => s.id === space.id);
+    data.spaces.push(
+      {...copy, id: other, name: "只阅读", capabilities: ["reading"]},
+      {...copy, id: crypto.randomUUID(), name: "已归档学习", lifecycle_state: "archived"},
+      {...copy, id: crypto.randomUUID(), name: "只学习", capabilities: ["learning"]},
+    );
+    await route.fulfill({response, json: data});
+  });
+  await openApp(page, project.id);
+  const sidebar = page.getByRole("navigation", {name: "项目 Space"});
+  await expect(sidebar.getByText("只学习")).toBeVisible();
+  await expect(sidebar.getByRole("button")).toHaveCount(2);
+  await page.goto(`/?view=learning&project=${project.id}&space=${other}`);
+  await expect(page.getByText("此 Space 不支持所指定的页面。")).toBeVisible();
+});
+
+for (const entry of ["work", "learning", "projects", "fallback"] as const) {
+  test(`2.1 新建项目保留来源 ${entry}`, async ({page, request}) => {
+    await openApp(page);
+    const view = entry === "fallback" ? "work" : entry;
+    await page.goto("/?view=" + view);
+    if (entry === "fallback") await page.route("**/projects/*/spaces", route => route.fulfill({json: []}));
+    await page.locator("main").getByRole("button", {name: /新建(学习)?项目/}).first().click();
+    const modal = page.getByRole("dialog");
+    await modal.getByLabel("项目名称").fill("来源 " + entry);
+    await modal.getByLabel("学习或工作目标").fill("检查新建后入口");
+    const saved = page.waitForResponse(r => r.url().endsWith("/api/v1/projects") && r.request().method() === "POST");
+    await modal.getByRole("button", {name: "创建项目", exact: true}).click();
+    const project = await (await saved).json();
+    if (entry === "fallback") {
+      await expect(page.getByText("项目已创建，选择工作空间")).toBeVisible();
+      await page.getByRole("button", {name: "查看项目结构", exact: true}).click();
+    }
+    await expect(page).toHaveURL(new RegExp("project=" + project.id));
+    const params = new URL(page.url()).searchParams;
+    expect(params.get("view")).toBe(entry === "fallback" ? "projects" : view);
+    if (entry === "work" || entry === "learning") {
+      const spaces = await (await request.get(`/api/v1/projects/${project.id}/spaces`)).json();
+      expect(spaces.find((s: {id: string}) => s.id === params.get("space")).capabilities).toContain(view);
+    }
+  });
+}

@@ -19,7 +19,7 @@ import { SettingsView } from "./Settings";
 import { LifecycleManagement } from "./LifecycleManagement";
 import { RunTray } from "./RunTray";
 import { immutableRunStatuses } from "./useRunMonitor";
-import { usePageNavigation, type PageRoute, type View } from "./navigation";
+import { canEnter, isEntry, supportsEntry, usePageNavigation, type PageRoute, type View } from "./navigation";
 import { readUiPreferences, setUiPreference } from "./uiPreferences";
 import {
   Badge,
@@ -83,7 +83,20 @@ export default function App() {
     itemId: string;
     message: string;
   } | null>(null);
-  const [creating, setCreating] = useState(false);
+  const [creating, setCreating] = useState<PageRoute>();
+  const [createdProject, setCreatedProject] = useState<string>();
+  const creationEpoch = useRef(0);
+  const beginCreation = () => {
+    if (busy || !navigationGuard.current()) return;
+    creationEpoch.current++;
+    setCreatedProject(undefined);
+    setCreating(route);
+  };
+  useEffect(() => {
+    setCreatedProject(undefined);
+    setCreating(undefined);
+    creationEpoch.current++;
+  }, [route]);
   const [projectsRefresh, setProjectsRefresh] = useState(0);
   const [runId, setRunId] = useState("");
   const [readOnlyRunId, setReadOnlyRunId] = useState("");
@@ -427,29 +440,16 @@ export default function App() {
   const currentOverview =
     overview?.project.id === projectId ? overview : undefined;
   const spaces = currentOverview?.spaces || [];
-  const eligibleSpaces = spaces.filter((space) => {
-    if (
-      originSession?.projectId === projectId &&
-      originSession.spaceId === space.id
-    )
-      return true;
-    if (view === "work") return space.capabilities.includes("work");
-    if (view === "explore") return space.capabilities.includes("reading");
-    return (
-      space.capabilities.includes("learning") ||
-      space.capabilities.includes("reading")
-    );
-  });
-  const selectedSpace =
-    eligibleSpaces.find((space) => space.id === selectedSpaceId);
+  const eligibleSpaces = spaces.filter(space => space.project_id === projectId && isEntry(view) && canEnter(space, view));
+  const selectedSpace = spaces.find(space => space.project_id === projectId && space.id === selectedSpaceId &&
+    isEntry(view) && supportsEntry(space, view));
 
   const enterWorkspace = async (next: View) => {
-    if (!projectId) return;
+    if (!projectId || !isEntry(next)) return;
     try {
       const data = currentOverview || await domainApi.overview(projectId);
-      if (projectRef.current !== data.project.id) return;
-      const target = data.spaces.find((item) => item.status === "active" &&
-        (next === "work" ? item.capabilities.includes("work") : next === "explore" ? item.capabilities.includes("reading") : item.capabilities.includes("learning")));
+      if (projectRef.current !== data.project.id || routeRef.current !== route) return;
+      const target = data.spaces.find(item => item.project_id === projectId && canEnter(item, next));
       if (!target) throw new Error("此项目还没有适用于当前入口的 Space，请从项目结构选择或创建。");
       go({ view: next, project: data.project.id, space: target.id });
     } catch (failure) { setError(humanError(failure)); }
@@ -538,9 +538,9 @@ export default function App() {
         if (route.project) {
           const data = await domainApi.overview(route.project);
           if (route.space) {
-            const target = data.spaces.find((entry) => entry.id === route.space);
+            const target = data.spaces.find(entry => entry.id === route.space && entry.project_id === route.project && data.project.id === route.project);
             if (!target) throw new Error("Space 不属于所指定的项目或已不可用。");
-            if (route.view !== "projects" && !target.capabilities.includes(route.view === "work" ? "work" : route.view === "explore" ? "reading" : "learning"))
+            if (isEntry(route.view) && !supportsEntry(target, route.view))
               throw new Error("此 Space 不支持所指定的页面。");
           } else if (["learning", "work", "explore"].includes(route.view)) throw new Error("页面地址缺少 Space，请从项目结构选择。");
           if (active) setOverview(data);
@@ -584,7 +584,7 @@ export default function App() {
         }}
         openOrigin={openOrigin}
         open={(id) => go({view: "projects", project: id})}
-        create={() => setCreating(true)}
+        create={beginCreation}
         openLearningItem={(id, parent) => go({view: "learning", item: id, fromProject: parent.project, fromSpace: parent.space})}
         openWorkItem={(id, parent) => go({view: "work", item: id, fromProject: parent.project, fromSpace: parent.space})}
       />
@@ -596,7 +596,7 @@ export default function App() {
         loading={loading}
         selectedProjectId={projectId}
         onSelectProject={(id) => setProjectId(id)}
-        onCreateProject={() => setCreating(true)}
+        onCreateProject={beginCreation}
         onEnterProject={() => void enterWorkspace("learning")}
         refreshKey={learningRefresh}
         leaveGuard={learningLeaveGuard}
@@ -617,7 +617,7 @@ export default function App() {
         loading={loading}
         selectedProjectId={projectId}
         onSelectProject={(id) => setProjectId(id)}
-        onCreateProject={() => setCreating(true)}
+        onCreateProject={beginCreation}
         onEnterProject={() => void enterWorkspace("work")}
         refreshKey={workRefresh}
         leaveGuard={workLeaveGuard}
@@ -858,7 +858,7 @@ export default function App() {
               <button
                 className="small-text"
                 aria-label="新建项目"
-                onClick={() => setCreating(true)}
+                onClick={beginCreation}
               >
                 ＋
               </button>
@@ -1003,6 +1003,10 @@ export default function App() {
         </header>
         <main id="main-content" tabIndex={-1}>
           {!(view === "learning" && route.node) && <Breadcrumbs items={crumbs} back={back} />}
+          {createdProject && <div className="alert" role="status">
+            <span>项目已创建，选择工作空间</span>
+            <button onClick={() => go({view: "projects", project: createdProject})}>查看项目结构</button>
+          </div>}
           {routeNotice && route.view === routeNotice.view && route.item === routeNotice.itemId && (
             <div className="alert success" role="status">{routeNotice.message}</div>
           )}
@@ -1046,25 +1050,30 @@ export default function App() {
           busy={busy}
           close={() => {
             editedForm.current = false;
-            setCreating(false);
+            creationEpoch.current++;
+            setCreating(undefined);
           }}
           create={async (title, goal) => {
-            const created = await action(
-              () => api.createProject(title, goal),
-              "项目已创建",
-            );
-            if (created) {
-              editedForm.current = false;
-              setCreating(false);
-              if (viewRef.current === "projects") {
-                go({view: "projects", project: created.id}, false, true);
-              } else {
-                setProjectChoice(created.id);
-                const spaces = await domainApi.spaces(created.id);
-                const target = spaces.find((entry) => entry.capabilities.includes("learning"));
-                if (target) go({view: "learning", project: created.id, space: target.id}, false, true);
-              }
+            const epoch = creationEpoch.current;
+            const current = () => routeRef.current === creating && creationEpoch.current === epoch;
+            const created = await action(() => api.createProject(title, goal), "项目已创建");
+            if (!created || !current()) return;
+            editedForm.current = false;
+            setCreating(undefined);
+            if (creating.view === "projects") {
+              go({view: "projects", project: created.id}, false, true);
+              return;
             }
+            const entry = creating.view === "work" ? "work" : "learning";
+            try {
+              const spaces = await domainApi.spaces(created.id);
+              if (!current()) return;
+              const target = spaces.find(space => space.project_id === created.id && canEnter(space, entry));
+              if (target && go({view: entry, project: created.id, space: target.id}, false, true)) return;
+            } catch {
+              // Creation succeeded. Offer the project itself without repeating the POST.
+            }
+            if (current()) setCreatedProject(created.id);
           }}
         />
       )}

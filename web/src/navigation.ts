@@ -1,4 +1,6 @@
-﻿import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+
+import type { Space } from "./domainTypes";
 
 export type View = "learning" | "work" | "projects" | "explore" | "settings";
 export interface PageRoute {
@@ -20,6 +22,26 @@ export interface PageRoute {
   fromProject?: string;
   fromSpace?: string;
 }
+export type Entry = Extract<View, "learning" | "work" | "explore">;
+const requirement = { learning: "learning", work: "work", explore: "reading" } as const;
+
+export function isEntry(view: View): view is Entry {
+  return view === "learning" || view === "work" || view === "explore";
+}
+
+export function supportsEntry(space: Space, view: Entry): boolean {
+  return space.capabilities.includes(requirement[view]);
+}
+
+export function canEnter(space: Space, view: Entry): boolean {
+  return supportsEntry(space, view) && space.status === "active" &&
+    (space.lifecycle_state == null || space.lifecycle_state === "active");
+}
+
+export function mapHome(project: string, space: string): PageRoute {
+  return {view: "learning", project, space, tab: "map"};
+}
+
 const views = new Set(["learning", "work", "projects", "explore", "settings"]);
 const ids = ["project", "space", "item", "version", "node", "nodeRevision", "session", "practiceSession", "practice", "material", "fromProject", "fromSpace"] as const;
 const tabs = new Set(["overview", "map", "practice", "planning", "resources", "reading", "session", "work", "memory", "records"]);
