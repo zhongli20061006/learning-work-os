@@ -132,3 +132,10 @@
 .page-image-meta p{margin:0 0 4px}
 .page-image-badge{display:inline-flex;align-items:center;gap:6px;padding:4px 8px;border:1px solid var(--line);border-radius:6px;background:var(--surface-2);font-size:.8rem;color:var(--muted);margin-bottom:6px}
 @media(max-width:680px){.page-image-question-body{grid-template-columns:1fr}}
+
+/* Keep the toolbar height stable so fit-to-page does not recreate the text layer. */
+.pdf-reader-toolbar .pdf-tone { white-space: nowrap; min-width: 7em; visibility: hidden; }
+html[data-theme=tech-dark] .pdf-reader-toolbar .pdf-tone { visibility: visible; }
+html[data-theme=tech-dark] .pdf-reader[data-pdf-tone=soft] .pdf-page-content > canvas {
+  filter: var(--pdf-filter);
+}

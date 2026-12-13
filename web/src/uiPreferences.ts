@@ -11,6 +11,7 @@ export interface UiPreferences {
   version: 1;
   navigationCollapsed: boolean;
   theme: Theme;
+  pdfTone: "soft" | "original";
   workDiscussionOpen?: boolean;
 }
 
@@ -18,6 +19,7 @@ const defaults: UiPreferences = {
   version: 1,
   navigationCollapsed: false,
   theme: "paper",
+  pdfTone: "soft",
 };
 
 function readStoredPreferences(): UiPreferences {
@@ -31,6 +33,7 @@ function readStoredPreferences(): UiPreferences {
           return {
             ...defaults,
             theme: isTheme(value.theme) ? value.theme : defaults.theme,
+            pdfTone: value.pdfTone === "original" ? "original" : defaults.pdfTone,
             ...(typeof value.navigationCollapsed === "boolean"
               ? { navigationCollapsed: value.navigationCollapsed }
               : {}),
@@ -67,6 +70,10 @@ const listeners = new Set<() => void>();
 function subscribe(listener: () => void) {
   listeners.add(listener);
   return () => {listeners.delete(listener);};
+}
+
+export function usePdfTone() {
+  return useSyncExternalStore(subscribe, () => current.pdfTone);
 }
 
 export function useTheme() {

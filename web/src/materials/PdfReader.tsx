@@ -4,6 +4,7 @@ import type {PDFDocumentProxy, RenderTask} from "pdfjs-dist";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import {controlHeaders, materialOriginalUrl} from "../api";
 import type {PageImageCapture} from "./PageImageQuestion";
+import {setUiPreference, usePdfTone, useTheme} from "../uiPreferences";
 import "./readers.css";
 
 const moduleWorkerUrl = new URL(workerUrl, window.location.href);
@@ -44,6 +45,8 @@ export function PdfReader({materialId, spaceId, title, onSelect, onAskTutor, ask
   onNavigatePage?: (page: number) => void;
   onRead?: (id: string, success: boolean) => void;
 }) {
+  const tone = usePdfTone();
+  const dark = useTheme() === "tech-dark";
   const identity = [spaceId, materialId, sourceSha, parseResultId].join("/");
   const positions = useRef(initialPage === undefined ? readingPositions : new Map<string, Position>());
   const [document, setDocument] = useState<PDFDocumentProxy>();
@@ -210,7 +213,7 @@ export function PdfReader({materialId, spaceId, title, onSelect, onAskTutor, ask
       setCapturing(false);
     }
   };
-  return <div className="pdf-reader" aria-label={"PDF 阅读器：" + title} data-zoom-mode={position.mode}>
+  return <div className="pdf-reader" data-pdf-tone={tone} aria-label={"PDF 阅读器：" + title} data-zoom-mode={position.mode}>
     <div className="pdf-reader-toolbar">
       <button type="button" disabled={position.page <= 1} onClick={() => go(position.page - 1)}>上一页</button>
       <label>页码 <input aria-label="PDF 页码" type="number" min="1" max={total || 1} value={position.page}
@@ -228,6 +231,10 @@ export function PdfReader({materialId, spaceId, title, onSelect, onAskTutor, ask
         onClick={() => selectedText && onAskTutor(selectedText)}>询问导师</button>}
       {onAskPageImage && <button type="button" disabled={loading || !document || capturing || askPageImageDisabled}
         onClick={() => void capturePageImage()}>{capturing ? "生成预览中…" : "发本页图提问"}</button>}
+      <button type="button" className="pdf-tone" disabled={!dark} onPointerDown={event => event.preventDefault()}
+        onClick={() => setUiPreference("pdfTone", tone === "soft" ? "original" : "soft")}>
+        {tone === "soft" ? "原稿白底" : "柔和反色"}
+      </button>
     </div>
     {error && <p className="error-text" role="alert">{error}</p>}
     {selectionError && <p className="error-text" role="alert">{selectionError}</p>}

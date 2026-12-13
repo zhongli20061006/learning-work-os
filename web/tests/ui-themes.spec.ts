@@ -115,7 +115,7 @@ for (const [width, height] of [[1366,768], [1024,768], [390,844]]) {
           const file = `${name}-${theme}-${width}x${height}.png`;
           const options = {animations: "disabled", caret: "hide", fullPage: false} as const;
           await page.screenshot({path: testInfo.outputPath(file), ...options});
-          if (width === 1366 && ["overview-paper", "map-tech-light"].includes(`${name}-${theme}`))
+          if (width === 1366 && ["overview-paper", "map-tech-light", "node-tech-dark"].includes(`${name}-${theme}`))
             await expect(page).toHaveScreenshot(file, {...options, maxDiffPixelRatio: 0.002});
         }
       };
@@ -158,6 +158,11 @@ for (const [width, height] of [[1366,768], [1024,768], [390,844]]) {
       await expect(page.locator(".textLayer span").first()).toBeVisible({timeout: 20_000});
       const entry = page.locator('[aria-controls="learning-workspace-practice-entry"]');
       await matrix("node", entry, () => expectInFrame(page, entry));
+      const tone = page.locator(".pdf-tone");
+      await expect(page.locator(".pdf-page-content canvas")).toHaveCSS("filter", /invert/);
+      await tone.click();
+      await page.screenshot({path:testInfo.outputPath("node-tech-dark-original.png")});
+      await tone.click();
       await entry.click();
       await page.locator(".learning-workspace-entry-popover").screenshot({path: testInfo.outputPath("practice.png")});
 

@@ -75,6 +75,43 @@ test("03-B PDF 阅读器渲染页面、选文引用并写入讨论草稿", async
     expect(retainedSelections.every(text => text.includes("Alpha"))).toBeTruthy();
 
     expect(selectedText).toContain("Alpha");
+    const quick = page.getByRole("group", {name:"快捷切换主题"});
+    const canvas = reader.locator(".pdf-page-content > canvas");
+    const tone = reader.locator(".pdf-tone");
+    const sample = () => reader.evaluate(el => {
+      const canvas = el.querySelector("canvas")!;
+      const rect = el.querySelector(".textLayer span")!.getBoundingClientRect();
+      const range = window.getSelection()?.rangeCount ? window.getSelection()!.getRangeAt(0).getBoundingClientRect() : null;
+      return {text: window.getSelection()?.toString(), x:rect.x, y:rect.y, width:rect.width,
+        selection:range && [range.x,range.y,range.width,range.height],
+        page: el.querySelector<HTMLInputElement>('[aria-label="PDF 页码"]')!.value,
+        zoom: el.querySelector<HTMLInputElement>('[aria-label="PDF 缩放百分比"]')!.value,
+        pixels:canvas.toDataURL()};
+    });
+    const before = await sample();
+    const traffic: string[] = [];
+    page.on("request", r => {
+      if (/\/api\/v1\//.test(r.url()) && (r.method() !== "GET" || /\/(original|document)\b/.test(r.url()))) traffic.push(r.url());
+    });
+    await expect(tone).toBeHidden();
+    await quick.getByRole("button",{name:"深色极客"}).click();
+    await expect(canvas).toHaveCSS("filter", /invert/);
+    await expect(tone).toHaveText("原稿白底");
+    await expect(firstSpan).toHaveCSS("color", "rgba(0, 0, 0, 0)");
+    await expect(reader.locator(".pdf-reader-toolbar")).toHaveCSS("filter", "none");
+    expect(await sample()).toEqual(before);
+    await tone.click();
+    await expect(canvas).toHaveCSS("filter", "none");
+    await expect(tone).toHaveText("柔和反色");
+    await quick.getByRole("button",{name:"轻科技蓝"}).click();
+    await expect(tone).toBeHidden();
+    await quick.getByRole("button",{name:"深色极客"}).click();
+    await expect(canvas).toHaveCSS("filter", "none");
+    expect(await page.evaluate(() => JSON.parse(localStorage.getItem("learning-os-ui-preferences-v1")!).pdfTone)).toBe("original");
+    await tone.click();
+    await expect(canvas).toHaveCSS("filter", /invert/);
+    expect(await sample()).toEqual(before);
+    expect(traffic).toEqual([]);
 
     await reader.locator(".pdf-selection-actions").getByRole("button", {name: "询问导师", exact: true}).click();
     const picker = library.getByRole("region", { name: "引用到讨论", exact: true });
@@ -99,6 +136,19 @@ test("03-B PDF 阅读器渲染页面、选文引用并写入讨论草稿", async
     expect(draft.references[0].locator.page).toBe(1);
     expect(draft.references[0].text_verified).toBe(true);
     expect(draft.references[0].quote).toContain("Alpha");
+
+    await reader.getByRole("button", {name:"发本页图提问"}).click();
+    const thumb = library.locator(".page-image-thumb img");
+    await expect(thumb).toBeVisible();
+    await expect(thumb).toHaveCSS("filter","none");
+    expect(await thumb.evaluate(async (img: HTMLImageElement) => {
+      await img.decode();
+      const context = document.createElement("canvas").getContext("2d")!;
+      context.drawImage(img,0,0);
+      return Array.from(context.getImageData(0,0,1,1).data);
+    })).toEqual([255,255,255,255]);
+    await library.locator(".page-image-question").getByRole("button", {name:"取消",exact:true}).click();
+    expect(traffic.filter(url => url.includes("page-image") && !url.includes("preflight"))).toEqual([]);
 
     // Parsing has finished; stop this worker before queuing chat so no provider can be called.
     if (worker) {worker.kill(); await new Promise<void>(resolve => worker.once("exit", () => resolve()));}

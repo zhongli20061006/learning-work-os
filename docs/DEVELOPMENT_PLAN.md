@@ -1,8 +1,12 @@
 # Learning OS Implementation Plan（当前 v0.3）
 
+## 界面改版 Batch 3（2026-12-13，WAITING_FOR_USER_ACCEPTANCE）
+
+已在 `codex/v033-learning-experience` 完成[改版计划](PLAN_UI_UX_REVAMP_AND_THEMES.md) 3.0–3.6。概览根据续学与路线给出下一步，共创和地图按可用高度布局，节点练习入口合并。三套主题在侧栏和设置页同步选择，深色 PDF 可切回白底。仅本地实施，未更新 18770，Batch 4 未启动。技术证据和复核入口见[验证记录](VERIFICATION.md)。
+
 ## 界面改版 Batch 2（2026-12-13，WAITING_FOR_USER_ACCEPTANCE）
 
-已按[改版计划](PLAN_UI_UX_REVAMP_AND_THEMES.md)完成 2.1–2.4，覆盖空间能力、创建落点、页面地址、资料直达和移动导航。[验证记录](VERIFICATION.md)列出隔离回归与人工复核范围。当前仍是本地版本，尚未同步 18770。Batch 3 未启动。
+已按[改版计划](PLAN_UI_UX_REVAMP_AND_THEMES.md)完成 2.1–2.4，覆盖空间能力、创建落点、页面地址、资料直达和移动导航。[验证记录](VERIFICATION.md)列出隔离回归与人工复核范围。当前仍是本地版本，尚未同步 18770。
 
 ## 界面改版 Batch 1（2026-12-12，WAITING_FOR_USER_ACCEPTANCE）
 

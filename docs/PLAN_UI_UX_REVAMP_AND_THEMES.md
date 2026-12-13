@@ -8,7 +8,7 @@
 
 **技术栈与基线**　React 19、TypeScript、Vite、PDF.js、CodeMirror、Playwright，FastAPI 提供现有接口。2026-12-12 核对 `codex/v033-learning-experience`，HEAD 与 `82c0968c4c8fd2999c35f75f0653af70fe1ec586` 相同。初始仅见未跟踪的 `.idea/`。下文行号按该提交，从 1 开始，路径相对仓库根目录。
 
-**实施授权**　2026-12-12 整体方案已确认。Batch 1 的 1.1–1.3 已本地实施。类型检查及六文件 55 项自动回归通过，详见[验证记录](VERIFICATION.md)。2026-12-13 用户授权启动 Batch 2，2.1–2.4 已完成本地实施与自动验证，当前为 `WAITING_FOR_USER_ACCEPTANCE`。Batch 3 尚未启动。
+**实施授权**　2026-12-12 整体方案已确认。Batch 1 的 1.1–1.3 已本地实施。类型检查及六文件 55 项自动回归通过，详见[验证记录](VERIFICATION.md)。2026-12-13 用户授权启动 Batch 2，2.1–2.4 已完成本地实施与自动验证，当前为 `WAITING_FOR_USER_ACCEPTANCE`。2026-12-13 用户授权启动 Batch 3，3.0–3.6 已本地实施。主题接入后通过实际快捷按钮渲染矩阵。三张 Windows Chromium 基准分两步建立，概览和地图随 3.5 入库，深色节点阅读随 3.6 入库。详见[验证记录](VERIFICATION.md)。Batch 3 等待用户验收，Batch 4 未启动。
 
 **初次审查的证据边界**　仅阅读仓库源码、文档、用例和 Git 状态，未启动应用、连接数据库、调用模型、运行测试或生成截图。文中“相符 / 有差异”对照本次需求描述。1055px、0/3 和实际触控框来自待复核现象。静态审查可确认机制，不能还原当时的窗口、内容和缩放偏好。第 5 节为验收目标，实际覆盖以验证记录为准。
 
@@ -147,12 +147,12 @@ function mapHome(project: string, space: string): PageRoute {
 
 ### Batch 3 · 首屏和三套皮肤
 
-- [ ] **3.0　主题变量底座**　从原 3.5 提前单独提交。Antigravity 建立 `web/src/tokens.css` 的 paper 默认值与兼容别名，Codex 从 `web/src/main.tsx` 优先导入并清除同名冲突。核对默认页面与变量解析，不开放切换入口。3.1–3.4 直接消费语义变量。回退时先撤依赖它的消费端。
-- [ ] **3.1　共创首屏**　Codex 在 `web/src/LearningPlanner.tsx` 对 .planner-columns 量高，提取 `web/src/useAvailableHeight.ts`，参考 LearningWorkspace，不改其偏好状态。Antigravity 在 `web/src/DomainWorkspace.tsx` 的展示插槽、`web/src/learningPlanner.css`、`web/src/styles.css`、`web/src/conversation.css` 将地图/共创的通用大介绍压成一行，合并返回与标题。保留“新建 Session”在可发现的次级操作中。主导航四入口、取消、版本切换、手工调整和确认启用保留。`web/tests/v033-planner-ai-first.spec.ts` 验证。撤回测量与本页容器，其他页不受影响。
+- [x] **3.0　主题变量底座**　从原 3.5 提前单独提交。Antigravity 建立 `web/src/tokens.css` 的 paper 默认值与兼容别名，Codex 从 `web/src/main.tsx` 优先导入并清除同名冲突。核对默认页面与变量解析，不开放切换入口。3.1–3.4 直接消费语义变量。回退时先撤依赖它的消费端。
+- [x] **3.1　共创首屏**　Codex 在 `web/src/LearningPlanner.tsx` 对 .planner-columns 量高，提取 `web/src/useAvailableHeight.ts`，参考 LearningWorkspace，不改其偏好状态。Antigravity 在 `web/src/DomainWorkspace.tsx` 的展示插槽、`web/src/learningPlanner.css`、`web/src/styles.css`、`web/src/conversation.css` 将地图/共创的通用大介绍压成一行，合并返回与标题。保留“新建 Session”在可发现的次级操作中。主导航四入口、取消、版本切换、手工调整和确认启用保留。`web/tests/v033-planner-ai-first.spec.ts` 验证。撤回测量与本页容器，其他页不受影响。
   - 以 `max(0, (visualViewport.height 或 innerHeight) + offsetTop - rect.top - 8)` 得可用高，写局部 `--available-height`。首次布局同步测，父容器、上方标题、通知、托盘尺寸变化及 visualViewport resize 后合并到下一帧重测，仅值变化时写入并清理监听。单看自身 ResizeObserver 会漏纯位置变化。
   - 桌面取消 380px 硬下限，列内 flex/grid 子项 min-height:0，消息和候选正文各自滚动，输入与发送留在可视底部。按实际可用宽度决定双栏，最低轨宽 300+380+间距，1024 宽含侧栏需验算。单栏先讨论后预览，保留抵达预览的操作。软键盘极短高度允许外层滚动，避免压成零高或裁掉输入。
-- [ ] **3.2　地图首屏**　Codex 在 `web/src/LearningMap.tsx` 测量实际画布起点，Antigravity 改 `web/src/learningMap.css` 和 `web/src/DomainWorkspace.tsx` 的地图容器。标题、版本、刷新和缩放工具分两行以内，说明与最近会话移到画布下方或折叠区。保留列表、键盘、选中详情和掌握度入口。保证可用高与观察器 260px 下限一致。先完成首屏测量再 fit，无手动操作时随尺寸调整，有保存视口时保留缩放、拖动、选择和“适应全图”。不改 `web/src/learningMapLayout.ts` 排图算法。`web/tests/v032-learning-map.spec.ts` 验证。单独撤回画布布局，保留 3.1。
-- [ ] **3.3　概览主卡**　Codex 让 `web/src/LearningOverview.tsx` 与 `web/src/learning/LearningResume.tsx` 共享一份可取消的 GET 和既有 resumeRoute。Antigravity 在 `web/src/learningOverview.css` 令主卡跨栏、次区展示最近会话、资料与练习，去掉重复职责说明。`web/tests/v033-learning-navigation.spec.ts` 与旧续学 harness 同验。撤回父子状态接线及布局，不改 writer。
+- [x] **3.2　地图首屏**　Codex 在 `web/src/LearningMap.tsx` 测量实际画布起点，Antigravity 改 `web/src/learningMap.css` 和 `web/src/DomainWorkspace.tsx` 的地图容器。标题、版本、刷新和缩放工具分两行以内，说明与最近会话移到画布下方或折叠区。保留列表、键盘、选中详情和掌握度入口。保证可用高与观察器 260px 下限一致。先完成首屏测量再 fit，无手动操作时随尺寸调整，有保存视口时保留缩放、拖动、选择和“适应全图”。不改 `web/src/learningMapLayout.ts` 排图算法。`web/tests/v032-learning-map.spec.ts` 验证。单独撤回画布布局，保留 3.1。
+- [x] **3.3　概览主卡**　Codex 让 `web/src/LearningOverview.tsx` 与 `web/src/learning/LearningResume.tsx` 共享一份可取消的 GET 和既有 resumeRoute。Antigravity 在 `web/src/learningOverview.css` 令主卡跨栏、次区展示最近会话、资料与练习，去掉重复职责说明。`web/tests/v033-learning-navigation.spec.ts` 与旧续学 harness 同验。撤回父子状态接线及布局，不改 writer。
 
 | 判定顺序 | 唯一主操作 | 次级入口及禁止行为 |
 | --- | --- | --- |
@@ -163,9 +163,9 @@ function mapHome(project: string, space: string): PageRoute {
 
 加载中预留主卡。GET 失败显示重试。图数据未取回不等于没有路线，不能自动发起规划。失效原因代码映射为用户可处理的说明，未知码放详情。
 
-- [ ] **3.4　节点练习与触控**　Codex 改 `web/src/LearningWorkspace.tsx`，保留 `web/src/LearningNode.tsx` 单个 practiceEntry 和 `web/src/ui.tsx` 的焦点回退约定。无题只显示“生成 / 选择练习”，有题显示“动手练习”和功能不同的“更换练习”。统一触发 ref、aria-controls、aria-expanded、Esc、与布局浮层互斥及打开 Run 前关闭。Antigravity 在 `web/src/learningWorkspace.css`、`web/src/practiceWorkspace.css`、`web/src/conversation.css` 放大窄屏按钮，优先 40–44px，最小 32×32px。`web/tests/v032-learning-workspace.spec.ts:52-56,508-520` 旧“练习入口”改为同一触发器，保留隐藏与焦点断言。和 `web/tests/v033-learning-workspace-layout.spec.ts` 一起回归。整组撤回。
-- [ ] **3.5　多主题适配与控件**　基于 3.0 分两次提交。Antigravity 补齐 `web/src/tokens.css` 另两套主题与组件、媒体适配，新增 `web/tests/ui-themes.spec.ts`，先注入 data-theme 验证。通过后 Codex 接 `web/index.html`、`web/src/main.tsx`、`web/src/uiPreferences.ts`，新增 `web/src/ThemePicker.tsx`，在 `web/src/App.tsx`、`web/src/Settings.tsx` 共享。回退先撤入口和启动，再撤多主题适配，保留 3.0。
-- [ ] **3.6　PDF 显示偏好**　Codex 改 `web/src/materials/PdfReader.tsx` 和本地偏好，Antigravity 改 `web/src/materials/readers.css`，用 `web/tests/v033-b3-pdf-reader.spec.ts`、`web/tests/v033-b8-page-image.spec.ts` 检查第 4 节对照。可单独回退为全部原稿显示，不动原件和上传流程。
+- [x] **3.4　节点练习与触控**　Codex 改 `web/src/LearningWorkspace.tsx`，保留 `web/src/LearningNode.tsx` 单个 practiceEntry 和 `web/src/ui.tsx` 的焦点回退约定。无题只显示“生成 / 选择练习”，有题显示“动手练习”和功能不同的“更换练习”。统一触发 ref、aria-controls、aria-expanded、Esc、与布局浮层互斥及打开 Run 前关闭。Antigravity 在 `web/src/learningWorkspace.css`、`web/src/practiceWorkspace.css`、`web/src/conversation.css` 放大窄屏按钮，优先 40–44px，最小 32×32px。`web/tests/v032-learning-workspace.spec.ts:52-56,508-520` 旧“练习入口”改为同一触发器，保留隐藏与焦点断言。和 `web/tests/v033-learning-workspace-layout.spec.ts` 一起回归。整组撤回。
+- [x] **3.5　多主题适配与控件**　基于 3.0 分两次提交。Antigravity 补齐 `web/src/tokens.css` 另两套主题与组件、媒体适配，新增 `web/tests/ui-themes.spec.ts`，先注入 data-theme 验证。通过后 Codex 接 `web/index.html`、`web/src/main.tsx`、`web/src/uiPreferences.ts`，新增 `web/src/ThemePicker.tsx`，在 `web/src/App.tsx`、`web/src/Settings.tsx` 共享。回退先撤入口和启动，再撤多主题适配，保留 3.0。
+- [x] **3.6　PDF 显示偏好**　Codex 改 `web/src/materials/PdfReader.tsx` 和本地偏好，Antigravity 改 `web/src/materials/readers.css`，用 `web/tests/v033-b3-pdf-reader.spec.ts`、`web/tests/v033-b8-page-image.spec.ts` 检查第 4 节对照。可单独回退为全部原稿显示，不动原件和上传流程。
 
 ### Batch 4 · 外围统一和文案
 

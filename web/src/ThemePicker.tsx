@@ -8,6 +8,13 @@ export function ThemePicker({compact = false}: {compact?: boolean}) {
   return <div role="group" aria-label={compact ? "快捷切换主题" : "外观主题"}
     className={compact ? "theme-picker compact" : "theme-picker"}>
     {themes.map(theme => <button key={theme} type="button" title={labels[theme]} aria-label={labels[theme]}
+      onPointerDown={event => {
+        // A pointer click normally clears a native PDF selection before the theme changes.
+        if (window.getSelection()?.anchorNode?.parentElement?.closest(".pdf-reader .textLayer")) {
+          event.preventDefault();
+          event.currentTarget.focus({preventScroll: true});
+        }
+      }}
       aria-pressed={current === theme} onClick={() => applyTheme(theme)}>
       <span className="theme-sample" data-sample={theme} aria-hidden="true">
         <span><i/><i/></span>
