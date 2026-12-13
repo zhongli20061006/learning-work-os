@@ -90,3 +90,8 @@
   .practice-title-row [role="status"], .practice-title-row button { font-size: 10px; }
   .practice-diff { grid-template-columns: minmax(0, 1fr); }
 }
+
+@media (max-width: 760px) {
+  .practice-workspace button { min-width: var(--touch-min); min-height: var(--touch-min); }
+  .practice-action-row button, .practice-step-nav button { min-height: var(--touch-comfort); }
+}

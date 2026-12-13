@@ -90,11 +90,35 @@ test("B1-C 三视口默认分屏、辅助层覆盖、内部对照与零业务写
 
     await page.setViewportSize({width: 390, height: 844});
     await expect(page.getByRole("button", {name: "资料 / 视频", exact: true})).toBeVisible();
-    await expect(page.getByRole("button", {name: "生成 / 选择练习", exact: true})).toBeVisible();
+    const entry = page.getByRole("button", {name: "生成 / 选择练习", exact: true});
+    await expect(entry).toHaveAttribute("aria-controls", "learning-workspace-practice-entry");
+    await expect(page.getByRole("button", {name: "练习入口", exact: true})).toHaveCount(0);
+    const checkTargets = async () => {
+      const small = await page.locator(".learning-workspace button:visible").evaluateAll(buttons =>
+        buttons.filter(button => {
+          const {width, height} = button.getBoundingClientRect();
+          return width < 32 || height < 32;
+        }).map(button => button.outerHTML.slice(0, 100)));
+      expect(small).toEqual([]);
+    };
+    await page.getByRole("button", {name: "布局", exact: true}).click();
+    await entry.click();
+    await expect(page.getByRole("group", {name: "工作台布局"})).toBeHidden();
+    await expect(entry).toHaveAttribute("aria-expanded", "true");
+    const popup = page.locator("#learning-workspace-practice-entry");
+    const bounds = await geometry(popup);
+    expect(bounds.x).toBeGreaterThanOrEqual(0);
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(390);
+    await checkTargets();
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Escape");
+    await expect(entry).toBeFocused();
+    await expect(popup).toBeHidden();
     await expect(page.getByRole("button", {name: "Tutor 面板", exact: true})).toBeVisible();
     await page.getByRole("button", {name: "Tutor 面板", exact: true}).click();
     await expect(page.getByLabel("给当前导师留言", {exact: true})).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBeTruthy();
+    await checkTargets();
     await page.screenshot({path: testInfo.outputPath("b1c-390x844.png"), fullPage: true});
     expect(writes).toEqual([]);
   } finally {

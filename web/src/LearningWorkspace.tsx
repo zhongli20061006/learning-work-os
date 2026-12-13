@@ -1,4 +1,4 @@
-﻿import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import "./learningWorkspace.css";
 
 type Pane = "resources" | "practice";
@@ -225,14 +225,15 @@ export function LearningWorkspace({nodeId, title, onLeave, notes, resources, pra
     <div className="learning-workspace-tools" hidden={focused}>
       <div role="group" aria-label="主学习区内容">
         <button aria-pressed={pane === "resources"} onClick={() => {patch({pane: "resources"}); setMobileAI(false); setAssistanceTab("tutor");}}>资料 / 视频</button>
-        <button aria-pressed={pane === "practice"} onClick={() => {
-          if (activePracticeId) {patch({pane: "practice"}); setAssistanceTab("step");}
-          else setPracticeEntryOpen(value => !value);
-          setMobileAI(false);
-        }}>{activePracticeId ? "动手练习" : "生成 / 选择练习"}</button>
+        {activePracticeId && <button aria-pressed={pane === "practice"} onClick={() => {
+          patch({pane: "practice"}); setAssistanceTab("step"); setMobileAI(false); setPracticeEntryOpen(false);
+        }}>动手练习</button>}
       </div>
       <div ref={practiceEntryWrap} className="learning-workspace-practice-entry">
-        <button ref={practiceEntryButton} aria-expanded={practiceEntryOpen} aria-controls="learning-workspace-practice-entry" onClick={() => {setLayoutOpen(false); setPracticeEntryOpen(value => !value);}}>练习入口</button>
+        <button ref={practiceEntryButton} aria-expanded={practiceEntryOpen} aria-controls="learning-workspace-practice-entry"
+          onClick={() => {setLayoutOpen(false); setPracticeEntryOpen(value => !value); setMobileAI(false);}}>
+          {activePracticeId ? "更换练习" : "生成 / 选择练习"}
+        </button>
         <div id="learning-workspace-practice-entry" className="learning-workspace-entry-popover" hidden={!practiceEntryOpen}>
           {typeof practiceEntry === "function" ? practiceEntry(closePracticeEntry) : practiceEntry}
         </div>
@@ -262,7 +263,7 @@ export function LearningWorkspace({nodeId, title, onLeave, notes, resources, pra
         <div className={`learning-workspace-main-content${compare ? " compare" : ""}`}>
           <div className="learning-workspace-resource" hidden={!compare && pane !== "resources"}>{resources(preference.selectedId, selectedId => patch({selectedId}), {managementOpen, onManagementOpenChange: setManagementOpen, focusReading: focused})}</div>
           <div className="learning-workspace-practice" hidden={!compare && pane !== "practice"}>{typeof practice === "function"
-            ? practice(assistanceHost, () => setPracticeEntryOpen(true)) : practice}</div>
+            ? practice(assistanceHost, () => {setLayoutOpen(false); setPracticeEntryOpen(true); practiceEntryButton.current?.focus();}) : practice}</div>
         </div>
       </div>
       <button type="button" className="learning-workspace-separator" role="separator" hidden={mode !== "split"}

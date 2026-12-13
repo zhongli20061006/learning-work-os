@@ -52,7 +52,7 @@ test("V1 node workspace keeps mounted resources and tutor drafts through layout 
     await page.getByRole("button", {name: "生成 / 选择练习", exact: true}).click();
     await expect(page.getByRole("heading", {name: "在练习中应用", exact: true})).toBeVisible();
     await expect(page.getByRole("button", {name: "Python 测试工具", exact: true})).toHaveCount(0);
-    await page.getByRole("button", {name: "练习入口", exact: true}).click();
+    await page.getByRole("button", {name: "生成 / 选择练习", exact: true}).click();
     await expect(page.getByRole("heading", {name: "在练习中应用", exact: true})).toBeHidden();
     await page.getByRole("button", {name: "资料 / 视频", exact: true}).click();
     await expect(editor).toHaveValue("切换布局仍保留的草稿");
@@ -511,12 +511,14 @@ test("opening run details from practice popover closes it cleanly and practice r
     const activeHidden = await page.evaluate(() => Boolean(document.activeElement?.closest("[hidden]")));
     expect(activeHidden).toBe(false);
 
-    await page.getByRole("button", {name: "练习入口", exact: true}).click();
+    await page.getByRole("button", {name: "生成 / 选择练习", exact: true}).click();
     await expect(popover).toBeVisible();
     await popover.getByRole("button", {name: "向量与线性组合练习", exact: true}).click();
     await expect(popover).toBeHidden();
     const workspace = page.getByTestId("practice-workspace");
     await expect(workspace.locator(".practice-step-description .katex").first()).toBeVisible();
     await expect(workspace.locator(".practice-option .katex").first()).toBeVisible();
+    await expect(page.getByRole("button", {name: "动手练习", exact: true})).toBeVisible();
+    await expect(page.getByRole("button", {name: "更换练习", exact: true})).toHaveAttribute("aria-expanded", "false");
   } finally {await api.delete(`/api/v1/projects/${f.project.id}`); await api.dispose();}
 });

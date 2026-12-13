@@ -87,6 +87,13 @@
   .learning-workspace-tools { position: relative; }
   .learning-workspace-tools > [role="group"] { flex-wrap: wrap; }
   .learning-workspace-tools > [role="group"] button { flex: 1 1 auto; }
-  .learning-workspace-practice-entry { position: static; }
-  .learning-workspace-entry-popover { left: 0; width: min(420px, 100%); }
+  .learning-workspace :is(button, summary) { min-height: var(--touch-min); min-width: var(--touch-min); }
+  .learning-workspace :is(.learning-workspace-heading, .learning-workspace-tools, .learning-assistance-tabs) button {
+    min-height: var(--touch-comfort); font-size: var(--font-meta);
+  }
+  .learning-workspace-practice-entry, .learning-workspace-layout-menu { position: static; }
+  .learning-workspace-layout-menu > [role="group"], .learning-workspace-entry-popover {
+    width: min(420px, 100%); max-height: min(54dvh, calc(var(--workspace-available-height) - 200px));
+  }
+  .learning-workspace-entry-popover { left: 0; }
 }

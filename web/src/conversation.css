@@ -612,3 +612,9 @@ main:has(.learning-planning-mode, .learning-map-page, .learning-overview) .works
   gap: 4px 16px;
 }
 .breadcrumbs button { overflow-wrap: anywhere; }
+
+@media (max-width: 760px) {
+  .learning-workspace-ai :is(.activity-discussion-actions, .composer-footer) button {
+    min-width: var(--touch-comfort); min-height: var(--touch-comfort);
+  }
+}
