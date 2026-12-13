@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useMobileDrawer } from "./useMobileDrawer";
 import { api } from "./api";
 import { domainApi } from "./domainApi";
 import type {
@@ -179,7 +180,6 @@ export default function App() {
       .reverse()
       .find((item) => !immutableRunStatuses.includes(item.status || ""))?.id ||
     "";
-  const [mobileMenu, setMobileMenu] = useState(false);
   const [navigationCollapsed, setNavigationCollapsed] = useState(
     () => readUiPreferences().navigationCollapsed,
   );
@@ -187,6 +187,7 @@ export default function App() {
   const [exitState, setExitState] = useState<"open" | "stopping" | "stopped">(
     "open",
   );
+  const drawer = useMobileDrawer(route, Boolean(creating), exitState !== "open");
   const [exitError, setExitError] = useState("");
   const [exitProbeKey, setExitProbeKey] = useState(0);
   const domainExitGuard = useRef<() => boolean>(() => true);
@@ -462,7 +463,7 @@ export default function App() {
   ) => {
     if (projectLearning) { void enterWorkspace(next); return; }
     if (!go({ view: next }, false, domainGuardChecked)) return;
-    setMobileMenu(false);
+    drawer.close("main");
   };
 
   const openOrigin: OpenOriginSession = async (
@@ -676,7 +677,7 @@ export default function App() {
         exitGuard={domainExitGuard}
         leaveGuard={domainLeaveGuard}
         historyHost={workHistoryHost}
-        onHistoryNavigate={() => setMobileMenu(false)}
+        onHistoryNavigate={() => drawer.close("main")}
       />
     );
   } else if (view === "explore") {
@@ -798,10 +799,13 @@ export default function App() {
         }
       }}
     >
-      <a className="skip-link" href="#main-content">
+      <a className="skip-link" href="#main-content" inert={drawer.open}>
         跳到主要内容
       </a>
-      <aside className={`sidebar ${mobileMenu ? "is-open" : ""}`}>
+      {drawer.open && <div className="mobile-drawer-backdrop" aria-hidden="true" onClick={() => drawer.close()} />}
+      <aside id="navigation-drawer" ref={drawer.panel} role={drawer.open ? "dialog" : undefined}
+        aria-label={drawer.open ? "导航菜单" : undefined} aria-modal={drawer.open || undefined}
+        inert={drawer.open && Boolean(creating)} className={`sidebar ${drawer.open ? "is-open" : ""}`}>
         <div className="brand">
           <span className="brand-symbol" aria-hidden="true">
             L<span>·</span>
@@ -829,7 +833,7 @@ export default function App() {
             className="mobile-drawer-close"
             type="button"
             aria-label="关闭导航菜单"
-            onClick={() => setMobileMenu(false)}
+            onClick={() => drawer.close()}
           >
             <span aria-hidden="true">×</span>
           </button>
@@ -895,7 +899,7 @@ export default function App() {
                     key={space.id}
                     className={selectedSpace?.id === space.id ? "active" : ""}
                     onClick={() => {
-                      go({view, project: projectId, space: space.id});
+                      if (go({view, project: projectId, space: space.id})) drawer.close("main");
                     }}
                   >
                     <span>{space.name}</span>
@@ -955,11 +959,15 @@ export default function App() {
           </div>
         </div>
       </aside>
-      <div className="workspace">
+      <div className="workspace" inert={drawer.open}>
         <header className="topbar">
           <button
             className="mobile-toggle"
-            onClick={() => setMobileMenu(!mobileMenu)}
+            ref={drawer.toggle}
+            aria-controls="navigation-drawer"
+            aria-expanded={drawer.open}
+            aria-haspopup="dialog"
+            onClick={drawer.show}
             aria-label="切换导航菜单"
           >
             ☰
@@ -1078,7 +1086,10 @@ export default function App() {
             } catch {
               // Creation succeeded. Offer the project itself without repeating the POST.
             }
-            if (current()) setCreatedProject(created.id);
+            if (current()) {
+              setCreatedProject(created.id);
+              drawer.close("main");
+            }
           }}
         />
       )}

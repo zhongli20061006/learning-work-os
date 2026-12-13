@@ -1998,7 +1998,19 @@ td small {
     transition: transform 0.2s;
     box-shadow: 12px 0 30px rgba(0, 0, 0, 0.035);
   }
+  .mobile-drawer-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(43, 50, 36, 0.28);
+    z-index: 1190;
+  }
+  .sidebar.is-open :focus-visible {
+    outline: 2px solid var(--green);
+    outline-offset: 2px;
+  }
   .sidebar.is-open {
+    z-index: 1191;
+    overscroll-behavior: contain;
     visibility: visible;
     transform: translateX(0);
   }

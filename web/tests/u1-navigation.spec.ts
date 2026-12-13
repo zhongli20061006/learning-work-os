@@ -557,3 +557,90 @@ test("2.2 错误修订返回干净地图并允许刷新", async ({page}) => {
     await api.dispose();
   }
 });
+
+test("2.4 抽屉键盘循环、遮罩、嵌套弹窗及导航焦点", async ({page}) => {
+  await page.setViewportSize({width: 390, height: 844});
+  await openApp(page);
+  const toggle = page.locator(".mobile-toggle");
+  const close = page.getByRole("button", {name: "关闭导航菜单"});
+  const drawer = page.getByRole("dialog", {name: "导航菜单", exact: true});
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await toggle.focus();
+  await page.keyboard.press("Enter");
+  await expect(close).toBeFocused();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(drawer).toHaveAttribute("aria-modal", "true");
+  expect(await toggle.getAttribute("aria-controls")).toBe(await drawer.getAttribute("id"));
+  await expect(page.locator(".workspace")).toHaveAttribute("inert", "");
+  await page.keyboard.press("Shift+Tab");
+  await expect(drawer.getByRole("button", {name: "退出 Learning OS"})).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(close).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(toggle).toBeFocused();
+  await toggle.click();
+  await page.mouse.click(365, 310);
+  await expect(toggle).toBeFocused();
+  await toggle.click();
+  const create = drawer.getByRole("button", {name: "新建项目"});
+  await create.click();
+  const modal = page.getByRole("dialog", {name: "新建项目"});
+  await expect(modal).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(modal).toHaveCount(0);
+  await expect(create).toBeFocused();
+  await drawer.getByRole("button", {name: "Work", exact: true}).click();
+  await expect(drawer).toHaveCount(0);
+  await expect(page.locator("#main-content")).toBeFocused();
+  await toggle.click();
+  await page.goBack();
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(page.locator("#main-content")).toBeFocused();
+  await page.setViewportSize({width: 640, height: 844});
+  await toggle.click();
+  await page.setViewportSize({width: 641, height: 844});
+  await expect(drawer).toHaveCount(0);
+  await expect(page.locator(".workspace")).not.toHaveAttribute("inert", "");
+  expect(await page.evaluate(() => document.body.style.overflow)).toBe("");
+});
+
+test("2.4 拒绝离开则保留移动导航、焦点和草稿", async ({page}) => {
+  const api = await controlledApi();
+  const item = await createLearningItem(api, "移动草稿");
+  try {
+    await page.setViewportSize({width: 390, height: 844});
+    await openTarget(page, {view: "learning", item: item.id});
+    await page.getByLabel("学习目标", {exact: true}).fill("暂不离开");
+    await page.locator(".mobile-toggle").click();
+    const work = page.getByRole("button", {name: "Work", exact: true});
+    page.once("dialog", dialog => dialog.dismiss());
+    await work.click();
+    await expect(work).toBeFocused();
+    await expect(page.locator(".mobile-toggle")).toHaveAttribute("aria-expanded", "true");
+    await page.keyboard.press("Escape");
+    await expect(page.getByLabel("学习目标", {exact: true})).toHaveValue("暂不离开");
+  } finally {
+    await api.dispose();
+  }
+});
+
+test("2.4 移动端新建成功但空间查询失败时可直接进入项目结构", async ({page}) => {
+  await page.setViewportSize({width: 390, height: 844});
+  await openApp(page);
+  await page.locator(".mobile-toggle").click();
+  await page.locator(".sidebar").getByRole("button", {name: "新建项目", exact: true}).click();
+  const modal = page.getByRole("dialog", {name: "新建项目"});
+  await modal.getByLabel("项目名称").fill("移动项目");
+  await modal.getByLabel("学习或工作目标").fill("进入结构");
+  let posts = 0;
+  page.on("request", req => {
+    if (req.method() === "POST" && req.url().endsWith("/api/v1/projects")) posts++;
+  });
+  await page.route("**/projects/*/spaces", route => route.fulfill({status: 503, json: {detail: "不可读"}}), {times: 1});
+  await modal.getByRole("button", {name: "创建项目", exact: true}).click();
+  await expect(page.getByText("项目已创建，选择工作空间")).toBeVisible();
+  await expect(page.locator(".mobile-toggle")).toHaveAttribute("aria-expanded", "false");
+  await page.getByRole("button", {name: "查看项目结构", exact: true}).click();
+  await expect(page.getByRole("heading", {name: "项目结构", exact: true})).toBeVisible();
+  expect(posts).toBe(1);
+});

@@ -8,7 +8,7 @@
 
 **技术栈与基线**　React 19、TypeScript、Vite、PDF.js、CodeMirror、Playwright，FastAPI 提供现有接口。2026-12-12 核对 `codex/v033-learning-experience`，HEAD 与 `82c0968c4c8fd2999c35f75f0653af70fe1ec586` 相同。初始仅见未跟踪的 `.idea/`。下文行号按该提交，从 1 开始，路径相对仓库根目录。
 
-**实施授权**　2026-12-12 整体方案已确认。Batch 1 的 1.1–1.3 已本地实施。类型检查及六文件 55 项自动回归通过，详见[验证记录](VERIFICATION.md)。当前为 `WAITING_FOR_USER_ACCEPTANCE`，等待用户复核。Batch 2 尚未启动。
+**实施授权**　2026-12-12 整体方案已确认。Batch 1 的 1.1–1.3 已本地实施。类型检查及六文件 55 项自动回归通过，详见[验证记录](VERIFICATION.md)。2026-12-13 用户授权启动 Batch 2，2.1–2.4 已完成本地实施与自动验证，当前为 `WAITING_FOR_USER_ACCEPTANCE`。Batch 3 尚未启动。
 
 **初次审查的证据边界**　仅阅读仓库源码、文档、用例和 Git 状态，未启动应用、连接数据库、调用模型、运行测试或生成截图。文中“相符 / 有差异”对照本次需求描述。1055px、0/3 和实际触控框来自待复核现象。静态审查可确认机制，不能还原当时的窗口、内容和缩放偏好。第 5 节为验收目标，实际覆盖以验证记录为准。
 
@@ -103,7 +103,7 @@
 
 ### Batch 2 · 一次收口导航，复用阅读器，补移动交互
 
-- [ ] **2.1　定义地址与能力合同**　Codex 在 `web/src/navigation.ts` 扩展现有纯函数，在 `web/src/App.tsx` 接入选择、校验和新建分支。`web/src/Work.tsx` 仍只发创建意图。沿用 `web/src/domainTypes.ts` 的 Space、Capability。`web/tests/v033-learning-navigation.spec.ts` 覆盖候选与直达。独立撤回筛选和创建接线，2.2 后撤回时先撤 2.2。
+- [x] **2.1　定义地址与能力合同**　Codex 在 `web/src/navigation.ts` 扩展现有纯函数，在 `web/src/App.tsx` 接入选择、校验和新建分支。`web/src/Work.tsx` 仍只发创建意图。沿用 `web/src/domainTypes.ts` 的 Space、Capability。`web/tests/v033-learning-navigation.spec.ts` 覆盖候选与直达。独立撤回筛选和创建接线，2.2 后撤回时先撤 2.2。
 
 ```ts
 import type { Space } from "./domainTypes";
@@ -125,7 +125,7 @@ function mapHome(project: string, space: string): PageRoute {
   - 侧栏新入口、默认进入和创建成功查找用 canEnter。地址恢复先核对 project、space 归属和 supportsEntry，再沿旧生命周期规则区分可读与可交互。历史源没有能力时保留索引及项目结构回路。去掉来源提前放行对普通候选的污染。Projects、Settings、独立条目和 `fromProject/fromSpace` 不进空间筛选器。
   - 在打开新建弹窗时捕获来源，先经过已有离开保护，勿在异步完成后从当前视图猜来源。Work 找 work，Learning 找 learning，Projects 留项目结构。无匹配或列表读取失败显示“项目已创建，选择工作空间”及进入项目结构的按钮，避免二次 POST。过期返回不得抢走新页面。Explore 和设置沿用创建后进入 Learning 的行为，不增加选择弹窗。
 
-- [ ] **2.2　让地址与页签一致**　Codex 修改 `web/src/navigation.ts`、`web/src/App.tsx`、`web/src/DomainWorkspace.tsx`，同步 `docs/API_CONTRACT.md` 页面地址段。新增完整目标回调 `navigatePage(target: PageRoute, replace?: boolean): boolean`，接现有 go。用户主动切页走一次守卫，1.2 已检查的目标沿等价路径接入。历史来源和续学返回的完整目标也走完整回调，避免把当前 project/space 合并进独立 item。旧局部回调仅保留用于同一对象的 session/position 等精确更新。`web/tests/u1-navigation.spec.ts`、`web/tests/v033-learning-navigation.spec.ts` 同步验证。撤回时解析和生产目标一起撤，避免只放行一端。
+- [x] **2.2　让地址与页签一致**　Codex 修改 `web/src/navigation.ts`、`web/src/App.tsx`、`web/src/DomainWorkspace.tsx`，同步 `docs/API_CONTRACT.md` 页面地址段。新增完整目标回调 `navigatePage(target: PageRoute, replace?: boolean): boolean`，接现有 go。用户主动切页走一次守卫，1.2 已检查的目标沿等价路径接入。历史来源和续学返回的完整目标也走完整回调，避免把当前 project/space 合并进独立 item。旧局部回调仅保留用于同一对象的 session/position 等精确更新。`web/tests/u1-navigation.spec.ts`、`web/tests/v033-learning-navigation.spec.ts` 同步验证。撤回时解析和生产目标一起撤，避免只放行一端。
 
 | 意图 | 构造方式及允许字段 |
 | --- | --- |
@@ -137,11 +137,11 @@ function mapHome(project: string, space: string): PageRoute {
 
   地址通过 `readPageRoute(new URL(pageAddress(target), location.origin).search)` 往返检查，失败保持原 UI 并给出原因。`go=true` 只证明路由接受，不证明后端已准入。跨 view 会触发 `App.tsx:486-542,719-723` 的异步校验和暂时卸载，先保护草稿，勿在新页面挂载时补写位置。
 
-- [ ] **2.3　资料按来源分流**　Codex 修改 `web/src/LearningOverview.tsx`、`web/src/DomainWorkspace.tsx`，必要时给 `web/src/MaterialLibraryPanel.tsx` 增加一次性已就绪回调。Antigravity 将空态改为“还没有资料”，提供进入资料库的入口，缺阅读能力时解释原因。`web/tests/v033-b2-material-library.spec.ts`、`web/tests/v033-b3-pdf-reader.spec.ts`、`web/tests/v033-b6-reading.spec.ts` 覆盖。回退仅涉及概览分流、库接线与对应测试。
+- [x] **2.3　资料按来源分流**　Codex 修改 `web/src/LearningOverview.tsx`、`web/src/DomainWorkspace.tsx`，在 `web/src/MaterialLibraryPanel.tsx` 和 `web/src/materials/PdfReader.tsx` 回传读取结果。PDF 以画布首次成功渲染为准，父层只消费一次对应的点击。Antigravity 将空态改为“还没有资料”，提供进入资料库的入口，缺阅读能力时解释原因。`web/tests/v033-b2-material-library.spec.ts`、`web/tests/v033-b3-pdf-reader.spec.ts`、`web/tests/v033-b6-reading.spec.ts` 覆盖。回退仅涉及概览分流、库接线与对应测试。
   - `onOpenMaterial(material: Material, path?: string)` 先按 uploaded 分流。上传用 `{view:"learning",project,space,tab:"resources",material:id}`，不带 path、旧 locator、节点、练习或会话。校验当前空间与 reading。选中 ID 在上传库中严格匹配，缺失、关闭、摘要错误显示原因，绝不改开第一项。无解析但原件允许时仍能看 PDF，不自动解析。
   - 快照使用原 manifest 校验及 file 路径，空清单给出原因。等待空间数据明确来源后再给上传库传 ID。清理跨来源残留的 selectedFile、批注及右栏讨论上下文。快照慢响应加目标序号，不能覆盖后选资料。检查 `restoredMaterial` 缓存对 A→离开→A 和更换 path 的影响。
   - 明确点击与地址恢复分开。按既有“主动选择资料”规则，在导航成功且匹配资料读取成功后消费一次用户选择意图，复用现有 writer，以 material_id 保存一次。若需等待阅读器，按 space + ID + 点击序号去重，取消、换目标、失败即失效。不要触发第二个 selectMaterial 写入。历史、刷新、后退、普通 initialMaterialId 均零写。`backend/src/learning/resume.py:49-77` 会为上传补 source 定位，不伪造页码。旧快照恢复另核对 `web/src/learning/LearningResume.tsx:9-17` 和 `web/src/DomainWorkspace.tsx:1609-1614`，当前 locator 存在 position 内而顶层 path 被清空。只在确认是旧快照后从 text locator 提取路径，验证清单、摘要和行号后只读恢复，不能把上传目录的内部路径当成快照。
-- [ ] **2.4　移动抽屉**　Codex 在 `web/src/App.tsx` 接入移动端开关，行为可单列 `web/src/useMobileDrawer.ts`。Antigravity 负责 `web/src/styles.css` 内 ≤640px 遮罩、层级和焦点环。用 `web/tests/work-layout.spec.ts`、`web/tests/u1-navigation.spec.ts` 验证。整组撤回，不改桌面折叠偏好。
+- [x] **2.4　移动抽屉**　Codex 在 `web/src/App.tsx` 接入移动端开关，焦点与滚动管理位于 `web/src/useMobileDrawer.ts`。Antigravity 负责 `web/src/styles.css` 内 ≤640px 遮罩、层级和焦点环。用 `web/tests/work-layout.spec.ts`、`web/tests/u1-navigation.spec.ts` 验证。整组撤回，不改桌面折叠偏好。
   - 使用稳定 aside ID，按钮设置 aria-controls 与 aria-expanded。移动开启时标为具名模态对话框，先聚焦可见关闭键，背景主区和跳转链接不可交互。Tab / Shift+Tab 在可见可用元素循环。Esc、遮罩和关闭键归还原按钮。只让最上层处理 Esc，打开创建弹窗时暂停抽屉键盘处理，避免双关。
   - 主导航、空间按钮和 Work 历史仅在对应动作成功时收起，定位新主区 `#main-content`，拒绝离开、地址被拒、会话加载失败则保留焦点。项目下拉仅选项目时可留在抽屉继续选空间。浏览器成功前进后退也同步关闭。跨过 641px、卸载或关闭时解除监听、滚动锁和背景隔离。保留原侧栏 DOM 及 Work 历史 portal。
 

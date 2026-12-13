@@ -678,3 +678,26 @@ test("暂停历史 · Work 主会话仅在点击恢复后继续", async ({page})
     expect((await (await f.api.get(path)).json()).session.status).toBe("active");
   } finally {await f.cleanup();}
 });
+
+test("2.4 Work 历史读取失败保留抽屉，重试成功收起，切空间也收起", async ({page}) => {
+  const f = await fixture(page);
+  try {
+    await page.setViewportSize({width: 390, height: 844});
+    const toggle = page.locator(".mobile-toggle");
+    await toggle.click();
+    const history = page.getByRole("button", {name: "打开主会话 主工作历史", exact: true});
+    await page.route("**/sessions/" + f.main.id, route => route.fulfill({status: 404, json: {detail: "读取失败"}}), {times: 1});
+    const failed = page.waitForResponse(r => r.url().endsWith("/sessions/" + f.main.id) && r.status() === 404);
+    await history.click();
+    await failed;
+    await expect(history).toBeEnabled();
+    await expect(history).toBeFocused();
+    await history.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(page.locator("#main-content")).toBeFocused();
+    await toggle.click();
+    await page.getByRole("navigation", {name: "项目 Space"}).getByRole("button").first().click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(page.locator("#main-content")).toBeFocused();
+  } finally {await f.cleanup();}
+});
