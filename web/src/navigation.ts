@@ -129,12 +129,13 @@ export function readPageRoute(search = window.location.search): { route: PageRou
     (route.tab === "resources" && (!["learning", "explore", "work"].includes(route.view) || !route.project || !route.space ||
       route.node || route.practice || route.version || route.item)) ||
     (route.tab === "practice" && (route.view !== "learning" || !route.project || !route.space || route.node || route.version || route.item)) ||
-    (route.tab === "session" && (route.view === "learning" ? (!route.project || !route.space) : route.view !== "work")) ||
+    (route.tab === "session" && (!isEntry(route.view) || !route.project || !route.space)) ||
     (route.view === "work" && (route.mode || route.material || route.path || route.node || route.practice ||
       (!route.item && route.tab !== undefined && (!route.project || !route.space ||
         !["session", "work", "resources", "memory"].includes(route.tab))))) ||
     (route.view === "learning" && route.tab === "work") ||
-    (route.view === "explore" && route.tab && !["resources", "session"].includes(route.tab)) ||
+    (route.view === "explore" && route.tab && (!route.project || !route.space ||
+      !["resources", "session", "memory"].includes(route.tab) || (route.tab === "memory" && hasContentTarget))) ||
     (route.view === "learning" && route.tab === "map" && !planning && route.session && !route.node)
   ) error = "页面上下文不完整或不匹配。";
   return { route, error };
@@ -145,6 +146,10 @@ export function pageAddress(route: PageRoute): string {
   params.set("view", route.view);
   for (const key of [...ids, "tab", "mode", "path", "position"] as const) if (route[key]) params.set(key, route[key]!);
   return `/?${params}`;
+}
+
+export function routeError(target: PageRoute): string {
+  return readPageRoute(new URL(pageAddress(target), window.location.origin).search).error;
 }
 
 /** URL is the page owner; component state is only the accepted history entry. */

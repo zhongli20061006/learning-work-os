@@ -532,3 +532,28 @@ test("U1 foreign or missing Session history targets cannot keep the old Work Ses
     await api.dispose();
   }
 });
+
+test("2.2 错误修订返回干净地图并允许刷新", async ({page}) => {
+  const api = await controlledApi();
+  const {project, space, version} = await createLearningMap(api, "修订检查");
+  try {
+    const home = {view: "learning", project: project.id, space: space.id, tab: "map"};
+    await openTarget(page, {...home, version: version.id, node: version.nodes[0].node_id, nodeRevision: crypto.randomUUID()});
+    await expect(page.getByText(/节点或已确认地图版本不属于/)).toBeVisible();
+    await page.getByRole("button", {name: "返回能力地图", exact: true}).click();
+    await expect(page.getByRole("heading", {name: "学习目标与能力地图"})).toBeVisible();
+    expect(Object.fromEntries(new URL(page.url()).searchParams)).toEqual(home);
+    await page.reload();
+    await expect(page.getByRole("heading", {name: "学习目标与能力地图"})).toBeVisible();
+    const invalid: Record<string, string>[] = [
+      {practiceSession: crypto.randomUUID()}, {position: '{"kind":"practice"}'}, {material: crypto.randomUUID()},
+    ];
+    for (const extra of invalid) {
+      await openTarget(page, {...home, ...extra});
+      await expect(page.getByRole("heading", {name: "无法打开此页面"})).toBeVisible();
+    }
+  } finally {
+    await api.delete(`/api/v1/projects/${project.id}`);
+    await api.dispose();
+  }
+});

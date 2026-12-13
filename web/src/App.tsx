@@ -19,7 +19,7 @@ import { SettingsView } from "./Settings";
 import { LifecycleManagement } from "./LifecycleManagement";
 import { RunTray } from "./RunTray";
 import { immutableRunStatuses } from "./useRunMonitor";
-import { canEnter, isEntry, supportsEntry, usePageNavigation, type PageRoute, type View } from "./navigation";
+import { canEnter, isEntry, mapHome, routeError, supportsEntry, usePageNavigation, type PageRoute, type View } from "./navigation";
 import { readUiPreferences, setUiPreference } from "./uiPreferences";
 import {
   Badge,
@@ -482,17 +482,19 @@ export default function App() {
     );
     if (!originalSpace)
       throw new Error("来源 Space 已不可用，历史内容仍可只读查看。");
-    if (!originalSpace.capabilities.length)
-      throw new Error(
-        "来源 Space 尚未启用交互能力；此处仍可只读查看 Session。",
-      );
-    const next: View = originalSpace.capabilities.includes("work") && !originalSpace.capabilities.includes("learning") ? "work" : "learning";
+    const next = (["learning", "work", "explore"] as const).find(entry => canEnter(originalSpace, entry));
+    if (!next || originalSpace.project_id !== originProjectId)
+      throw new Error("来源空间不可交互，历史内容仍可只读查看。");
+    const target: PageRoute = {view: next, project: originProjectId, space: originSpaceId, session: sessionId, tab: "session"};
+    const invalid = routeError(target);
+    if (invalid) throw new Error(invalid);
     const detail = await domainApi.session(sessionId);
     if (detail.session.project_id !== originProjectId || detail.session.space_id !== originSpaceId)
       throw new Error("会话不属于指定来源。");
-    if (intent === "continue" && detail.session.status === "paused")
+    if (routeRef.current !== route) return;
+    if (intent === "continue" && detail.session.status === "paused" && detail.session.lifecycle_state !== "archived")
       await domainApi.resumeSession(detail.session);
-    go({view: next, project: originProjectId, space: originSpaceId, session: sessionId, tab: "session"}, false, true);
+    if (routeRef.current === route) go(target, false, true);
   };
   const routeAddress = JSON.stringify([route.view, route.project, route.space, route.item, route.fromProject, route.fromSpace]);
   const recentAddress = JSON.stringify(route);
@@ -540,7 +542,8 @@ export default function App() {
           if (route.space) {
             const target = data.spaces.find(entry => entry.id === route.space && entry.project_id === route.project && data.project.id === route.project);
             if (!target) throw new Error("Space 不属于所指定的项目或已不可用。");
-            if (isEntry(route.view) && !supportsEntry(target, route.view))
+            if (isEntry(route.view) && (!supportsEntry(target, route.view) ||
+                (route.tab === "resources" && !target.capabilities.includes("reading"))))
               throw new Error("此 Space 不支持所指定的页面。");
           } else if (["learning", "work", "explore"].includes(route.view)) throw new Error("页面地址缺少 Space，请从项目结构选择。");
           if (active) setOverview(data);
@@ -630,7 +633,7 @@ export default function App() {
         onItemClosed={() => go(itemParent, false, true)}
       />
     );
-  } else if (currentOverview && selectedSpace) {
+  } else if (currentOverview && selectedSpace && isEntry(view)) {
     content = (
       <DomainWorkspace
         key={`${projectId}:${selectedSpace.id}`}
@@ -638,6 +641,8 @@ export default function App() {
         overview={currentOverview}
         space={selectedSpace}
         mode={mode}
+        entryView={view}
+        navigatePage={(target, replace = false) => go(target, replace, true)}
         startTab={
           originSession?.spaceId === selectedSpace.id
             ? "session"
@@ -720,7 +725,7 @@ export default function App() {
     route.item && route.fromProject
       ? {label: "返回项目 Space", action: () => go(itemParent)}
       : route.node
-      ? {label: "返回能力地图", action: () => go({...route, node: undefined, version: undefined, session: undefined, practice: undefined, tab: "map"})}
+      ? {label: "返回能力地图", action: () => go(mapHome(projectId, selectedSpaceId))}
       : view === "settings" || view === "projects" || independentEntry
       ? undefined
       : selectedSpace

@@ -8,7 +8,7 @@ import { ChatRunStatus, latestChatTurn } from "./ChatRunStatus";
 import { ConversationTimeline } from "./ConversationTimeline";
 import { useProposalRequestDraft } from "./useProposalRequestDraft";
 import { readUiPreferences, setUiPreference } from "./uiPreferences";
-import type { PageRoute } from "./navigation";
+import { mapHome, routeError, type Entry, type PageRoute } from "./navigation";
 import { GENERAL_MASTERY_SCOPE, projectMasteryScope } from "./domainTypes";
 import type {
   DomainArtifact,
@@ -170,6 +170,8 @@ export function DomainWorkspace({
   routeTab,
   routeMode,
   routeSessionId,
+  entryView,
+  navigatePage,
   onLocationChange,
   action,
   busy,
@@ -199,6 +201,8 @@ export function DomainWorkspace({
   routeTab?: string;
   routeMode?: string;
   routeSessionId?: string;
+  entryView: Entry;
+  navigatePage: (target: PageRoute, replace?: boolean) => boolean;
   onLocationChange?: (change: Partial<PageRoute>, replace?: boolean) => boolean;
   action: Action;
   busy: boolean;
@@ -257,6 +261,13 @@ export function DomainWorkspace({
   const [restoreError, setRestoreError] = useState("");
   const [sessionRestoreError, setSessionRestoreError] = useState("");
   const nodeOperationEpoch = useRef(0);
+  const root = {view: entryView, project: project.id, space: space.id};
+  const visit = (target: PageRoute, replace = false) => {
+    const error = routeError(target);
+    if (!error && navigatePage(target, replace)) return true;
+    setLocalError(error || "页面尚未切换，请稍后重试。");
+    return false;
+  };
   const locationCallback = useRef(onLocationChange);
   locationCallback.current = onLocationChange;
   const nodeLeaveGuard = useRef<() => boolean>(() => true);
@@ -770,6 +781,10 @@ export function DomainWorkspace({
       // The auxiliary selection may have completed while this read was pending.
       if (mode === "work" && auxiliaryId.current === sessionId)
         throw new Error("此会话已在辅助讨论中使用，主工作区保持原会话。");
+      if (!restoring && !visit(focusedNode ? {
+        ...mapHome(project.id, space.id), session: sessionId, node: focusedNode.node.node_id,
+        version: focusedNode.version.id, nodeRevision: focusedNode.node.node_revision_id,
+      } : {...root, session: sessionId, tab: "session"})) return;
       mainSessionRef.current = sessionId;
       setActiveSession(detail);
       setMessages(rows);
@@ -784,9 +799,7 @@ export function DomainWorkspace({
         localStorage.setItem(workSessionKey, sessionId);
         if (window.matchMedia("(max-width: 1050px)").matches) setDiscussionOpen(false);
       }
-      onHistoryNavigate?.();
-      if (!restoring) locationCallback.current?.({session: sessionId,
-        node: focusedNode?.node.node_id, version: focusedNode?.version.id, tab: focusedNode ? "map" : "session"});
+      if (!restoring) onHistoryNavigate?.();
     } catch (failure) {
       if (sequence === sessionLoadEpoch.current) {
         if (restoring) setSessionRestoreError(humanError(failure));
@@ -912,7 +925,7 @@ export function DomainWorkspace({
       () => domainApi.createSession(space.id, title, focus),
       "Session 已创建",
     );
-    if (result) {
+    if (result && visit({...root, session: result.session.id, tab: "session"})) {
       mainSessionRef.current = result.session.id;
       setActiveSession(result);
       setMessages([]);
@@ -925,7 +938,7 @@ export function DomainWorkspace({
         if (window.matchMedia("(max-width: 1050px)").matches) setDiscussionOpen(false);
       }
       onHistoryNavigate?.();
-      locationCallback.current?.({session: result.session.id, node: undefined, version: undefined, tab: "session"});
+
     }
   };
 
@@ -1036,12 +1049,8 @@ export function DomainWorkspace({
         setActiveSession(normalized);
       }
       if (isCurrent() && !userNavigated.current) {
-        setTab("map");
-        locationCallback.current?.({
-          node: node.node_id, version: version.id, session: openedSessionId, tab: "map",
-          nodeRevision: node.node_revision_id, practice: undefined, practiceSession: undefined,
-          material: undefined, position: undefined, path: undefined,
-        });
+        if (visit({...mapHome(project.id, space.id), node: node.node_id, version: version.id,
+          session: openedSessionId, nodeRevision: node.node_revision_id})) setTab("map");
       }
     } catch (failure) {
       if (!isCurrent()) return;
@@ -1056,13 +1065,11 @@ export function DomainWorkspace({
   };
 
   const closeNodeLearning = () => {
-    if (!confirmWorkspaceDrafts() || !nodeLeaveGuard.current()) return;
+    if (!confirmWorkspaceDrafts() || !nodeLeaveGuard.current() || !visit(mapHome(project.id, space.id))) return;
     invalidateNodeBinding();
     userNavigated.current = true;
     setNodeKey("");
     setTab("map");
-    locationCallback.current?.({node: undefined, nodeRevision: undefined, version: undefined, practice: undefined,
-      practiceSession: undefined, session: undefined, material: undefined, position: undefined, path: undefined, tab: "map"});
   };
 
   const openNodeExercise = async (exerciseId: string) => {
@@ -1087,7 +1094,7 @@ export function DomainWorkspace({
         }
       } catch (failure) {setLocalError(humanError(failure)); return;}
     }
-    if (!nodeLeaveGuard.current()) return;
+    if (!nodeLeaveGuard.current() || !visit({...root, tab: "practice", practice: exerciseId})) return;
     invalidateNodeBinding();
     userNavigated.current = true;
     setNodeKey("");
@@ -1096,8 +1103,6 @@ export function DomainWorkspace({
     sessionLoadController.current?.abort();
     // Keep an already bound Session for its existing practice draft contract.
     // Opening a Practice itself never creates or resumes a Session.
-    locationCallback.current?.({node: undefined, nodeRevision: undefined, version: undefined, session: undefined,
-      practice: exerciseId || undefined, practiceSession: undefined, material: undefined, position: undefined, path: undefined, tab: "practice"});
     setRevealedSolution("");
     setSelectedPracticeId(exerciseId);
     void resumeWriter.write({kind: "practice", practice_id: exerciseId});
@@ -1486,19 +1491,12 @@ export function DomainWorkspace({
     setUiPreference("workDiscussionOpen", next);
     setDiscussionOpen(next);
   };
-  const tabTarget = (next: Tab, planningVersionId?: string, practiceId?: string): Partial<PageRoute> => {
-    const planning = next === "planning";
-    return {
-      tab: planning ? "map" : next,
-      mode: planning ? "planning" : undefined,
-      practice: next === "practice" ? practiceId : undefined,
-      session: undefined,
-      node: undefined,
-      version: planning ? planningVersionId : undefined,
-      material: undefined,
-      path: undefined,
-      nodeRevision: undefined, practiceSession: undefined, position: undefined,
-    };
+  const tabTarget = (next: Tab, planningVersionId?: string, practiceId?: string): PageRoute => {
+    if (next === "planning") return {...mapHome(project.id, space.id), mode: "planning", version: planningVersionId};
+    if (next === "map") return mapHome(project.id, space.id);
+    if (next === "practice") return {...root, view: "learning", tab: next, practice: practiceId};
+    const view = next === "overview" || next === "records" ? "learning" : entryView;
+    return {...root, view, tab: next};
   };
 
   const maySelectTab = (next: Tab, practiceId?: string) => {
@@ -1511,7 +1509,8 @@ export function DomainWorkspace({
 
   const selectTab = (next: Tab, planningVersionId?: string, practiceId = selectedPractice?.id) => {
     const target = tabTarget(next, planningVersionId, practiceId);
-    if (!maySelectTab(next, practiceId) || !locationCallback.current?.(target)) return false;
+    const allowed = target.view !== entryView && leaveGuard ? leaveGuard.current() : maySelectTab(next, practiceId);
+    if (!allowed || !visit(target)) return false;
     userNavigated.current = true;
     invalidateNodeBinding();
     sessionLoadEpoch.current++;
@@ -1546,6 +1545,10 @@ export function DomainWorkspace({
     </nav>
   ) : learningEnabled ? (
     <nav className="domain-tabs" aria-label="Learning 主入口">
+      {entryView === "explore" && <>
+        <button className={tab === "resources" ? "active" : ""} aria-current={tab === "resources" ? "page" : undefined} onClick={() => selectTab("resources")}>资料工作区</button>
+        <button className={tab === "session" ? "active" : ""} aria-current={tab === "session" ? "page" : undefined} onClick={() => selectTab("session")}>阅读讨论</button>
+      </>}
       <button className={tab === "overview" ? "active" : ""} aria-current={tab === "overview" ? "page" : undefined} onClick={() => selectTab("overview")}>学习概览</button>
       <button className={tab === "map" ? "active" : ""} aria-current={tab === "map" ? "page" : undefined} onClick={() => selectTab("map")}>学习地图</button>
       <button className={tab === "records" ? "active" : ""} aria-current={tab === "records" ? "page" : undefined} onClick={() => selectTab("records")}>学习记录</button>
@@ -1588,7 +1591,15 @@ export function DomainWorkspace({
         aria-label={mode === "work" ? "主工作区" : undefined}>
         {resumeWriter.error && <p role="status">{resumeWriter.error}</p>}
         {resumeWriter.pendingConfirmation && <button type="button" onClick={() => void resumeWriter.retry()}>确认原续学位置</button>}
-      {navigationRestoreError ? <><PageIntro eyebrow="导航" title="无法打开此页面" /><p role="alert" className="error-text">{navigationRestoreError}</p><button onClick={() => locationCallback.current?.({node: undefined, version: undefined, session: undefined, tab: mode === "work" ? "session" : "map"})}>{mode === "work" ? "返回工作区" : "返回能力地图"}</button></> : sessionRoutePending ? <p role="status">正在校验并恢复会话…</p> : <>
+      {navigationRestoreError ? <><PageIntro eyebrow="导航" title="无法打开此页面" /><p role="alert" className="error-text">{navigationRestoreError}</p><button onClick={() => {
+        const target = entryView === "learning" ? mapHome(project.id, space.id)
+          : {...root, tab: mode === "work" ? "session" : "resources"};
+        if (!maySelectTab(target.tab as Tab) || !visit(target, true)) return;
+        invalidateNodeBinding();
+        setNodeKey("");
+        setRestoreError("");
+        setSessionRestoreError("");
+      }}>{entryView === "learning" ? "返回能力地图" : "返回工作区"}</button></> : sessionRoutePending ? <p role="status">正在校验并恢复会话…</p> : <>
       {mode === "work" && <header className="work-primary-toolbar">
         <div><span className="eyebrow">WORK · {space.name}</span><h1>{activeSession ? sessionTitle(activeSession.session) : "开始工作"}</h1></div>
         <button className="quiet" aria-label="切换辅助讨论" aria-expanded={discussionOpen}
@@ -1630,11 +1641,7 @@ export function DomainWorkspace({
       {tab === "overview" && learningEnabled && (
         <LearningOverview
           onResume={target => {
-            if (confirmWorkspaceDrafts() && nodeLeaveGuard.current()) locationCallback.current?.({
-              ...target, node: target.node, version: target.version, nodeRevision: target.nodeRevision,
-              session: target.session, practice: target.practice, practiceSession: target.practiceSession,
-              material: target.material, position: target.position, path: undefined,
-            });
+            if (confirmWorkspaceDrafts() && nodeLeaveGuard.current()) visit(target);
           }}
           project={project}
           space={space}
@@ -1654,7 +1661,7 @@ export function DomainWorkspace({
         <LearningRecords projectId={project.id} spaceId={space.id} onOpenRun={openHistoryRun}
           onNavigate={(target) => {
             if (!confirmWorkspaceDrafts() || !nodeLeaveGuard.current()) return;
-            locationCallback.current?.(target);
+            visit(target);
           }} />
       )}
 
@@ -2019,7 +2026,7 @@ export function DomainWorkspace({
                   <h3>{selectedPractice.title}</h3>
                   {selectedPractice.node_focus && <button className="quiet" onClick={() => {
                     if (practiceDraftDirty && !window.confirm("回答尚未保存，返回节点会放弃修改。确定继续吗？")) return;
-                    locationCallback.current?.({practice: undefined, session: undefined, tab: "map", node: selectedPractice.node_focus!.node_id, version: selectedPractice.node_focus!.graph_version_id});
+                    visit({...mapHome(project.id, space.id), node: selectedPractice.node_focus!.node_id, version: selectedPractice.node_focus!.graph_version_id});
                   }}>返回学习节点</button>}
                   <Markdown>{selectedPractice.instructions}</Markdown>
                   <Field label={selectedPractice.coding_config ? "Python 代码" : "你的回答"}>
@@ -2793,8 +2800,7 @@ export function DomainWorkspace({
                 <p className="fine-print">来源：独立 Work · 明确关联到 {space.name}</p>
                 <button type="button" disabled={!onLocationChange || busy} onClick={() => {
                   if (leaveGuard ? !leaveGuard.current() : !nodeLeaveGuard.current() || !maySwitchMain()) return;
-                  locationCallback.current?.({view: "work", item: item.id, project: undefined, space: undefined,
-                    node: undefined, version: undefined, session: undefined, tab: undefined,
+                  visit({view: "work", item: item.id,
                     fromProject: project.id, fromSpace: space.id});
                 }}>打开独立任务 {item.title}</button>
               </article>)}

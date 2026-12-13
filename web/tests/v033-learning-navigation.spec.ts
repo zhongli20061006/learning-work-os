@@ -262,3 +262,31 @@ for (const entry of ["work", "learning", "projects", "fallback"] as const) {
     }
   });
 }
+
+for (const target of ["map", "records", "session", "memory"]) {
+  test(`2.2 Explore 切换 ${target} 后保持准确地址`, async ({page, request}) => {
+    const {project, space} = await createLearningProject(request);
+    const reading = target === "memory" ? await (await request.post(`/api/v1/projects/${project.id}/spaces`, {
+      data: {name: "仅阅读", preset: "custom", capabilities: ["reading"]},
+    })).json() : space;
+    const root = {view: "explore", project: project.id, space: reading.id, tab: "resources"};
+    await page.goto(`/?${new URLSearchParams(root)}#access=${encodeURIComponent(process.env.PLAYWRIGHT_CONTROL_CAPABILITY!)}`);
+    const name = {map: "学习地图", records: "学习记录", session: "阅读讨论", memory: "记忆管理"}[target]!;
+    const button = page.getByRole("button", {name, exact: true});
+    if (target === "memory") await expect(page.getByRole("button", {name: "学习地图"})).toHaveCount(0);
+    await button.click({timeout: 5000});
+    const expected = {...root, tab: target, view: ["map","records"].includes(target) ? "learning" : "explore"};
+    const check = async () => {
+      await expect(button).toHaveAttribute("aria-current", "page");
+      expect(Object.fromEntries(new URL(page.url()).searchParams)).toEqual(expected);
+    };
+    await check();
+    await page.reload();
+    await check();
+    await page.goBack();
+    await expect(page.getByRole("button", {name: "资料工作区", exact: true})).toHaveAttribute("aria-current", "page");
+    expect(Object.fromEntries(new URL(page.url()).searchParams)).toEqual(root);
+    await page.goForward();
+    await check();
+  });
+}

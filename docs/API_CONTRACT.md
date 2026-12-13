@@ -154,6 +154,8 @@ Project/Space overview、shared-content 和旧 Material 消费者均使用不含
 
 `GET /history` 新增可选 `project_id`、`space_id` 查询参数。`space_id` 必须同时带 `project_id`; 两者须属于当前默认 Workspace 且 Space 须属于该 Project, 否则分别返回 404/422。过滤在排序和分页前执行, 游标 payload 绑定 `type,q,sort,project_id,space_id`; 使用另一组过滤条件重放游标返回 400。GET 仍不写最近访问、不建 Snapshot/Run/Usage、不改 Session 状态。`type=learning` 的真实覆盖边界不变, B1 不用它冒充完整练习证据。
 
+2026-12-13 补充。Learning、Work、Explore 的空间入口分别要求 learning、work、reading 能力。Explore 的 resources、session 和 memory 必须同时指定 project 与 space。混合空间从 Explore 打开概览、地图或学习记录时，保留原项目和空间并切到 Learning。阅读讨论仍在 Explore。普通切页构造完整新地址，退出节点后地图仅保留 view、project、space、tab，失配返回替换错误历史项。nodeRevision 依附 node 和 version，practiceSession 依附 practice，path 依附 material。续学恢复按目标保留原有定位和讨论身份，恢复本身不写入。
+
 页面地址由前端唯一 owner 生成和校验: Learning 主入口为 `tab=overview|map|records|memory`; 独立工作区为 `tab=resources|practice`; 路线共创为 `tab=map&mode=planning`。旧 `tab=planning` 规范化为后者, 旧 `tab=reading` 规范化为 `tab=resources`。节点深链保留 `node`+`version`; 只有显式 `session` 才恢复原 Tutor; resources 的 `material`+`path` 仍由后端归属/清单验证, URL 本身不授予访问。未知、重复或跨能力组合返回地址错误, 不选择最近对象或第一条替代。Work 的 session/work/resources/memory 旧入口保持可访问。
 
 ## v0.3.1 F2/F3 修复合同（2026-10-18；统一验收待定）
