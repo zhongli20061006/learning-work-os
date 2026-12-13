@@ -8,7 +8,9 @@
 
 **技术栈与基线**　React 19、TypeScript、Vite、PDF.js、CodeMirror、Playwright，FastAPI 提供现有接口。2026-12-12 核对 `codex/v033-learning-experience`，HEAD 与 `82c0968c4c8fd2999c35f75f0653af70fe1ec586` 相同。初始仅见未跟踪的 `.idea/`。下文行号按该提交，从 1 开始，路径相对仓库根目录。
 
-**实施授权**　2026-12-12 整体方案已确认。Batch 1 的 1.1–1.3 已本地实施。类型检查及六文件 55 项自动回归通过，详见[验证记录](VERIFICATION.md)。2026-12-13 用户授权启动 Batch 2，2.1–2.4 已完成本地实施与自动验证，当前为 `WAITING_FOR_USER_ACCEPTANCE`。2026-12-13 用户授权启动 Batch 3，3.0–3.6 已本地实施。主题接入后通过实际快捷按钮渲染矩阵。三张 Windows Chromium 基准分两步建立，概览和地图随 3.5 入库，深色节点阅读随 3.6 入库。详见[验证记录](VERIFICATION.md)。Batch 3 等待用户验收，Batch 4 未启动。
+**实施授权**　2026-12-12 整体方案已确认。Batch 1 的 1.1–1.3 已本地实施。类型检查及六文件 55 项自动回归通过，详见[验证记录](VERIFICATION.md)。2026-12-13 用户授权启动 Batch 2，2.1–2.4 已完成本地实施与自动验证，当前为 `WAITING_FOR_USER_ACCEPTANCE`。2026-12-13 用户授权启动 Batch 3，3.0–3.6 已本地实施。主题接入后通过实际快捷按钮渲染矩阵。三张 Windows Chromium 基准分两步建立，概览和地图随 3.5 入库，深色节点阅读随 3.6 入库。详见[验证记录](VERIFICATION.md)。Batch 3 等待用户验收。
+
+**Batch 4 进度**　2026-12-13 获准后完成 4.1–4.3。本地分四次提交功能和测试，另一次提交文档。主回归、关联返回补测和主题截图范围见[验证记录](VERIFICATION.md)。状态为 `WAITING_FOR_USER_ACCEPTANCE`，尚未部署到 18770。
 
 **初次审查的证据边界**　仅阅读仓库源码、文档、用例和 Git 状态，未启动应用、连接数据库、调用模型、运行测试或生成截图。文中“相符 / 有差异”对照本次需求描述。1055px、0/3 和实际触控框来自待复核现象。静态审查可确认机制，不能还原当时的窗口、内容和缩放偏好。第 5 节为验收目标，实际覆盖以验证记录为准。
 
@@ -169,9 +171,11 @@ function mapHome(project: string, space: string): PageRoute {
 
 ### Batch 4 · 外围统一和文案
 
-- [ ] **4.1　Work 首屏**　Codex 在 `web/src/Work.tsx` 为首页保留一份 IndependentWork 实例，可用插槽将其既有 create 按钮送到顶部动作区，保留 canLeave、loading、busy 和编辑中行为。新建时展开并聚焦原任务表单，编辑或深链重开时表单先于长项目列表。Antigravity 给列表加局部限高、滚动及选中可见，保留“进入 Work Space”“新建项目”、独立任务历史和无项目路径。`web/tests/work-layout.spec.ts`、`web/tests/u1-home.spec.ts` 验证。单独回退 DOM 排序及相应样式。
-- [ ] **4.2　项目、Explore 与学习首页**　Codex 在 `web/src/App.tsx` 先分加载与错误，再分无项目、已有项目待选、无可读空间、已有可读空间四态。分别提供创建、选择项目、管理空间、选择阅读空间，不擅自进入第一项。Antigravity 调整 `web/src/Learning.tsx`、`web/src/RecentLearning.tsx` 和 `web/src/SpaceCreationPanel.tsx`。将“Project Space”改为“项目空间”，保留自定义名称及项目层级。`web/tests/f1-project-navigation.spec.ts`、`web/tests/u1-navigation.spec.ts` 验证。撤回展示分支，不撤 2.1 的能力校验。
-- [ ] **4.3　记录、记忆、设置和字号**　Antigravity 修改 `web/src/LearningRecords.tsx`、`web/src/HistoryCenter.tsx`、`web/src/Settings.tsx` 和第 1 节列出的 CSS，Codex 接 `web/src/DomainWorkspace.tsx` 的记忆文案。记录提示改为“这里只显示当前空间的学习记录。打开历史不会继续已暂停的讨论。”记忆提示改为“确认、修改或删除记忆，查看每条记忆的来源和使用范围。”保留必要的计费单位、修订冲突、删除后果和执行限制。保留“新建任务”等既有可访问名称。`web/tests/history-center.spec.ts`、`web/tests/v033-b6-memory.spec.ts`、`web/tests/workspace.spec.ts` 验证。字号与文字可分别撤回，保持真实筛选和存储逻辑。
+实际落地沿用现有服务接口。本批提交依次为 Work、Explore 与学习首页、记录和记忆文案、字号与截图检查。回退时从末项逆序撤回对应代码及测试，保留已有业务数据。下列分工沿用规划时的建议。
+
+- [x] **4.1　Work 首屏**　Codex 在 `web/src/Work.tsx` 为首页保留一份 IndependentWork 实例，通过 projectPanel 插槽将项目列表放在顶部动作和编辑器之后，保留 canLeave、loading、busy 和编辑中行为。新建时展开并聚焦原任务表单，编辑或深链重开时表单先于长项目列表。Antigravity 给列表加局部限高、滚动及选中可见，保留“进入 Work Space”“新建项目”、独立任务历史和无项目路径。`web/tests/work-layout.spec.ts`、`web/tests/u1-home.spec.ts` 验证。单独回退 DOM 排序及相应样式。
+- [x] **4.2　项目、Explore 与学习首页**　Codex 在 `web/src/App.tsx` 先分加载与错误，再分无项目、已有项目待选、无可读空间、已有可读空间四态。分别提供创建、选择项目、管理空间、选择阅读空间，不擅自进入第一项。Antigravity 调整 `web/src/Learning.tsx`、`web/src/RecentLearning.tsx` 和 `web/src/SpaceCreationPanel.tsx`。将“Project Space”改为“项目空间”，保留自定义名称及项目层级。`web/tests/f1-project-navigation.spec.ts`、`web/tests/u1-navigation.spec.ts` 验证。撤回展示分支，不撤 2.1 的能力校验。
+- [x] **4.3　记录、记忆、设置和字号**　Antigravity 修改 `web/src/LearningRecords.tsx`、`web/src/HistoryCenter.tsx`、`web/src/Settings.tsx` 和第 1 节列出的 CSS，Codex 接 `web/src/DomainWorkspace.tsx` 的记忆文案。记录提示改为“这里只显示当前空间的学习记录。打开历史不会继续已暂停的讨论。”记忆提示改为“确认、修改或删除记忆，查看每条记忆的来源和使用范围。”保留必要的计费单位、修订冲突、删除后果和执行限制。保留“新建任务”等既有可访问名称。`web/tests/history-center.spec.ts`、`web/tests/v033-b6-memory.spec.ts`、`web/tests/workspace.spec.ts` 验证。字号与文字可分别撤回，保持真实筛选和存储逻辑。
 
 ## 4. 三套皮肤 Design Token 映射规范
 
@@ -333,6 +337,8 @@ npm run test:e2e -- --workers=1 ui-themes.spec.ts v033-b3-pdf-reader.spec.ts v03
 # Batch 4
 npm run test:e2e -- --workers=1 u1-home.spec.ts u1-navigation.spec.ts work-layout.spec.ts f1-project-navigation.spec.ts history-center.spec.ts v033-b6-memory.spec.ts ui-themes.spec.ts
 npm run test:e2e -- --workers=1 workspace.spec.ts -g "S1-W independent Work|settings keep the provider key"
+npm run test:e2e -- --workers=1 workspace.spec.ts -g "S2-WT opens|S2-LA opens|S1-W save failure|S1-P Projects|S1-L independent Learning|project creation and Learning"
+npm run test:e2e -- --workers=1 f3-lifecycle.spec.ts v033-b2-material-library.spec.ts
 # 各批涉及 TS 时
 npm run typecheck
 ```
@@ -345,7 +351,7 @@ npm run typecheck
 - [ ] **Batch 2**　上传两份 PDF，点击非首份，核对 material ID、无 path、目标 document/original、非零 canvas 与题名，无旧 file 请求和自动解析。明确选择仅一次续学，刷新为零。再测原件未解析、已删除、缺 document、跨空间、旧摘要失配、旧快照有效与无效路径。抽屉验键盘打开、首焦点、循环、Esc、遮罩、导航成功、拒绝离开、加载失败、640→641px 和嵌套弹窗。
 
 - [ ] **Batch 3**　四种概览状态加读取中、失败与重试。共创测空白、长输入至 160px、换行通知、已有候选、生成中及失败。地图用固定三节点、真前置边和新版本空偏好，另测旧缩放与大量节点列表。练习弹层一次只开一个，运行详情覆盖后关闭不落焦到隐藏元素。节点导师、步骤辅导各填不同文本，切布局和主题后保留两份、会话 ID、步骤、文件、撤销栈与阅读位置，无新业务写。
-- [ ] **Batch 4**　项目数 0、1、30 和长标题，独立任务新建、冲突保稿、重开、关联返回与项目选择可达。Explore 四态互斥。核对记忆主题、项目、个人范围及来源失效、删除确认。设置运行环境 503 时历史与主题仍可用。对照角色名更新文案断言，禁止旧批次术语再次出现在产品界面。
+- [x] **Batch 4**　项目数 0、1、30 和长标题，独立任务新建、冲突保稿、重开、关联返回与项目选择可达。Explore 四态互斥。核对记忆主题、项目、个人范围及来源失效、删除确认。设置运行环境 503 时历史与主题仍可用。对照角色名更新文案断言，禁止旧批次术语再次出现在产品界面。
 
 ### 5.3 视口与皮肤对照
 
