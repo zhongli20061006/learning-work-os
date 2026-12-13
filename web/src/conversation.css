@@ -606,3 +606,9 @@
   padding-inline: 10px;
   border-radius: 15px;
 }
+
+main:has(.learning-planning-mode, .learning-map-page, .learning-overview) .workspace-navigation {
+  margin-block-end: 12px;
+  gap: 4px 16px;
+}
+.breadcrumbs button { overflow-wrap: anywhere; }

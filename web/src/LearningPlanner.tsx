@@ -10,9 +10,11 @@ import {DiscussionTextarea} from "./learning/DiscussionComposer";
 import {learningPlanningApi as planningApi} from "./learningPlanningApi";
 import {versionToDraft, type PlanDraft, type PlanningState, type PlanningVersion} from "./learningPlanningTypes";
 import {PlanningCandidatePane} from "./PlanningCandidatePane";
+import {useAvailableHeight} from "./useAvailableHeight";
 import "./learningPlanner.css";
 
 interface Props {
+  onBack?: () => void;
   graphId: string;
   initialSessionId?: string;
   initialVersionId?: string;
@@ -51,7 +53,9 @@ export function LearningPlanner(props: Props) {
   return <Planner key={JSON.stringify([props.graphId, props.initialSessionId, props.initialVersionId])} {...props} />;
 }
 
-function Planner({graphId, initialSessionId = "", initialVersionId, onChanged, onRun, onDirtyChange}: Props) {
+function Planner({onBack, graphId, initialSessionId = "", initialVersionId, onChanged, onRun, onDirtyChange}: Props) {
+  const measure = useAvailableHeight();
+  const back = onBack && <button className="quiet" onClick={onBack}>← 返回已启用地图</button>;
   const [state, setState] = useState<PlanningState>();
   const [versions, setVersions] = useState<PlanningVersion[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -456,7 +460,7 @@ function Planner({graphId, initialSessionId = "", initialVersionId, onChanged, o
   }
 
   if (!state) return <section className="learning-planner" aria-label="路线共创">
-    <h2>路线共创</h2>
+    {back}<h2>路线共创</h2>
     {error ? <><p role="alert">{error}</p><button onClick={() => {setError(""); setLoadCounter(value => value + 1);}}>重试读取</button></> : <p role="status">正在读取规划状态…</p>}
   </section>;
 
@@ -467,8 +471,12 @@ function Planner({graphId, initialSessionId = "", initialVersionId, onChanged, o
 
   return <section className="learning-planner" aria-label="路线共创">
     <header className="planner-heading">
-      <h2>路线共创</h2>
+      {back}<h2>路线共创</h2>
       <div className="button-row">
+        <button className="planner-preview-jump" onClick={event => {
+          const candidate = event.currentTarget.closest(".learning-planner")?.querySelector<HTMLElement>(".planner-candidate");
+          if (candidate) { candidate.tabIndex = -1; candidate.focus(); candidate.scrollIntoView({block: "start"}); }
+        }}>查看预览</button>
         <button className="quiet" disabled={busy} onClick={() => void perform(async () => {
           await reload(!dirty && selectedId === (state.workspace?.candidate_version_id ?? null));
           if (sessionId && belongs) setDiscussionCounter(value => value + 1);
@@ -481,7 +489,7 @@ function Planner({graphId, initialSessionId = "", initialVersionId, onChanged, o
     </header>
     {error && <p className="planner-error" role="alert">{error}</p>}
     {notice && <p className="planner-notice" role="status">{notice}</p>}
-    <div className="planner-columns">
+    <div className="planner-columns" ref={measure}>
       <section className="planner-discussion" aria-label="路线讨论">
         <header className="planner-discussion-heading">
           {state.sessions.length > 0 ? <label>讨论记录

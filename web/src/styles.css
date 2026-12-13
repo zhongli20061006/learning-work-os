@@ -3045,3 +3045,22 @@ td small {
 .app-shell:has(.learning-workspace.is-reading-focused) > .sidebar,
 .app-shell:has(.learning-workspace.is-reading-focused) > .workspace > .topbar { display: none; }
 .app-shell:has(.learning-workspace.is-reading-focused) > .workspace { width: 100%; margin-left: 0; }
+
+.workspace main:has(.learning-planning-mode, .learning-map-page, .learning-overview) {
+  padding-block-start: 16px;
+  padding-inline: clamp(14px, 2.1vw, 32px);
+}
+.domain-primary:has(.learning-planning-mode, .learning-map-page, .learning-overview) {
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.domain-tabs .new-learning-session { margin-inline-start: auto; color: var(--link); }
+.learning-planning-mode { min-width: 0; }
+@media (max-width: 640px) {
+  .domain-primary:has(.learning-planning-mode, .learning-map-page, .learning-overview) .domain-tabs {
+    flex-wrap: wrap;
+    gap: 3px;
+    padding-bottom: 5px;
+  }
+  .domain-tabs button { font-size: var(--font-label); padding: 7px; }
+}

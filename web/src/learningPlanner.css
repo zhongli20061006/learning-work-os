@@ -1,6 +1,7 @@
-.learning-planner { min-width: 0; }
+.learning-planner { min-width: 0; container-type: inline-size; }
 .planner-heading { display: flex; align-items: center; justify-content: space-between; gap: .75rem; margin: .5rem 0 .8rem; }
-.planner-heading h2 { margin: 0; }
+.planner-heading h2 { margin: 0 auto 0 0; font-size: var(--font-title); }
+.planner-preview-jump { display: none; }
 .planner-heading .button-row { margin: 0; }
 .planner-columns {
   display: grid;
@@ -9,7 +10,7 @@
   gap: 1rem;
   min-width: 0;
   min-height: 0;
-  height: max(380px, calc(100dvh - 180px));
+  height: max(320px, var(--available-height, 60dvh));
 }
 .planner-discussion, .planner-candidate {
   display: flex;
@@ -88,13 +89,22 @@
 .planner-run-state progress { display: block; width: 100%; height: 5px; margin-bottom: .45rem; accent-color: var(--green); }
 .planner-run-state .button-row { margin: 0; gap: .4rem; }
 
-@media (max-width: 980px) {
+.planner-discussion .planner-run-state { max-height: 9rem; overflow: auto; }
+.planner-discussion .planner-composer { min-height: 0; max-height: 70%; overflow: auto; }
+.planner-discussion .planner-conversation { min-height: 0; }
+.planner-heading { flex-wrap: wrap; }
+@container (max-width: 695px) {
+  .planner-preview-jump { display: inline-flex; }
   .planner-columns { grid-template-columns: minmax(0, 1fr); height: auto; }
-  .planner-discussion { height: max(350px, 60dvh); }
-  .planner-candidate { max-height: 75dvh; min-height: 250px; }
+  .planner-discussion { height: max(320px, var(--available-height, 60dvh)); }
+  .planner-candidate { height: 75dvh; min-height: 300px; }
 }
-@media (max-width: 540px) {
-  .planner-heading { align-items: start; flex-direction: column; }
+@container (max-width: 540px) {
+  .planner-heading { gap: .35rem; }
+  .planner-heading .button-row { flex-basis: 100%; }
+  .planner-heading button { padding: 6px 9px; }
+  .planner-heading h2 { font-size: 17px; }
+  .planner-composer .discussion-send { min-width: var(--touch-comfort); min-height: var(--touch-comfort); }
   .planner-edge { grid-template-columns: minmax(0, 1fr) 70px minmax(0, 1fr); }
   .planner-edge button { grid-column: 1 / -1; }
   .planner-diff-columns { grid-template-columns: minmax(0, 1fr); }

@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
-import { openApp } from "./helpers";
+import { expectInFrame, openApp } from "./helpers";
 
 const driveModel = promisify(execFile);
 
@@ -207,3 +207,20 @@ test("刷新后可从格式失败恢复，取消排队生成后可继续发送",
   await expect(planner.locator("article.message.user").filter({ hasText: retainedInput })).toBeVisible();
   await planner.getByRole("button", { name: "取消当前任务", exact: true }).click();
 });
+
+for (const [width, height] of [[1366,768], [1024,768], [390,844]]) {
+  test(`共创首屏 ${width} 输入与发送完整可用`, async ({page, request}) => {
+    await page.setViewportSize({width, height});
+    const {planner} = await openBlankPlanner(page, request);
+    const input = planner.locator(".planner-composer textarea");
+    await expect(input).toBeEnabled();
+    await page.evaluate(() => document.fonts.ready);
+    expect(await page.evaluate(() => scrollY)).toBe(0);
+    await expectInFrame(page, input, ".planner-discussion");
+    await input.fill("长输入自动增长\n".repeat(12));
+    await expectInFrame(page, input, ".planner-discussion");
+    await expectInFrame(page, planner.locator(".discussion-send"), ".planner-discussion");
+    if (width === 390) await planner.getByRole("button", {name: "查看预览"}).click();
+    await expect(planner.locator(".planner-candidate")).toBeInViewport();
+  });
+}

@@ -1593,6 +1593,7 @@ export function DomainWorkspace({
       <button className={tab === "map" ? "active" : ""} aria-current={tab === "map" ? "page" : undefined} onClick={() => selectTab("map")}>学习地图</button>
       <button className={tab === "records" ? "active" : ""} aria-current={tab === "records" ? "page" : undefined} onClick={() => selectTab("records")}>学习记录</button>
       <button className={tab === "memory" ? "active" : ""} aria-current={tab === "memory" ? "page" : undefined} onClick={() => selectTab("memory")}>记忆管理</button>
+      {tab === "map" && <button className="new-learning-session" onClick={() => void createSession("学习 Session")}>新建 Session</button>}
     </nav>
   ) : (
     <nav className="domain-tabs" aria-label="阅读工作区">
@@ -1646,7 +1647,7 @@ export function DomainWorkspace({
           title={discussionOpen ? "收起辅助讨论" : "展开辅助讨论"}
           onClick={toggleDiscussion}>{discussionOpen ? "收起讨论" : "辅助讨论"}</button>
       </header>}
-      {mode !== "work" && !nodeLearning && !["overview", "records", "memory", "resources", "practice"].includes(tab) && <PageIntro
+      {mode !== "work" && !nodeLearning && !["overview", "map", "records", "memory", "resources", "practice"].includes(tab) && <PageIntro
         eyebrow={`LEARNING / ${space.name.toUpperCase()}`}
         title="围绕能力节点学习与实践"
         actions={
@@ -1751,8 +1752,7 @@ export function DomainWorkspace({
 
       {tab === "map" && learningEnabled && !nodeLearning && planningMode && graph && (
         <section className="learning-planning-mode" aria-label="路线共创模式">
-          <button className="quiet" onClick={() => selectTab("map")}>← 返回已启用地图</button>
-          <LearningPlanner graphId={graph.graph.id} initialSessionId={initialSessionId} initialVersionId={initialPlanningVersionId}
+          <LearningPlanner onBack={() => selectTab("map")} graphId={graph.graph.id} initialSessionId={initialSessionId} initialVersionId={initialPlanningVersionId}
             onDirtyChange={setPlanningDirty} onRun={watchRun}
             onChanged={async () => {setGraph(await domainApi.graph(space.id)); await refresh();}} />
         </section>
