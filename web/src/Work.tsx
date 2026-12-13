@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api, ApiError } from "./api";
 import { domainApi } from "./domainApi";
 import type {
@@ -37,6 +37,7 @@ export function IndependentWork({
   onItemClosed,
   routeControlled = false,
   startCreate = false,
+  projectPanel,
 }: {
   refreshKey: number;
   leaveGuard: { current: () => boolean };
@@ -48,6 +49,7 @@ export function IndependentWork({
   onItemClosed?: () => void;
   routeControlled?: boolean;
   startCreate?: boolean;
+  projectPanel?: ReactNode;
 }) {
   const [items, setItems] = useState<WorkItem[]>([]);
   const [associationItem, setAssociationItem] = useState<WorkItem | null>(null);
@@ -262,6 +264,40 @@ export function IndependentWork({
     }
   };
 
+  const history = !editing && (
+    <>
+      {loading && (
+        <div className="loading" role="status">
+          正在读取任务列表…
+        </div>
+      )}
+      {!loading && !error && items.length === 0 && (
+        <Empty title="还没有任务内容">
+          点击“新建任务”，保存你的第一个任务说明。
+        </Empty>
+      )}
+      <div className="record-list">
+        {items.map((saved) => (
+          <button
+            key={saved.id}
+            className="record-button"
+            disabled={busy}
+            aria-label={`重开任务 ${saved.title}`}
+            onClick={() => void open(saved)}
+          >
+            <span>
+              {saved.title}
+              <small>{saved.instructions || "尚未填写说明"}</small>
+            </span>
+            <span className="tiny">
+              {manualTaskLabels[saved.status]} · 重开任务
+            </span>
+          </button>
+        ))}
+      </div>
+    </>
+  );
+
   return (
     <>
       <PageIntro
@@ -281,6 +317,7 @@ export function IndependentWork({
       >
         {editing
           ? "保存任务内容与进度，随时回来继续编辑。"
+          : projectPanel ? "可以单独记录任务，也可以选择项目，继续处理其中的文件、任务和成果。"
           : "记录要做的事，保存后随时回来查看和调整进度。"}
       </PageIntro>
       {error && (
@@ -293,7 +330,7 @@ export function IndependentWork({
           {notice}
         </div>
       )}
-      {editing ? (
+      {editing && (
         <Panel title={item ? item.title : "任务内容"}>
           <form
             onSubmit={(event) => {
@@ -403,39 +440,14 @@ export function IndependentWork({
             </button>
           )}
         </Panel>
-      ) : (
-        <>
-          {loading && (
-            <div className="loading" role="status">
-              正在读取任务列表…
-            </div>
-          )}
-          {!loading && !error && items.length === 0 && (
-            <Empty title="还没有任务内容">
-              点击“新建任务”，保存你的第一个任务说明。
-            </Empty>
-          )}
-          <div className="record-list">
-            {items.map((saved) => (
-              <button
-                key={saved.id}
-                className="record-button"
-                disabled={busy}
-                aria-label={`重开任务 ${saved.title}`}
-                onClick={() => void open(saved)}
-              >
-                <span>
-                  {saved.title}
-                  <small>{saved.instructions || "尚未填写说明"}</small>
-                </span>
-                <span className="tiny">
-                  {manualTaskLabels[saved.status]} · 重开任务
-                </span>
-              </button>
-            ))}
-          </div>
-        </>
       )}
+      {projectPanel}
+      {!editing && (projectPanel ? (
+        <details className="secondary-section" open>
+          <summary>独立任务历史</summary>
+          {history}
+        </details>
+      ) : history)}
       {associationItem && (
         <WorkAssociationManager
           item={associationItem}
@@ -446,10 +458,7 @@ export function IndependentWork({
   );
 }
 
-/**
- * Work 的顶层入口：先恢复或创建 Project，再进入已有的 Work Space。
- * 独立任务仍保留在下方，兼容没有项目上下文的历史任务。
- */
+/** The task editor owns its own draft, regardless of project selection. */
 export function WorkHome({
   projects,
   loading,
@@ -465,48 +474,55 @@ export function WorkHome({
   onSelectProject: (id: string) => void;
   onCreateProject: () => void;
   onEnterProject: () => void;
-} & Parameters<typeof IndependentWork>[0]) {
-  return (
-    <>
-      <PageIntro eyebrow="WORK / 工作空间" title="选择一个项目开始工作">
-        Work 围绕项目上下文组织文件、任务、运行和成果。你也可以先创建项目，再进入对应的 Work Space。
-      </PageIntro>
-      <Panel title={projects.length ? "已有项目" : "还没有工作项目"}>
-        {loading ? (
-          <div className="loading" role="status">正在读取项目…</div>
-        ) : projects.length ? (
-          <div className="record-list">
-            {projects.map((project) => (
-              <button
-                key={project.id}
-                className={`record-button ${selectedProjectId === project.id ? "active" : ""}`}
-                onClick={() => onSelectProject(project.id)}
-              >
-                <span>
-                  {project.title}
-                  <small>{project.goal || "尚未填写项目目标"}</small>
-                </span>
-                <span className="tiny">{selectedProjectId === project.id ? "已选择" : "选择项目"}</span>
-              </button>
-            ))}
-          </div>
-        ) : (
-          <Empty title="从一个项目开始">
-            创建项目后，系统会自动准备学习和工作两个 Space。
-          </Empty>
-        )}
-        <div className="form-actions">
-          <button className="primary" onClick={onEnterProject} disabled={!selectedProjectId}>
-            进入 Work Space
-          </button>
-          <button onClick={onCreateProject}>新建项目</button>
+} & Omit<Parameters<typeof IndependentWork>[0], "projectPanel">) {
+  const list = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const container = list.current;
+    const active = container?.querySelector<HTMLElement>('[aria-pressed="true"]');
+    if (!container || !active) return;
+    const top = active.offsetTop;
+    if (top < container.scrollTop || top + active.offsetHeight > container.scrollTop + container.clientHeight)
+      container.scrollTop = top;
+  }, [projects, selectedProjectId]);
+
+  const projectPanel = (
+    <Panel title={projects.length ? "已有项目" : "还没有工作项目"}>
+      {loading && !projects.length ? (
+        <div className="loading" role="status">正在读取项目…</div>
+      ) : projects.length ? (
+        <div ref={list} className="record-list work-project-list" role="region" aria-label="工作项目列表">
+          {projects.map((project) => (
+            <button
+              key={project.id}
+              aria-pressed={selectedProjectId === project.id}
+              className={`record-button ${selectedProjectId === project.id ? "active" : ""}`}
+              onClick={() => onSelectProject(project.id)}
+            >
+              <span>
+                {project.title}
+                <small>{project.goal || "尚未填写项目目标"}</small>
+              </span>
+              <span className="tiny">{selectedProjectId === project.id ? "已选择" : "选择项目"}</span>
+            </button>
+          ))}
         </div>
-      </Panel>
-      <details className="secondary-section" open>
-        <summary>独立任务历史</summary>
-        <IndependentWork {...taskProps} />
-      </details>
-    </>
+      ) : (
+        <Empty title="从一个项目开始">
+          创建项目后就能进入工作空间。独立任务无需创建项目。
+        </Empty>
+      )}
+      <div className="form-actions">
+        <button className="primary" onClick={onEnterProject} disabled={!selectedProjectId}>
+          进入 Work Space
+        </button>
+        <button onClick={onCreateProject}>新建项目</button>
+      </div>
+    </Panel>
+  );
+  return (
+    <div className="work-home">
+      <IndependentWork {...taskProps} projectPanel={projectPanel} />
+    </div>
   );
 }
 

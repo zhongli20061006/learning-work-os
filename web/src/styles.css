@@ -3078,3 +3078,26 @@ td small {
     backdrop-filter: blur(var(--blur));
   }
 }
+
+.work-home .page-intro { margin-bottom: 20px; }
+.work-home .intro-actions { margin-top: 0; }
+.work-home .intro-actions button { min-height: var(--touch-comfort); }
+.work-home .work-project-list {
+  position: relative;
+  max-height: clamp(148px, 32dvh, 320px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+.work-home .record-button { padding: 12px; gap: 10px; }
+.work-home .record-button > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.work-home .record-button .tiny { flex: none; }
+.work-project-list .active { box-shadow: inset 3px 0 var(--link); }
+.work-project-list button:focus-visible { outline-offset: -3px; }
+.work-home .form-actions { flex-wrap: wrap; }
+.work-home .panel-heading h2 { overflow-wrap: anywhere; }
+@media (max-width: 640px) {
+  .work-home .intro-actions { margin-top: 14px; }
+  .work-home .intro-actions button { width: 100%; }
+  .work-home .form-actions { gap: 8px; }
+}

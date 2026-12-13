@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { controlledApi, openApp } from "./helpers";
+import { controlledApi, expectInFrame, openApp } from "./helpers";
 
 test.setTimeout(45000);
 
@@ -701,3 +701,55 @@ test("2.4 Work 历史读取失败保留抽屉，重试成功收起，切空间�
     await expect(page.locator("#main-content")).toBeFocused();
   } finally {await f.cleanup();}
 });
+
+for (const [width, height, count] of [[1366,768,30], [1024,768,30], [390,844,30], [390,844,1], [390,844,0]]) {
+  test(`4.1 Work 首屏 ${width} 宽，${count} 个项目时独立新建和重开任务`, async ({page}, testInfo) => {
+    await page.setViewportSize({width,height});
+    const projects = Array.from({length:count}, (_, i) => ({
+      id: crypto.randomUUID(), title: `项目${i+1} · ` + (i === 0 ? "LongTitle".repeat(11) : "工作计划"), goal: "分阶段交付",
+    }));
+    await page.route("**/api/v1/projects", route => route.fulfill({json:projects}));
+    await page.route("**/projects/*/overview", route => route.fulfill({json:{
+      project: projects.find(p => route.request().url().includes(p.id)), spaces:[],
+    }}));
+    const item = {id:crypto.randomUUID(), title:"历史任务", instructions:"原说明", acceptance_criteria:"验收", status:"planned", revision:1};
+    await page.route("**/api/v1/work-items", route => route.fulfill({json:[item]}));
+    await page.route("**/work-items/" + item.id, route => route.request().method() === "PATCH"
+      ? route.fulfill({status:409, json:{detail:"冲突"}}) : route.fulfill({json:item}));
+    const visit = async (suffix = "") => page.goto(`/?view=work${suffix}#access=${encodeURIComponent(process.env.PLAYWRIGHT_CONTROL_CAPABILITY!)}`);
+    await visit();
+    const create = page.getByRole("button",{name:"新建任务",exact:true});
+    await expect(create).toBeEnabled();
+    const enter = page.getByRole("button", {name:"进入 Work Space",exact:true});
+    if (count) await expect(enter).toBeEnabled();
+    else await expect(page.getByRole("heading",{name:"还没有工作项目"})).toBeVisible();
+    await expectInFrame(page, create);
+    await page.screenshot({path:testInfo.outputPath("work-home.png")});
+    if (count === 30) {
+      const list = page.getByRole("region",{name:"工作项目列表"});
+      await expect(list.getByRole("button")).toHaveCount(count);
+      await list.getByRole("button").last().click();
+      await expect(list.getByRole("button").last()).toHaveAttribute("aria-pressed","true");
+      await expectInFrame(page, list.getByRole("button").last(), ".work-project-list");
+      await expectInFrame(page, create);
+    }
+    await page.getByText("独立任务历史",{exact:true}).click();
+    await create.click();
+    const name = page.getByLabel("任务名称");
+    await expect(name).toBeFocused();
+    await expectInFrame(page, name);
+    await name.fill("独立草稿");
+    await page.getByRole("button",{name:"返回任务列表"}).click();
+    await expect(name).toHaveValue("独立草稿");
+    page.once("dialog", dialog => dialog.accept());
+    await page.getByRole("button",{name:"返回任务列表"}).click();
+    await expect(create).toBeVisible();
+    await visit("&item=" + item.id);
+    await expect(name).toHaveValue(item.title);
+    await expectInFrame(page, name);
+    await name.fill("冲突后保留");
+    await page.getByRole("button",{name:"保存任务",exact:true}).click();
+    await expect(page.getByText(/保存版本已过期/)).toBeVisible();
+    await expect(name).toHaveValue("冲突后保留");
+  });
+}
