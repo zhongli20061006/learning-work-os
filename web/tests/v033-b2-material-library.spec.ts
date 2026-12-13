@@ -1,4 +1,4 @@
-﻿import { expect, test } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 
 test("B2 上传资料库、文本原件与节点多关联/解除不触发模型", async ({ page, request }) => {
   const created = await request.post("/api/v1/projects", { data: {
@@ -91,4 +91,34 @@ test("B2 上传资料库、文本原件与节点多关联/解除不触发模型"
   const runsAfter = await (await request.get(`/api/v1/projects/${project.id}/overview`)).json() as { runs: unknown[] };
   expect(runsAfter.runs).toHaveLength(runsBefore.runs.length);
   await request.delete(`/api/v1/projects/${project.id}`);
+});
+
+test("2.3 概览空态可以进入资料库，已删除的资料不回落到其他上传", async ({page, request}) => {
+  const project = await (await request.post("/api/v1/projects", {data: {title: "空资料", goal: "边界"}})).json();
+  const spaces = await (await request.get(`/api/v1/projects/${project.id}/spaces`)).json();
+  const space = spaces.find((s: {capabilities: string[]}) => s.capabilities.includes("learning"));
+  const root = `/?view=learning&project=${project.id}&space=${space.id}`;
+  await page.goto(root + "#access=" + encodeURIComponent(process.env.PLAYWRIGHT_CONTROL_CAPABILITY!));
+  await expect(page.getByText("还没有资料", {exact: true})).toBeVisible();
+  await page.getByRole("button", {name: "打开资料库", exact: true}).click();
+  await expect(page.getByRole("region", {name: "上传资料库"})).toBeVisible();
+  const id = crypto.randomUUID();
+  const reads: string[] = [];
+  page.on("request", r => {
+    if (r.url().includes("/document?") || r.method() === "PUT") reads.push(r.url());
+  });
+  await page.route(`**/spaces/${space.id}/overview`, async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    data.materials = [{id, title: "已删除", uploaded: true, lifecycle_state: "deleted"}];
+    await route.fulfill({response, json: data});
+  });
+  await page.route("**/materials/library", route => route.fulfill({json: {
+    items: [{id: crypto.randomUUID(), uploaded: true, title: "其他上传"}],
+  }}));
+  await page.goto(root + "&tab=resources&material=" + id);
+  await expect(page.getByText(/原资料不存在/)).toBeVisible();
+  await expect(page.getByText("其他上传")).toBeVisible();
+  await expect(page.locator(".material-library-detail")).toHaveCount(0);
+  expect(reads).toEqual([]);
 });

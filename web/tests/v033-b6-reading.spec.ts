@@ -98,3 +98,44 @@ test("尚无解析的原阅读位置不自动读取后来生成的解析结果",
   expect(state.results).toEqual([]);
   expect(state.writes).toEqual([]);
 });
+
+test("2.3 快照只按清单路径、摘要与行号恢复，不改续学", async ({page, request}) => {
+  const project = await (await request.post("/api/v1/projects", {data: {title: "快照", goal: "只读"}})).json();
+  const spaces = await (await request.get(`/api/v1/projects/${project.id}/spaces`)).json();
+  const space = spaces.find((s: {capabilities: string[]}) => s.capabilities.includes("learning"));
+  const id = crypto.randomUUID();
+  const sha = "a".repeat(64);
+  await page.route(`**/spaces/${space.id}/overview`, async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    data.materials = [{id, title: "旧快照", uploaded: false, manifest: {"main.py": {sha256: sha}}}];
+    await route.fulfill({response, json: data});
+  });
+  const files: string[] = [];
+  const writes: string[] = [];
+  page.on("request", req => {
+    if (req.method() === "PUT" && req.url().endsWith("/learning-resume")) writes.push(req.url());
+  });
+  await page.route(`**/materials/${id}/file?*`, route => {
+    files.push(route.request().url());
+    return route.fulfill({json: {content: "first\nsecond", language: "python"}});
+  });
+  await page.route(`**/materials/${id}/annotations`, route => route.fulfill({json: []}));
+  const open = async (path: string, source_sha256 = sha, start_line = 2, material = id) => {
+    const query = new URLSearchParams({view: "learning", project: project.id, space: space.id, tab: "resources", material,
+      position: JSON.stringify({kind: "text", path, source_sha256, start_line})});
+    await page.goto(`/?${query}#access=${encodeURIComponent(process.env.PLAYWRIGHT_CONTROL_CAPABILITY!)}`);
+  };
+  await open("main.py");
+  await expect(page.locator(".source-view .source-line.selected")).toContainText("second");
+  await open("wrong.py");
+  await expect(page.getByText(/不在该资料的不可变清单/)).toBeVisible();
+  await open("main.py", "b".repeat(64));
+  await expect(page.getByText(/快照摘要/)).toBeVisible();
+  expect(files).toHaveLength(1);
+  await open("main.py", sha, 3);
+  await expect(page.getByText(/原文本行已不可读取/)).toBeVisible();
+  await open("main.py", sha, 2, crypto.randomUUID());
+  await expect(page.getByText(/原资料不存在/)).toBeVisible();
+  expect(writes).toEqual([]);
+});

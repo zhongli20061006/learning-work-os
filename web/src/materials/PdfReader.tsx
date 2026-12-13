@@ -34,7 +34,7 @@ const readingPositions = new Map<string, Position>();
 
 export function PdfReader({materialId, spaceId, title, onSelect, onAskTutor, askTutorDisabled = false,
   onAskPageImage, askPageImageDisabled = false,
-  initialPage, sourceSha = "", parseResultId = "", onNavigatePage}: {
+  initialPage, sourceSha = "", parseResultId = "", onNavigatePage, onRead}: {
   materialId: string; spaceId: string; title: string;
   onSelect?: (selection: PdfSelection | null) => void;
   onAskTutor?: (selection: PdfSelection) => void; askTutorDisabled?: boolean;
@@ -42,6 +42,7 @@ export function PdfReader({materialId, spaceId, title, onSelect, onAskTutor, ask
   initialPage?: number;
   sourceSha?: string; parseResultId?: string;
   onNavigatePage?: (page: number) => void;
+  onRead?: (id: string, success: boolean) => void;
 }) {
   const identity = [spaceId, materialId, sourceSha, parseResultId].join("/");
   const positions = useRef(initialPage === undefined ? readingPositions : new Map<string, Position>());
@@ -78,13 +79,14 @@ export function PdfReader({materialId, spaceId, title, onSelect, onAskTutor, ask
     void task.promise.then(next => {
       if (!active) return;
       if (initialPage !== undefined && (initialPage < 1 || initialPage > next.numPages)) {
+        onRead?.(materialId, false);
         setError("原 PDF 页码已不可读取，请重新选择阅读位置。"); setLoading(false); return;
       }
       setDocument(next);
       setPosition(previous => ({...previous, page: Math.max(1, Math.min(next.numPages, previous.page))}));
       setLoading(false);
     }).catch(() => {
-      if (active) {setError("PDF 无法打开；仍可下载原件后在本机查看。"); setLoading(false);}
+      if (active) {onRead?.(materialId, false); setError("PDF 无法打开；仍可下载原件后在本机查看。"); setLoading(false);}
     });
     return () => {active = false; void task.destroy();};
   }, [identity, materialId, spaceId, initialPage]);
@@ -134,6 +136,7 @@ export function PdfReader({materialId, spaceId, title, onSelect, onAskTutor, ask
       canvasTask = page.render({canvas, canvasContext: context, viewport: pixelViewport});
       await canvasTask.promise;
       if (!active) return;
+      onRead?.(materialId, true);
       layer.style.setProperty("--total-scale-factor", String(scale * page.userUnit));
       layer.style.setProperty("--scale-round-x", "1px"); layer.style.setProperty("--scale-round-y", "1px");
       layer.style.width = viewport.width + "px"; layer.style.height = viewport.height + "px";
@@ -143,7 +146,10 @@ export function PdfReader({materialId, spaceId, title, onSelect, onAskTutor, ask
     const next = renderQueue.current.catch(() => undefined).then(render);
     renderQueue.current = next;
     void next.catch(failure => {
-      if (active && failure?.name !== "RenderingCancelledException") setError("这一页无法渲染；可调整页码或下载原件。");
+      if (active && failure?.name !== "RenderingCancelledException") {
+        onRead?.(materialId, false);
+        setError("这一页无法渲染；可调整页码或下载原件。");
+      }
     });
     return () => {active = false; canvasTask?.cancel(); textTask?.cancel();};
   }, [document, position, size]);

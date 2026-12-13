@@ -278,3 +278,56 @@ test("PDF 选区询问导师显示原 Tutor、保留草稿且只在主动发送�
     await request.delete(`/api/v1/projects/${project.id}`);
   } finally {worker?.kill();}
 });
+
+test("2.3 概览选择非首份 PDF，仅首次成功阅读保存位置", async ({page, request}) => {
+  const project = await (await request.post("/api/v1/projects", {data: {
+    title: "原件阅读", goal: "从概览直达第二份",
+  }})).json();
+  const spaces = await (await request.get(`/api/v1/projects/${project.id}/spaces`)).json();
+  const space = spaces.find((s: {capabilities: string[]}) => s.capabilities.includes("learning"));
+  const root = `/api/v1/spaces/${space.id}`;
+  for (const name of ["alpha.pdf", "beta.pdf"]) {
+    const upload = await request.post(root + "/materials/uploads", {multipart: {
+      kind: "file", request_id: crypto.randomUUID(), name, paths: JSON.stringify([name]),
+      files: {name, mimeType: "application/pdf", buffer: textPdf(name)},
+    }});
+    expect(upload.ok()).toBeTruthy();
+  }
+  const {items} = await (await request.get(root + "/materials/library")).json();
+  const target = items[1];
+  const reads: string[] = [];
+  const writes: string[] = [];
+  page.on("request", req => {
+    const path = new URL(req.url()).pathname;
+    if (/\/(document|original|file|parse)$/.test(path)) reads.push(path);
+    if (req.method() === "PUT" && path === root + "/learning-resume")
+      writes.push(req.postDataJSON().target.material_id);
+  });
+  const home = {view: "learning", project: project.id, space: space.id};
+  await page.goto(`/?${new URLSearchParams(home)}#access=${encodeURIComponent(process.env.PLAYWRIGHT_CONTROL_CAPABILITY!)}`);
+  const button = page.getByRole("button", {name: "打开资料 " + target.title, exact: true});
+  await expect(button).toBeEnabled();
+  const saved = page.waitForResponse(r => r.request().method() === "PUT" && r.url().endsWith("/learning-resume"));
+  await button.click();
+  const check = async () => {
+    const library = page.getByRole("region", {name: "上传资料库"});
+    await expect(library.locator(".material-library-detail-heading strong")).toHaveText(target.title);
+    const reader = library.getByLabel(/PDF 阅读器/);
+    await expect(reader.locator(".textLayer")).toContainText(target.title, {timeout: 15000});
+    expect((await reader.locator("canvas").first().boundingBox())?.width).toBeGreaterThan(0);
+    expect(Object.fromEntries(new URL(page.url()).searchParams)).toEqual({...home, tab: "resources", material: target.id});
+    expect(reads).toContain(`/api/v1/materials/${target.id}/document`);
+    expect(reads).toContain(`/api/v1/materials/${target.id}/original`);
+    expect(reads.some(path => path.includes(items[0].id) || /\/(file|parse)$/.test(path))).toBe(false);
+  };
+  await check();
+  expect((await saved).ok()).toBeTruthy();
+  await page.reload();
+  await check();
+  expect(writes).toEqual([target.id]);
+  await page.goBack();
+  await page.route("**/materials/*/document?*", route => route.fulfill({json: {document: null, files: []}}));
+  await button.click();
+  await expect(page.getByText(/资料缺少匹配的文档/)).toBeVisible();
+  expect(writes).toEqual([target.id]);
+});

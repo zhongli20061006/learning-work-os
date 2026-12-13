@@ -1,4 +1,4 @@
-﻿import type { GraphDetail, Practice, Session, Space, SpaceOverview } from "./domainTypes";
+import type { GraphDetail, Practice, Session, Space, SpaceOverview } from "./domainTypes";
 import type { Material, Project } from "./types";
 import { Badge, Empty, Panel, time } from "./ui";
 import {LearningResume} from "./learning/LearningResume";
@@ -21,6 +21,7 @@ export function LearningOverview({
   onOpenMemory,
   onContinueSession,
   onOpenMaterial,
+  onOpenLibrary,
   onOpenPractice,
   onResume,
 }: {
@@ -33,7 +34,8 @@ export function LearningOverview({
   onOpenRecords: () => void;
   onOpenMemory: () => void;
   onContinueSession: (sessionId: string) => void;
-  onOpenMaterial: (material: Material, path: string) => void;
+  onOpenMaterial: (material: Material, path?: string) => void;
+  onOpenLibrary: () => void;
   onOpenPractice: (practice?: Practice) => void;
   onResume?: (route: PageRoute) => void;
 }) {
@@ -85,18 +87,21 @@ export function LearningOverview({
       </Panel>
 
       <Panel title="资料工作区">
+        {!space.capabilities.includes("reading") ? <p>当前空间未启用阅读，无法打开资料。</p> : <>
         {materials.length ? <div className="record-list">
           {materials.slice(0, 6).map(material => {
             const manifest = material.manifest || {};
-            const path = Object.keys(manifest)[0];
+            const path = material.uploaded ? undefined : Object.keys(manifest)[0];
             const count = material.files?.length ?? Object.keys(manifest).length;
-            return <button type="button" className="record-button" key={material.id} disabled={!path}
-              aria-label={`打开资料 ${material.title}`} onClick={() => path && onOpenMaterial(material, path)}>
+            return <button type="button" className="record-button" key={material.id}
+              aria-label={`打开资料 ${material.title}`} onClick={() => onOpenMaterial(material, path)}>
               <span>{material.title}<small>{count} 个文件{material.uploaded ? " · 资料库上传" : ""}</small></span>
-              <span className="tiny">{path ? "打开阅读" : "在资料库读取"}</span>
+              <span className="tiny">{material.uploaded || path ? "打开阅读" : "查看详情"}</span>
             </button>;
           })}
-        </div> : <Empty title="当前 Space 没有资料">资料仍保留独立地址；上传与未关联资料库由 B2 资料批次交付。</Empty>}
+        </div> : <Empty title="还没有资料">可在资料库上传文件或导入项目快照。</Empty>}
+        <button type="button" onClick={onOpenLibrary}>打开资料库</button>
+        </>}
       </Panel>
 
       <Panel title="练习工作区">

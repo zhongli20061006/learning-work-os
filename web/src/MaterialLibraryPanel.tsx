@@ -53,13 +53,15 @@ export function parseStatusName(value: string) {
 
 export function MaterialLibraryPanel({spaceId, compact = false, onReferencesSaved, onPageImageSent, tutorSessionId, tutorBusy = false,
   presentation = "default", managementOpen, onManagementOpenChange, managementContent, onSelectMaterial, focusReading = false,
-  initialMaterialId, initialLocator, initialDiscussionSessionId, nodeTarget, onMaterialsUploaded, onLibraryChanged, refreshSignal = 0}: {
+  initialMaterialId, initialLocator, initialDiscussionSessionId, onInitialRead, autoSelectFirst = true, nodeTarget, onMaterialsUploaded, onLibraryChanged, refreshSignal = 0}: {
   spaceId: string; compact?: boolean; tutorSessionId?: string; tutorBusy?: boolean;
   onReferencesSaved?: (sessionId: string, draft: Draft, focusTutor?: boolean) => void;
   onPageImageSent?: (sessionId: string, result: {message: SessionMessage; run: Run | null}) => void;
   presentation?: "default" | "workspace"; managementOpen?: boolean;
   onManagementOpenChange?: (open: boolean) => void; managementContent?: ReactNode;
-  onSelectMaterial?: () => void; focusReading?: boolean;
+  onSelectMaterial?: (item: Material) => void; focusReading?: boolean;
+  onInitialRead?: (id: string, success: boolean) => void;
+  autoSelectFirst?: boolean;
   initialMaterialId?: string; initialLocator?: ReadingLocator;
   initialDiscussionSessionId?: string;
   nodeTarget?: Extract<ActivityTarget, {kind: "node"}>;
@@ -166,14 +168,19 @@ export function MaterialLibraryPanel({spaceId, compact = false, onReferencesSave
       const response = await api.materialLibrary(spaceId, includeDeleted);
       if (ticket !== listTicket.current) return;
       setItems(response.items);
-      if (restore && !response.items.some(item => item.id === restore.id))
+      if (restore && !response.items.some(item => item.id === restore.id && item.lifecycle_state !== "deleted")) {
+        onInitialRead?.(restore.id, false);
         setError("原阅读资料已不可用，请从当前资料库明确选择其他资料。");
+      }
       setSelectedId(previous => {
         const wanted = preferred || previous || selectedRef.current;
-        return wanted || response.items[0]?.id || "";
+        return wanted || (autoSelectFirst && response.items[0]?.id) || "";
       });
     } catch (failure) {
-      if (ticket === listTicket.current) setError(humanError(failure));
+      if (ticket === listTicket.current) {
+        if (initialMaterialId) onInitialRead?.(initialMaterialId, false);
+        setError(humanError(failure));
+      }
     } finally {
       if (ticket === listTicket.current) setLoading(false);
     }
@@ -187,6 +194,7 @@ export function MaterialLibraryPanel({spaceId, compact = false, onReferencesSave
     const ticket = ++detailTicket.current;
     setParseResult(undefined); setResultBody(undefined);
     setReference(undefined); setPageImagePreview(undefined); setWriteMessage("");
+    setMaterialTutorId(undefined); setReferenceDraftUpdate(undefined); setPageImageUpdate(undefined);
     if (!selected) {
       setDocument(undefined); setFiles([]); setText("");
       return;
@@ -199,6 +207,8 @@ export function MaterialLibraryPanel({spaceId, compact = false, onReferencesSave
       try {
         const response = await api.materialDocument(materialId, spaceId, controller.signal);
         if (!current()) return;
+        if (!response.document || response.document.material_id !== materialId)
+          throw new Error("资料缺少匹配的文档，无法读取原件。");
         if (restoredLocator && response.document.source_sha256 !== restoredLocator.source_sha256)
           throw new Error("原阅读资料的文件摘要不匹配，无法恢复原文。请重新选择资料。");
         if (restoredLocator && ["docx_block", "pptx_slide", "xlsx_sheet"].includes(restoredLocator.kind) &&
@@ -245,18 +255,20 @@ export function MaterialLibraryPanel({spaceId, compact = false, onReferencesSave
         } else if (["docx", "pptx", "xlsx"].includes(response.document.media_kind) && detail) {
           setOfficeBody(detail.body);
         }
+        if (response.document.media_kind !== "pdf") onInitialRead?.(materialId, true);
       } catch (failure) {
         if (!current()) return;
         if (failure instanceof Error && failure.name === "AbortError") return;
+        onInitialRead?.(materialId, false);
         setError(humanError(failure));
       }
     })();
-    return () => {controller.abort();};
+    return () => {detailTicket.current++; controller.abort();};
   }, [selected?.id, selected?.lifecycle_state, selected?.document?.current_parse_result_id,
       selected?.document?.parse_status, spaceId, JSON.stringify(restoredLocator || null)]);
 
   const selectMaterial = (item: Material) => {
-    setRestore(undefined); setSelectedId(item.id); onSelectMaterial?.();
+    setRestore(undefined); setSelectedId(item.id); onSelectMaterial?.(item);
     if (workspace) toggleManager(false);
     if (item.lifecycle_state !== "deleted")
       void resume.write({kind: "material", material_id: item.id}, undefined, undefined, nodeTarget).catch(() => undefined);
@@ -418,6 +430,7 @@ export function MaterialLibraryPanel({spaceId, compact = false, onReferencesSave
       failures.push(`节点关联失败：${humanError(failure)}`);
     }
     await refresh(saved[0]);
+    onLibraryChanged?.();
     setMessage(description + suffix);
   };
 
@@ -462,6 +475,7 @@ export function MaterialLibraryPanel({spaceId, compact = false, onReferencesSave
           } else {
             setMessage(`${description}，${material.files?.length || 0} 个文件已保存原件，未自动解析。`);
             await refresh(material.id);
+            onLibraryChanged?.();
           }
         } else {
           setError(`上传文件夹「${job.name}」失败：${outcome.detail}`);
@@ -651,7 +665,7 @@ export function MaterialLibraryPanel({spaceId, compact = false, onReferencesSave
       <div className="material-library-reader-body">
         {selected.lifecycle_state === "deleted" && <p className="notice">此资料已标记删除。原件、解析结果和节点链接审计保留；恢复前不读取正文。</p>}
         {selected.lifecycle_state !== "deleted" && document?.media_kind === "pdf" && <Suspense fallback={<p className="fine-print">正在加载 PDF 阅读器…</p>}>
-          <PdfReader materialId={selected.id} spaceId={spaceId} title={selected.title} sourceSha={document.source_sha256} parseResultId={document.current_parse_result_id || ""} onSelect={buildReference} onAskTutor={askTutor} askTutorDisabled={writing || busy || tutorBusy}
+          <PdfReader onRead={onInitialRead} materialId={selected.id} spaceId={spaceId} title={selected.title} sourceSha={document.source_sha256} parseResultId={document.current_parse_result_id || ""} onSelect={buildReference} onAskTutor={askTutor} askTutorDisabled={writing || busy || tutorBusy}
             onAskPageImage={openPageImage} askPageImageDisabled={writing || busy || tutorBusy}
             initialPage={restoredLocator?.kind === "pdf_page" ? restoredLocator.page : undefined}
             onNavigatePage={page => rememberPosition({kind: "pdf_page", page})} />
@@ -696,7 +710,7 @@ export function MaterialLibraryPanel({spaceId, compact = false, onReferencesSave
         {!sessions.length && <p className="fine-print">没有可用讨论时，请从原讨论入口手动开始或选择一个已有讨论，再回来引用；引用本身不会创建或恢复会话。</p>}
       </section>}
       {writeMessage && <p className="notice" role="status">{writeMessage}</p>}
-      {!compact && selected.lifecycle_state !== "deleted" && <LearningActivityPanel key={selected.id} spaceId={spaceId} target={{kind: "material", material_id: selected.id}} title={`${selected.title} · 阅读讨论`} selectedSessionId={initialDiscussionSessionId} onWritableSession={setMaterialTutorId} referenceDraftUpdate={referenceDraftUpdate} pageImageUpdate={pageImageUpdate} />}
+      {!compact && selected.lifecycle_state !== "deleted" && <LearningActivityPanel key={selected.id} spaceId={spaceId} target={{kind: "material", material_id: selected.id}} title={`${selected.title} · 阅读讨论`} selectedSessionId={restore?.id === selected.id ? initialDiscussionSessionId : undefined} onWritableSession={setMaterialTutorId} referenceDraftUpdate={referenceDraftUpdate} pageImageUpdate={pageImageUpdate} />}
     </div>}
   </section>;
 }

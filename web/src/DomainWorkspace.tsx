@@ -1337,6 +1337,7 @@ export function DomainWorkspace({
   const saveAnnotation = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!selectedMaterialId || !selectedFile || !annotation.trim()) return;
+    const request = snapshotRequest.current;
     const saved = await mutate(
       () =>
         api.annotate(selectedMaterialId, {
@@ -1348,8 +1349,10 @@ export function DomainWorkspace({
       "标注已保存",
     );
     if (saved) {
+      const notes = await api.annotations(selectedMaterialId);
+      if (snapshotRequest.current !== request) return;
       setAnnotation("");
-      setAnnotations(await api.annotations(selectedMaterialId));
+      setAnnotations(notes);
     }
   };
 
@@ -1416,54 +1419,88 @@ export function DomainWorkspace({
     }
   };
 
-  const openMaterial = async (material: Material, path: string, syncRoute = true) => {
-    try {
-      const content = await api.file(material.id, path);
-      setSelectedMaterialId(material.id);
-      setSelectedFile({
-        path,
-        content: content.content,
-        language: content.language,
-      });
-      const count = content.content.split("\n").length;
-      setLineStart(1);
-      setLineEnd(Math.min(count, 1));
-      setAnnotations(await api.annotations(material.id));
-      if (syncRoute) {
-        const entry = material.manifest?.[path] as {sha256?: unknown} | undefined;
-        if (mode === "learning" && typeof entry?.sha256 === "string")
-          void resumeWriter.write({kind: "material", material_id: material.id},
-            {kind: "text", source_sha256: entry.sha256, path, start_line: 1});
-        locationCallback.current?.({
-          tab: "resources", material: material.id, path,
-          node: undefined, version: undefined, session: undefined, practice: undefined,
-          nodeRevision: undefined, practiceSession: undefined, position: undefined,
-        });
-      }
-    } catch (failure) {
-      setLocalError(humanError(failure));
+  const [materialSequence, setMaterialSequence] = useState(0);
+  const snapshotRequest = useRef(0);
+  const materialIntent = useRef<{id: string; path?: string; sequence: number} | undefined>(undefined);
+  const materialTarget = !initialNode && initialMaterialId
+    ? materials.find(item => item.id === initialMaterialId && item.lifecycle_state !== "deleted") : undefined;
+  const uploadedId = materialTarget?.uploaded && !initialMaterialPath ? materialTarget.id : undefined;
+  const locatorKey = JSON.stringify(initialResumeLocator || null);
+  const finishMaterial = (id: string, success: boolean, path?: string, sha?: string) => {
+    const intent = materialIntent.current;
+    if (!intent || intent.sequence !== materialSequence || intent.id !== id || intent.path !== path) return;
+    materialIntent.current = undefined;
+    if (!success || mode !== "learning") return;
+    if (!path) void resumeWriter.write({kind: "material", material_id: id});
+    else if (sha) void resumeWriter.write({kind: "material", material_id: id},
+      {kind: "text", source_sha256: sha, path, start_line: 1});
+  };
+  const openMaterial = (material: Material, path?: string) => {
+    if (!readingEnabled || !materials.some(item => item.id === material.id && item.lifecycle_state !== "deleted")) {
+      setLocalError("当前空间无法读取此资料。");
+      return;
     }
+    if (!material.uploaded && (!path || !Object.prototype.hasOwnProperty.call(material.manifest || {}, path))) {
+      setLocalError("快照没有可读取的清单文件。");
+      return;
+    }
+    const file = material.uploaded ? undefined : path;
+    if (!maySelectTab("resources") || !visit({...root, tab: "resources", material: material.id, path: file})) return;
+    materialIntent.current = {id: material.id, path: file, sequence: materialSequence + 1};
+    setMaterialSequence(materialSequence + 1);
+    setLocalError("");
+    setTab("resources");
   };
 
-  const restoredMaterial = useRef("");
+  // Only a matching explicit selection can advance resume. History restores have no intent.
+  useLayoutEffect(() => {
+    snapshotRequest.current++;
+    const intent = materialIntent.current;
+    if (intent && (intent.id !== initialMaterialId || intent.path !== initialMaterialPath || tab !== "resources" || initialNode))
+      materialIntent.current = undefined;
+    setSelectedMaterialId("");
+    setSelectedFile(undefined);
+    setAnnotation("");
+    setAnnotations([]);
+  }, [initialMaterialId, initialMaterialPath, locatorKey, tab, materialSequence, initialNode?.nodeId]);
+
+  const [materialError, setMaterialError] = useState("");
   useEffect(() => {
-    if (!initialMaterialId || !spaceData || initialNode) return;
-    const key = `${initialMaterialId}:${initialMaterialPath || ""}`;
-    if (restoredMaterial.current === key) return;
-    restoredMaterial.current = key;
-    const material = spaceData.materials.find(item => item.id === initialMaterialId);
-    if (!material) {
-      setSessionRestoreError("原资料不存在、不可见或不属于当前 Space；未替换为其他资料。");
+    setMaterialError("");
+    if (tab !== "resources" || initialNode || !initialMaterialId || !spaceData) return;
+    const fail = (message: string) => {
+      materialIntent.current = undefined;
+      setMaterialError(message);
+    };
+    if (!materialTarget) return fail("原资料不存在、不可见或不属于当前 Space；未替换为其他资料。");
+    if (materialTarget.uploaded) {
+      if (initialMaterialPath) fail("上传资料不能使用旧快照文件地址。");
       return;
     }
-    setSelectedMaterialId(material.id);
-    if (!initialMaterialPath) return;
-    if (!material.manifest || !Object.prototype.hasOwnProperty.call(material.manifest, initialMaterialPath)) {
-      setSessionRestoreError("原资料文件不在该资料的不可变清单中；未改为读取其他文件。");
-      return;
-    }
-    void openMaterial(material, initialMaterialPath, false);
-  }, [initialMaterialId, initialMaterialPath, spaceData]);
+    const locator = initialResumeLocator?.kind === "text" ? initialResumeLocator : undefined;
+    const path = initialMaterialPath || locator?.path;
+    const manifest = materialTarget.manifest || {};
+    if (!path || !Object.prototype.hasOwnProperty.call(manifest, path) || locator && locator.path !== path)
+      return fail("原资料文件不在该资料的不可变清单中；未改为读取其他文件。");
+    const sha = (manifest[path] as {sha256?: string} | undefined)?.sha256;
+    if (initialResumeLocator && (!locator || locator.source_sha256 !== sha))
+      return fail("原快照摘要或位置不匹配，请重新选择文件。");
+    const request = snapshotRequest.current;
+    let current = true;
+    void Promise.all([api.file(initialMaterialId, path), api.annotations(initialMaterialId)]).then(([file, notes]) => {
+      if (!current || request !== snapshotRequest.current) return;
+      const line = locator?.start_line ?? 1;
+      if (!Number.isInteger(line) || line < 1 || line > file.content.split("\n").length)
+        return fail("原文本行已不可读取，请重新选择阅读位置。");
+      setSelectedMaterialId(initialMaterialId);
+      setSelectedFile({path, content: file.content, language: file.language});
+      setLineStart(line);
+      setLineEnd(line);
+      setAnnotations(notes);
+      finishMaterial(initialMaterialId, true, path, sha);
+    }).catch(failure => {if (current && request === snapshotRequest.current) fail(humanError(failure));});
+    return () => {current = false;};
+  }, [tab, initialMaterialId, initialMaterialPath, initialNode?.nodeId, locatorKey, materialTarget, !!spaceData, materialSequence]);
 
   const importMaterial = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -1478,7 +1515,10 @@ export function DomainWorkspace({
       const path = Object.keys(material.manifest || {}).find((item) =>
         item.endsWith(".py"),
       );
-      if (path) await openMaterial(material, path);
+      if (path && visit({...root, tab: "resources", material: material.id, path})) {
+        materialIntent.current = {id: material.id, path, sequence: materialSequence + 1};
+        setMaterialSequence(materialSequence + 1);
+      }
     }
   };
 
@@ -1652,7 +1692,8 @@ export function DomainWorkspace({
           onOpenRecords={() => selectTab("records")}
           onOpenMemory={() => selectTab("memory")}
           onContinueSession={(sessionId) => void loadSession(sessionId, false)}
-          onOpenMaterial={(material, path) => void openMaterial(material, path)}
+          onOpenMaterial={openMaterial}
+          onOpenLibrary={() => selectTab("resources")}
           onOpenPractice={openOverviewPractice}
         />
       )}
@@ -2161,9 +2202,21 @@ export function DomainWorkspace({
         <div className="domain-columns">
           <div className="domain-main-column">
             <Panel title="上传资料库">
-              <MaterialLibraryPanel spaceId={space.id} initialMaterialId={initialMaterialId}
-                initialDiscussionSessionId={initialMaterialId ? initialSessionId : undefined}
-                initialLocator={initialResumeLocator?.kind !== "practice" ? initialResumeLocator : undefined} />
+              {materialError && <p role="alert" className="error-text">{materialError}</p>}
+              {initialMaterialId && !spaceData ? <p role="status">正在核对资料来源…</p> :
+                <MaterialLibraryPanel key={initialMaterialId && !uploadedId ? "snapshot" : "uploads"}
+                  spaceId={space.id} initialMaterialId={uploadedId} autoSelectFirst={!initialMaterialId}
+                  initialDiscussionSessionId={uploadedId ? initialSessionId : undefined}
+                  initialLocator={uploadedId && initialResumeLocator?.kind !== "practice" ? initialResumeLocator : undefined}
+                  onInitialRead={finishMaterial}
+                  onLibraryChanged={() => {
+                    void domainApi.spaceOverview(space.id).then(setSpaceData).catch(error => setLocalError(humanError(error)));
+                  }}
+                  onSelectMaterial={item => {
+                    materialIntent.current = undefined;
+                    if (initialMaterialId && initialMaterialId !== item.id)
+                      visit({...root, tab: "resources", material: item.id});
+                  }} />}
             </Panel>
             <Panel title="导入本地项目快照">
               <form
