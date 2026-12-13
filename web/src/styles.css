@@ -1,19 +1,12 @@
 @charset "UTF-8";
 :root {
   font-family: "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
-  color: #303732;
-  background: #f7f6f2;
+  color: var(--text);
+  background: var(--canvas);
   font-synthesis: none;
   font-weight: 400;
   font-size: 14px;
   line-height: 1.65;
-  --canvas: #f7f6f2;
-  --surface: #fff;
-  --border: #eaeaea;
-  --muted: #777b73;
-  --green: #41634f;
-  --green-soft: #e9eee6;
-  --danger: #a1443f;
   --mono: "Cascadia Code", "SFMono-Regular", Consolas, monospace;
 }
 * {
