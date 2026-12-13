@@ -97,3 +97,60 @@ test("B6 原记忆管理写操作携带CAS，编辑冲突保留正文并只读�
   await expect.poll(() => writes.length).toBe(3);
   expect(writes[2].query.expected_revision).toBe("4"); expect(writes[2].query.request_id).toBeTruthy();
 });
+
+test("4.3 记忆标明范围和来源，失效来源禁改，删除需要确认并携带修订号", async ({page, request}) => {
+  const response = await request.post("/api/v1/projects", {data:{title:"记忆范围", goal:"核对学习记忆"}});
+  expect(response.status()).toBe(201);
+  const project = (await response.json()).id;
+  try {
+    const spaces = await (await request.get(`/api/v1/projects/${project}/spaces`)).json();
+    const space = spaces.find((s:{capabilities:string[]}) => s.capabilities.includes("learning")).id;
+    const entries = [
+      {id:"local",layer:"project",context_space_id:space,source:"message",content:"从例子开始"},
+      {id:"other",layer:"project",context_space_id:"other",source:"message",content:"不同主题"},
+      {id:"shared",layer:"project",source:"user",content:"使用简体中文"},
+      {id:"private",layer:"personal",source:"旧笔记",content:"个人偏好",source_available:false},
+    ];
+    await page.route(`**/projects/${project}/overview`, async route => {
+      const result = await route.fetch();
+      await route.fulfill({json:{...await result.json(),memory_entries:entries.map(item => ({revision:7,...item}))}});
+    });
+    const deletes: URL[] = [];
+    await page.route("**/api/v1/memory/**", route => {
+      if (route.request().method() !== "DELETE") return route.continue();
+      deletes.push(new URL(route.request().url()));
+      entries.splice(entries.findIndex(item => item.id === "private"), 1);
+      return route.fulfill({status:204});
+    });
+    const capability = process.env.PLAYWRIGHT_CONTROL_CAPABILITY!;
+    await page.goto(`/?view=learning&project=${project}&space=${space}&tab=memory#access=${encodeURIComponent(capability)}`);
+    const panel = page.locator(".learning-memory");
+    await expect(panel).toContainText("确认、修改或删除记忆，查看每条记忆的来源和使用范围。");
+    await expect(panel).not.toContainText(/独立作用域|真实来源/);
+    const rows = panel.locator(".memory-row");
+    await expect(rows).toHaveCount(3);
+    for (const [scope,source,value] of [["本主题","讨论消息","从例子开始"],["项目","手动添加","使用简体中文"],["个人","旧笔记","个人偏好"]]) {
+      const row = rows.filter({hasText:source});
+      await expect(row.getByText(scope,{exact:true})).toBeVisible();
+      await expect(row.getByLabel("记忆内容")).toHaveValue(value);
+    }
+    const stale = rows.filter({hasText:"来源已不可用"});
+    await expect(stale.getByLabel("记忆内容")).toBeDisabled();
+    await expect(stale.getByRole("button",{name:"保存修改"})).toBeDisabled();
+    const remove = stale.getByRole("button",{name:"删除",exact:true});
+    let prompt = "";
+    page.once("dialog", dialog => { prompt = dialog.message(); void dialog.dismiss(); });
+    await remove.click();
+    expect(prompt).toContain("其内容及历史会被清除");
+    expect(deletes).toHaveLength(0);
+    page.once("dialog", dialog => void dialog.accept());
+    await remove.click();
+    await expect(rows).toHaveCount(2);
+    expect(deletes).toHaveLength(1);
+    expect(deletes[0].pathname).toBe("/api/v1/memory/private");
+    expect(deletes[0].searchParams.get("expected_revision")).toBe("7");
+    expect(deletes[0].searchParams.get("request_id")).toBeTruthy();
+  } finally {
+    await request.delete("/api/v1/projects/" + project);
+  }
+});

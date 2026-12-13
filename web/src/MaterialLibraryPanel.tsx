@@ -46,7 +46,7 @@ function uploadStateName(job: UploadJob, liveStatus?: string) {
 export function parseStatusName(value: string) {
   return ({
     not_requested: "未解析", queued: "排队中", running: "解析中", ready: "可读取",
-    partial: "部分可读", failed: "解析失败", unsupported: "B3/B4 读取器待提供",
+    partial: "部分可读", failed: "解析失败", unsupported: "暂不支持在线阅读",
     cancelled: "已取消",
   } as Record<string, string>)[value] || value;
 }

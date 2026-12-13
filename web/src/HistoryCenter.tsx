@@ -10,8 +10,8 @@ const filterOptions: Array<[HistoryFilter, string]> = [
   ["learning", "Learning"],
   ["work", "Work"],
   ["session", "会话"],
-  ["task", "Task"],
-  ["run", "Run"],
+  ["task", "任务"],
+  ["run", "运行"],
   ["artifact", "成果"],
 ];
 
@@ -20,8 +20,8 @@ const kindNames: Record<HistoryRecord["type"], string> = {
   learning_session: "Learning 会话",
   session: "未分类会话",
   work_session: "Work 会话",
-  task: "Task",
-  run: "Run",
+  task: "任务",
+  run: "运行",
   artifact: "成果",
 };
 
@@ -262,7 +262,7 @@ export function HistoryCenter({
                   )}
                 </dl>
                 {selected.type === "session" && (
-                  <p className="fine-print">此会话所在 Space 同时启用了多种能力，系统保留通用分类；可在 Projects 查看所属 Space。</p>
+                  <p className="fine-print">此会话所在的空间有多种用途。请前往项目查看所属空间。</p>
                 )}
                 {selected.type === "run" && selected.detail_target.run_id && (
                   <button type="button" onClick={() => onOpenRun(selected.detail_target.run_id!)}>
@@ -272,7 +272,7 @@ export function HistoryCenter({
                 {sourceRoute(selected) && selected.lifecycle_state !== "redacted" && (
                   <button type="button" className="primary" onClick={() => openSource(selected)}>
                     {selected.type.endsWith("session") || selected.type === "session"
-                      ? selected.type === "session" ? "查看所属 Space" : selected.can_continue ? "返回原会话" : "查看原会话"
+                      ? selected.type === "session" ? "查看所属空间" : selected.can_continue ? "返回原会话" : "查看原会话"
                       : selected.can_continue ? "打开来源" : "查看来源"}
                   </button>
                 )}

@@ -458,7 +458,7 @@ export function DomainWorkspace({
   const memorySourceName = (item: { session_id?: string | null; node_id?: string | null }) => {
     if (item.session_id) {
       const owner = [...(spaceData?.sessions || []), ...overview.recent_sessions].find(session => session.id === item.session_id);
-      return owner ? `${sourceSpaceName(owner.space_id)} · ${owner.title}` : "项目内会话（来源 Space 未加载）";
+      return owner ? `${sourceSpaceName(owner.space_id)} · ${owner.title}` : "项目内会话（来源空间未加载）";
     }
     return item.node_id ? (localNodeIds.has(item.node_id) ? `${space.name} · 能力节点` : "项目内其他能力节点") : "项目级候选";
   };
@@ -2979,9 +2979,9 @@ export function DomainWorkspace({
         <section className="learning-memory" aria-labelledby="learning-memory-title">
           <header className="learning-overview-heading">
             <div>
-              <span className="eyebrow">LEARNING / 独立作用域</span>
+              <span className="eyebrow">LEARNING / 记忆</span>
               <h1 id="learning-memory-title">记忆管理</h1>
-              <p>候选确认、项目与个人长期记忆、编辑删除和真实来源在此独立管理，不混入学习记录。</p>
+              <p>确认、修改或删除记忆，查看每条记忆的来源和使用范围。</p>
             </div>
           </header>
           <div className="domain-columns">
@@ -2996,9 +2996,9 @@ export function DomainWorkspace({
                 });
               }} />
               <button type="button" disabled={busy} onClick={() => void toggleProjectPicker("memory")}>
-                {projectPicker.memory ? "仅看当前 Space" : "从本项目选择"}
+                {projectPicker.memory ? "仅看当前空间" : "从本项目选择"}
               </button>
-              <p className="fine-print">默认显示当前 Space 会话和节点的候选；项目级候选可从本项目选择。</p>
+              <p className="fine-print">默认只显示当前空间的讨论和节点中待确认的记忆。也可以从整个项目中选择。</p>
               <form
                 className="domain-inline-form"
                 onSubmit={(event) => void createMemory(event)}
@@ -3059,17 +3059,18 @@ export function DomainWorkspace({
                   </article>
                 ))}
               {!visibleCandidates.some((item) => item.status === "pending") && (
-                <p className="muted">没有待确认项目。</p>
+                <p className="muted">暂无待确认记忆。</p>
               )}
             </Panel>
-            <Panel title="已确认的项目与个人记忆">
+            <Panel title="已确认的记忆">
               {visibleMemory.map((item) => (
                 <article className="memory-row" key={item.id}>
                   <div className="row-between">
                     <Badge status={item.context_space_id ? "本主题" : item.layer} />
-                    <span className="fine-print">{item.source}</span>
+                    <span className="fine-print">来源：{item.source === "message" ? "讨论消息" : item.source === "user" ? "手动添加" : item.source}</span>
                   </div>
                   <textarea
+                    aria-label="记忆内容"
                     value={memoryEdit[item.id]?.content ?? item.content}
                     disabled={memoryWrites.locked || item.source_available === false}
                     onChange={(event) =>

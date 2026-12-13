@@ -74,6 +74,12 @@ test("U2 history and model settings stay available when execution status fails",
   await expect(page.getByLabel("DeepSeek API Key")).toHaveAttribute("type", "password");
   await page.getByRole("tab", { name: "执行环境", exact: true }).click();
   await expect(page.getByRole("tabpanel").getByRole("alert")).toHaveText("测试用环境状态不可用");
+  await page.getByRole("tab", {name:"通用偏好"}).click();
+  await page.getByRole("group", {name:"外观主题"}).getByRole("button", {name:"深色极客"}).click();
+  await expect(page.locator(":root")).toHaveAttribute("data-theme", "tech-dark");
+  await page.getByRole("tab", {name:"历史与运行记录"}).click();
+  await expect(page.getByRole("heading", {name:"历史与运行记录"})).toBeVisible();
+  await expect(page.getByRole("tabpanel").getByRole("button", {name:"运行",exact:true})).toBeVisible();
 });
 
 for (const entry of ["学习记录", "设置与用量"]) {
@@ -109,6 +115,10 @@ for (const entry of ["学习记录", "设置与用量"]) {
         });
         await openApp(page, project.id);
         await page.getByRole("button", {name: entry, exact: true}).click();
+        if (entry === "学习记录") {
+          await expect(page.getByText("这里只显示当前空间的学习记录。打开历史不会继续已暂停的讨论。")).toBeVisible();
+          await expect(page.getByRole("main")).not.toContainText(/服务端分页|真实来源/);
+        }
         await page.getByRole("button", {name: /我的历史运行/}).click();
         await page.getByRole("button", {name: "查看只读运行详情"}).click();
         const dialog = page.getByRole("dialog", {name: "运行详情"});

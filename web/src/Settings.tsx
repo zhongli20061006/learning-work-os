@@ -77,7 +77,7 @@ export function SettingsView({
           </button>
         }
       >
-        历史、模型、执行环境与界面偏好分别管理；各区域独立读取，单项不可用时不会遮住其他区域。
+        查看历史和用量，管理模型、执行环境与界面偏好。
       </PageIntro>
       <nav className="settings-tabs" role="tablist" aria-label="设置分类">
         {([
@@ -406,7 +406,7 @@ export function SettingsView({
             ))}
           </div>
           {usage.records.length ? (
-            <div className="table-scroll">
+            <div className="table-scroll" role="region" aria-label="模型用量明细" tabIndex={0}>
               <table>
                 <caption className="sr-only">实际模型调用记录</caption>
                 <thead>
