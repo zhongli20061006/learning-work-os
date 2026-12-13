@@ -4,6 +4,7 @@ import {Memory} from "../src/Learning";
 import {LearningActivityPanel} from "../src/learning/ActivityDiscussion";
 import type {Overview} from "../src/types";
 import type {Action} from "../src/ui";
+import "../src/tokens.css";
 import "../src/styles.css";
 
 const candidate = {id: "candidate", layer: "project", content: "合成待确认记忆", source: "user", status: "pending", revision: 3};

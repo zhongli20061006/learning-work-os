@@ -4,6 +4,7 @@ import {LearningActivityPanel} from "../src/learning/ActivityDiscussion";
 import {OfficeReader} from "../src/materials/OfficeReader";
 import {PracticeWorkspace} from "../src/PracticeWorkspace";
 import type {Practice} from "../src/domainTypes";
+import "../src/tokens.css";
 import "../src/styles.css";
 import "../src/conversation.css";
 const query = new URLSearchParams(location.search);

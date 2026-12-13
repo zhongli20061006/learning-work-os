@@ -6,6 +6,7 @@ import {LearningActivityPanel} from "../src/learning/ActivityDiscussion";
 import {PracticeWorkspace} from "../src/PracticeWorkspace";
 import {pageAddress, readPageRoute} from "../src/navigation";
 import type {Practice} from "../src/domainTypes";
+import "../src/tokens.css";
 import "../src/styles.css";
 const id = (n: number) => "00000000-0000-4000-8000-" + String(n).padStart(12, "0");
 function WriterHarness() {

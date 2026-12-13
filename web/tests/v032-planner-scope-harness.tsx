@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { LearningPlanner } from "../src/LearningPlanner";
+import "../src/tokens.css";
 import "../src/styles.css";
 
 const parameters = new URLSearchParams(window.location.search);

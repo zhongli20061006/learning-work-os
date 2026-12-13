@@ -5,6 +5,7 @@ import { PageImageQuestion, type PageImageCapture } from "../src/materials/PageI
 import { SettingsView } from "../src/Settings";
 import type { SessionMessage } from "../src/domainTypes";
 import type { Run } from "../src/types";
+import "../src/tokens.css";
 import "../src/styles.css";
 import "../src/materials/readers.css";
 

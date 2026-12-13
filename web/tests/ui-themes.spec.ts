@@ -80,6 +80,7 @@ for (const [width, height] of [[1366,768], [1024,768], [390,844]]) {
       await page.route("**/api/v1/projects", route => route.fulfill({json: [project]}));
       const matrix = async (name: string, control: Locator, geometry?: () => Promise<void>) => {
         await expect(control).toBeVisible();
+        await page.addStyleTag({content: "* { transition: none !important; animation: none !important; }"});
         await page.evaluate(() => document.fonts.ready);
         for (const theme of Object.keys(palettes) as Array<keyof typeof palettes>) {
           const quick = page.getByRole("group", {name:"快捷切换主题"});
@@ -94,6 +95,23 @@ for (const [width, height] of [[1366,768], [1024,768], [390,844]]) {
           await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
           await checkPalette(theme, control);
           await geometry?.();
+          if (name === "planner") {
+            const send = page.locator(".planner-composer .discussion-send");
+            await expect(send).toBeDisabled();
+            await checkPalette(theme, send);
+            await control.fill("了解向量");
+            await send.hover();
+            await expect.poll(() => send.evaluate(el => {
+              const style = getComputedStyle(el);
+              const target = style.getPropertyValue("--primary-hover").trim();
+              const rgb = target.slice(1).match(/../g)!.map(v => parseInt(v,16)).join(", ");
+              return style.backgroundColor === "rgb(" + rgb + ")";
+            })).toBe(true);
+            await checkPalette(theme, send);
+            await control.fill("");
+            await control.blur();
+            await page.mouse.move(0,0);
+          }
           const file = `${name}-${theme}-${width}x${height}.png`;
           const options = {animations: "disabled", caret: "hide", fullPage: false} as const;
           await page.screenshot({path: testInfo.outputPath(file), ...options});

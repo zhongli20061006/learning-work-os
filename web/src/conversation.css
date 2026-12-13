@@ -601,6 +601,9 @@
   background: var(--primary);
   color: var(--on-primary);
 }
+.discussion-capsule > .discussion-send:hover:not(:disabled) {
+  background: var(--primary-hover);
+}
 .discussion-capsule > .discussion-send:disabled {
   color: var(--disabled-text);
   background: var(--disabled-bg);

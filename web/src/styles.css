@@ -123,8 +123,8 @@ input[type="checkbox"] {
   accent-color: var(--green);
 }
 :focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 3px;
+  outline: var(--focus-width) solid var(--focus);
+  outline-offset: 2px;
 }
 h1,
 h2,
@@ -3070,7 +3070,6 @@ td small {
   .domain-tabs button { font-size: var(--font-label); padding: 7px; }
 }
 
-:focus-visible { outline: var(--focus-width) solid var(--focus); outline-offset: 2px; }
 .primary:focus-visible { box-shadow: var(--glow); }
 ::selection { color: var(--text); background-color: var(--selection); }
 @supports (backdrop-filter: blur(1px)) {
