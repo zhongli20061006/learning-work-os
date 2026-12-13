@@ -82,13 +82,23 @@ for (const [width, height] of [[1366,768], [1024,768], [390,844]]) {
         await expect(control).toBeVisible();
         await page.evaluate(() => document.fonts.ready);
         for (const theme of Object.keys(palettes) as Array<keyof typeof palettes>) {
-          await page.evaluate(value => {document.documentElement.dataset.theme = value;}, theme);
+          const quick = page.getByRole("group", {name:"快捷切换主题"});
+          if (width === 390) await page.getByRole("button", {name:"切换导航菜单"}).click();
+          const label = {paper:"书卷暖纸", "tech-light":"轻科技蓝", "tech-dark":"深色极客"}[theme];
+          await quick.getByRole("button", {name:label}).click();
+          if (width === 390) await page.keyboard.press("Escape");
+          await page.mouse.move(0,0);
+          await expect(page.locator(":root")).toHaveAttribute("data-theme",theme);
+          if (name === "settings") await expect(page.getByRole("group", {name:"外观主题"})
+            .getByRole("button",{name:label})).toHaveAttribute("aria-pressed","true");
           await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
           await checkPalette(theme, control);
           await geometry?.();
           const file = `${name}-${theme}-${width}x${height}.png`;
           const options = {animations: "disabled", caret: "hide", fullPage: false} as const;
           await page.screenshot({path: testInfo.outputPath(file), ...options});
+          if (width === 1366 && ["overview-paper", "map-tech-light"].includes(`${name}-${theme}`))
+            await expect(page).toHaveScreenshot(file, {...options, maxDiffPixelRatio: 0.002});
         }
       };
 
@@ -170,3 +180,83 @@ for (const [width, height] of [[1366,768], [1024,768], [390,844]]) {
     } finally {await request.delete(`/api/v1/projects/${project.id}`);}
   });
 }
+
+const key = "learning-os-ui-preferences-v1";
+for (const scenario of ["paper", "tech-light", "tech-dark", "unknown", "bad-json", "denied", "legacy"] as const) {
+  test(`冷启动 ${scenario}`, async ({page}) => {
+    const theme = scenario in palettes ? scenario as keyof typeof palettes : "paper";
+    const raw = scenario === "bad-json" ? "{" : JSON.stringify({version:1, workDiscussionOpen:false,
+      theme:scenario === "unknown" ? "constructor" : scenario === "legacy" ? undefined : theme});
+    await page.addInitScript(({key, raw, denied}) => {
+      if (!denied) localStorage.setItem(key, raw);
+      else {
+        const {getItem, setItem} = Storage.prototype;
+        Storage.prototype.getItem = function(name) {
+          if (name === key) throw new DOMException("Blocked", "SecurityError");
+          return getItem.call(this, name);
+        };
+        Storage.prototype.setItem = function(name, value) {
+          if (name === key) throw new DOMException("Blocked", "SecurityError");
+          setItem.call(this, name, value);
+        };
+      }
+      const observer = new MutationObserver(() => {
+        const root = document.documentElement;
+        if (!root?.style.backgroundColor) return;
+        observer.disconnect();
+        root.dataset.boot = JSON.stringify([root.dataset.theme, root.style.backgroundColor,
+          document.querySelector('meta[name="theme-color"]')?.getAttribute("content"), root.style.colorScheme]);
+      });
+      observer.observe(document, {subtree:true, attributes:true, attributeFilter:["style"]});
+    }, {key, raw, denied: scenario === "denied"});
+    await openApp(page);
+    const hex = palettes[theme][0];
+    const rgb = "rgb(" + hex.slice(1).match(/../g)!.map(n => parseInt(n,16)).join(", ") + ")";
+    const root = page.locator(":root");
+    await expect(root).toHaveAttribute("data-boot", JSON.stringify([theme, rgb, hex, theme === "tech-dark" ? "dark" : "light"]));
+    const picker = page.getByRole("group", {name:"快捷切换主题"});
+    await expect(picker).toBeVisible();
+    await expect(root).toHaveCSS("background-color", rgb);
+    await expect(root).toHaveAttribute("data-theme", theme);
+    if (scenario !== "denied") expect(await page.evaluate(key => localStorage.getItem(key), key)).toBe(raw);
+    if (scenario === "denied") {
+      await picker.getByRole("button", {name:"深色极客"}).click();
+      await expect(root).toHaveAttribute("data-theme", "tech-dark");
+      await expect(picker.getByRole("button", {name:"深色极客"})).toHaveAttribute("aria-pressed","true");
+    }
+  });
+}
+
+test("快捷切换和通用偏好同步，保留旧偏好和焦点，刷新后生效且没有写请求", async ({page,request}) => {
+  expect((await request.get("/api/v1/settings")).ok()).toBeTruthy();
+  await page.setViewportSize({width:1366,height:768});
+  await page.addInitScript(key => {
+    if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify({version:1, workDiscussionOpen:false}));
+  }, key);
+  const writes: string[] = [];
+  page.on("request", r => {if (r.url().includes("/api/v1/") && !["GET","HEAD","OPTIONS"].includes(r.method())) writes.push(r.url());});
+  await openApp(page);
+  await page.getByRole("button", {name:"收起主导航"}).click();
+  const quick = page.getByRole("group", {name:"快捷切换主题"});
+  const dark = quick.getByRole("button", {name:"深色极客"});
+  await dark.focus();
+  await page.keyboard.press("Enter");
+  await expect(dark).toBeFocused();
+  await expect(page.locator(":root")).toHaveAttribute("data-theme","tech-dark");
+  await page.getByRole("button", {name:"设置与用量",exact:true}).click();
+  await page.getByRole("tab", {name:"通用偏好"}).click();
+  const preview = page.getByRole("group",{name:"外观主题"});
+  await expect(preview.getByRole("button", {name:"深色极客"})).toHaveAttribute("aria-pressed","true");
+  const light = preview.getByRole("button", {name:"轻科技蓝"});
+  await light.click();
+  await expect(light).toBeFocused();
+  await expect(quick.getByRole("button", {name:"轻科技蓝"})).toHaveAttribute("aria-pressed","true");
+  await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute("content", palettes["tech-light"][0]);
+  await page.reload();
+  await expect(page.locator(":root")).toHaveAttribute("data-theme","tech-light");
+  await expect(page.getByRole("button", {name:"展开主导航"})).toBeVisible();
+  expect(await page.evaluate(key => JSON.parse(localStorage.getItem(key)!), key)).toMatchObject({
+    theme:"tech-light", navigationCollapsed:true, workDiscussionOpen:false,
+  });
+  expect(writes).toEqual([]);
+});

@@ -20,7 +20,7 @@
   color-scheme: var(--scheme);
 }
 
-:root, :root[data-theme=paper] {
+:root, :root[data-theme=paper], .theme-sample[data-sample=paper] {
   --canvas: #FAF9F6;
   --surface-subtle: #F2F1EC;
   --surface: #FFFFFF;
@@ -75,7 +75,7 @@
   --pdf-filter: none;
 }
 
-:root[data-theme=tech-light] {
+:root[data-theme=tech-light], .theme-sample[data-sample=tech-light] {
   --canvas: #F6F8FB;
   --surface-subtle: #F0F3F8;
   --surface: #FFFFFF;
@@ -130,7 +130,7 @@
   --pdf-filter: none;
 }
 
-:root[data-theme=tech-dark] {
+:root[data-theme=tech-dark], .theme-sample[data-sample=tech-dark] {
   --canvas: #0D1117;
   --surface-subtle: #11161F;
   --surface: #161B22;

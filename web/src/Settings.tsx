@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "./api";
+import { ThemePicker } from "./ThemePicker";
 import { HistoryCenter } from "./HistoryCenter";
 import type { PageRoute } from "./navigation";
 import type { RuntimeStatus, Settings, Usage } from "./types";
@@ -484,7 +485,9 @@ export function SettingsView({
       )}
       {activeSection === "preferences" && (
         <Panel title="通用偏好">
-          <p>界面布局与阅读偏好会在对应功能启用时集中管理。当前没有额外的模型、预算或执行配置项。</p>
+          <h3>外观主题</h3>
+          <p>选择后立即生效，偏好保存在当前浏览器。</p>
+          <ThemePicker />
         </Panel>
       )}
       </div>

@@ -21,6 +21,7 @@ import { LifecycleManagement } from "./LifecycleManagement";
 import { RunTray } from "./RunTray";
 import { immutableRunStatuses } from "./useRunMonitor";
 import { canEnter, isEntry, mapHome, routeError, supportsEntry, usePageNavigation, type PageRoute, type View } from "./navigation";
+import { ThemePicker } from "./ThemePicker";
 import { readUiPreferences, setUiPreference } from "./uiPreferences";
 import {
   Badge,
@@ -930,6 +931,7 @@ export default function App() {
           <div className="work-history-host" ref={setWorkHistoryHost} />
         )}
         <div className="sidebar-footer">
+          <ThemePicker compact />
           <button
             className={view === "settings" ? "active" : ""}
             onClick={() => navigate("settings")}
