@@ -52,6 +52,9 @@ export function PdfReader({materialId, spaceId, title, onSelect, onAskTutor, ask
   const [document, setDocument] = useState<PDFDocumentProxy>();
   const [position, setPosition] = useState<Position>({page: initialPage ?? 1, mode: "width", scale: 1});
   const [displayScale, setDisplayScale] = useState(1);
+  const displayZoom = Math.round(displayScale * 100);
+  const [pageInput, setPageInput] = useState(() => String(initialPage ?? 1));
+  const [zoomInput, setZoomInput] = useState("100");
   const [size, setSize] = useState({width: 0, height: 0});
   const [loading, setLoading] = useState(true);
   const [capturing, setCapturing] = useState(false);
@@ -93,6 +96,13 @@ export function PdfReader({materialId, spaceId, title, onSelect, onAskTutor, ask
     });
     return () => {active = false; void task.destroy();};
   }, [identity, materialId, spaceId, initialPage]);
+
+  useEffect(() => {
+    setPageInput(String(position.page));
+  }, [position.page]);
+  useEffect(() => {
+    setZoomInput(String(displayZoom));
+  }, [displayZoom]);
 
   useEffect(() => {
     const node = scrollRef.current;
@@ -181,6 +191,28 @@ export function PdfReader({materialId, spaceId, title, onSelect, onAskTutor, ask
     if (total && next !== position.page) onNavigatePage?.(next);
   };
   const zoom = (scale: number) => {clearSelection(); setPosition(value => ({...value, mode: "manual", scale: Math.min(4, Math.max(.25, scale))}));};
+  const commitPageInput = () => {
+    const trimmed = pageInput.trim();
+    const parsed = Number(trimmed);
+    if (!trimmed || !Number.isFinite(parsed)) {
+      setPageInput(String(position.page));
+      return;
+    }
+    const next = Math.max(1, Math.min(total || 1, Math.round(parsed)));
+    setPageInput(String(next));
+    go(next);
+  };
+  const commitZoomInput = () => {
+    const trimmed = zoomInput.trim();
+    const parsed = Number(trimmed);
+    if (!trimmed || !Number.isFinite(parsed)) {
+      setZoomInput(String(displayZoom));
+      return;
+    }
+    const nextPercent = Math.min(400, Math.max(25, Math.round(parsed)));
+    setZoomInput(String(nextPercent));
+    zoom(nextPercent / 100);
+  };
   const capturePageImage = async () => {
     if (!document || !onAskPageImage || capturing) return;
     setCapturing(true); setError("");
@@ -216,16 +248,30 @@ export function PdfReader({materialId, spaceId, title, onSelect, onAskTutor, ask
   return <div className="pdf-reader" data-pdf-tone={tone} aria-label={"PDF 阅读器：" + title} data-zoom-mode={position.mode}>
     <div className="pdf-reader-toolbar">
       <button type="button" disabled={position.page <= 1} onClick={() => go(position.page - 1)}>上一页</button>
-      <label>页码 <input aria-label="PDF 页码" type="number" min="1" max={total || 1} value={position.page}
-        onChange={event => {const page = Number(event.target.value); if (Number.isInteger(page) && page > 0) go(page);}} /></label>
+      <label>页码 <input aria-label="PDF 页码" type="number" min="1" max={total || 1} value={pageInput}
+        onChange={event => {
+          const raw = event.target.value;
+          setPageInput(raw);
+          const page = Number(raw);
+          if (raw.trim() && Number.isInteger(page) && page >= 1 && (!total || page <= total)) go(page);
+        }}
+        onBlur={commitPageInput}
+        onKeyDown={event => {if (event.key === "Enter") {event.preventDefault(); commitPageInput();}}} /></label>
       <span aria-live="polite">{loading ? "正在打开…" : "第 " + position.page + " / " + (total || "?") + " 页"}</span>
       <button type="button" disabled={!total || position.page >= total} onClick={() => go(position.page + 1)}>下一页</button>
       <select aria-label="PDF 缩放模式" value={position.mode} onChange={event => {clearSelection(); setPosition(value => ({...value, mode: event.target.value as ZoomMode, scale: displayScale}));}}>
         <option value="width">适宽</option><option value="page">适页</option><option value="manual">手动缩放</option>
       </select>
       <button type="button" aria-label="缩小 PDF" disabled={displayScale <= .25} onClick={() => zoom(displayScale - .15)}>−</button>
-      <label><input aria-label="PDF 缩放百分比" type="number" min="25" max="400" value={Math.round(displayScale * 100)}
-        onChange={event => {const value = Number(event.target.value); if (value >= 25 && value <= 400) zoom(value / 100);}} />%</label>
+      <label><input aria-label="PDF 缩放百分比" type="number" min="25" max="400" value={zoomInput}
+        onChange={event => {
+          const raw = event.target.value;
+          setZoomInput(raw);
+          const value = Number(raw);
+          if (raw.trim() && Number.isFinite(value) && value >= 25 && value <= 400) zoom(value / 100);
+        }}
+        onBlur={commitZoomInput}
+        onKeyDown={event => {if (event.key === "Enter") {event.preventDefault(); commitZoomInput();}}} />%</label>
       <button type="button" aria-label="放大 PDF" disabled={displayScale >= 4} onClick={() => zoom(displayScale + .15)}>+</button>
       {onAskTutor && <button type="button" disabled={!selectedText || askTutorDisabled} onPointerDown={event => event.preventDefault()}
         onClick={() => selectedText && onAskTutor(selectedText)}>询问导师</button>}

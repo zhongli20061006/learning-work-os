@@ -342,3 +342,55 @@ test("2.3 概览选择非首份 PDF，仅首次成功阅读保存位置", async 
   await expect(page.getByText(/资料缺少匹配的文档/)).toBeVisible();
   expect(writes).toEqual([target.id]);
 });
+
+test("PDF page and zoom percentage inputs allow intermediate backspace and clamp on commit", async ({page, request}) => {
+  const project = await (await request.post("/api/v1/projects", {data: {
+    title: `PDF 编辑 ${Date.now()}`, goal: "验证页码与缩放输入框",
+  }})).json();
+  try {
+    const spaces = await (await request.get(`/api/v1/projects/${project.id}/spaces`)).json();
+    const space = spaces.find((s: {capabilities: string[]}) => s.capabilities.includes("learning"));
+    const upload = await request.post(`/api/v1/spaces/${space.id}/materials/uploads`, {multipart: {
+      kind: "file", request_id: crypto.randomUUID(), name: "two-pages.pdf", paths: JSON.stringify(["two-pages.pdf"]),
+      files: {name: "two-pages.pdf", mimeType: "application/pdf", buffer: textPdf("Page One", "Page Two")},
+    }});
+    expect(upload.ok()).toBeTruthy();
+
+    const query = new URLSearchParams({view: "learning", project: project.id, space: space.id, tab: "resources"});
+    await page.goto(`/?${query}#access=${encodeURIComponent(process.env.PLAYWRIGHT_CONTROL_CAPABILITY!)}`);
+    const library = page.getByRole("region", {name: "上传资料库", exact: true});
+    await library.locator(".material-library-list").getByRole("button", {name: /two-pages\.pdf/}).click();
+
+    const reader = library.getByLabel(/PDF 阅读器/);
+    await expect(reader.getByText(/第 1 \/ 2 页/)).toBeVisible({timeout: 15_000});
+
+    const pageInput = reader.getByLabel("PDF 页码");
+    await pageInput.click();
+    await pageInput.press("Backspace");
+    await expect(pageInput).toHaveValue("");
+    await pageInput.pressSequentially("2");
+    await expect(pageInput).toHaveValue("2");
+    await expect(reader.getByText(/第 2 \/ 2 页/)).toBeVisible();
+
+    await pageInput.fill("99");
+    await pageInput.blur();
+    await expect(pageInput).toHaveValue("2");
+
+    const zoomInput = reader.getByLabel("PDF 缩放百分比");
+    await zoomInput.fill("100");
+    await expect(zoomInput).toHaveValue("100");
+    await zoomInput.click();
+    await zoomInput.press("Backspace");
+    await expect(zoomInput).toHaveValue("10");
+    await zoomInput.press("Backspace");
+    await expect(zoomInput).toHaveValue("1");
+    await zoomInput.pressSequentially("50");
+    await expect(zoomInput).toHaveValue("150");
+
+    await zoomInput.fill("999");
+    await zoomInput.press("Enter");
+    await expect(zoomInput).toHaveValue("400");
+  } finally {
+    await request.delete(`/api/v1/projects/${project.id}`);
+  }
+});
