@@ -207,3 +207,37 @@ test("4.2 Explore 读取失败、重试和确无项目分开显示", async ({pag
   await create.click();
   await expect(page.getByRole("dialog",{name:"新建项目"})).toBeVisible();
 });
+
+test("route navigation to a project avoids duplicate overview requests while selector still loads overview", async ({ page }) => {
+  const api = await controlledApi();
+  const created: string[] = [];
+  try {
+    const a = await projectFixture(api, "路由去重项目 A");
+    const b = await projectFixture(api, "路由去重项目 B");
+    created.push(a.project.id, b.project.id);
+    const bLearning = b.spaces.find(s => s.capabilities.includes("learning"))!;
+    const counts = new Map<string, number>();
+    page.on("request", req => {
+      if (req.method() !== "GET") return;
+      const match = new URL(req.url()).pathname.match(/^\/api\/v1\/projects\/([^/]+)\/overview$/);
+      if (match) counts.set(match[1], (counts.get(match[1]) || 0) + 1);
+    });
+    await openRoute(page, { view: "learning", project: b.project.id, space: bLearning.id });
+    await expect(page.getByRole("button", { name: "学习概览", exact: true })).toBeVisible();
+    await page.getByRole("navigation", { name: "主导航", exact: true })
+      .getByRole("button", { name: "Learning", exact: true }).click();
+    const select = page.getByLabel("选择项目", { exact: true });
+    await expect(select).toBeVisible();
+    counts.clear();
+    await select.selectOption(a.project.id);
+    await expect.poll(() => counts.get(a.project.id) || 0).toBe(1);
+    counts.clear();
+    await page.goBack();
+    await expect(page.getByRole("button", { name: "学习概览", exact: true })).toBeVisible();
+    await page.waitForTimeout(100);
+    expect(counts.get(b.project.id)).toBe(1);
+  } finally {
+    for (const id of created) await api.delete(`/api/v1/projects/${id}`).catch(() => {});
+    await api.dispose();
+  }
+});

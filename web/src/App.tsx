@@ -413,16 +413,18 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem("learning-os-project", projectId);
     setRunId("");
-    setOverview(undefined);
     setError("");
     if (!projectId) {
       setOverview(undefined);
       return;
     }
+    setOverview((current) => (current?.project.id === projectId ? current : undefined));
+    if (routeRef.current.project === projectId) return;
     let alive = true;
+    const controller = new AbortController();
     setLoading(true);
     domainApi
-      .overview(projectId)
+      .overview(projectId, controller.signal)
       .then((data) => {
         if (
           alive &&
@@ -432,13 +434,19 @@ export default function App() {
           setOverview(data);
       })
       .catch((failure) => {
-        if (alive) setError(humanError(failure));
+        if (
+          alive &&
+          !(failure instanceof DOMException && failure.name === "AbortError")
+        )
+          setError(humanError(failure));
       })
       .finally(() => {
         if (alive) setLoading(false);
       });
     return () => {
       alive = false;
+      controller.abort();
+      setLoading(false);
     };
   }, [projectId]);
 
