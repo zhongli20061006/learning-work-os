@@ -22,7 +22,7 @@ from src.materials.service import (
     safe_child,
     safe_root,
 )
-from src.model_gateway.service import issue_run_credential, provider_config
+from src.model_gateway.service import issue_run_credential, read_provider_config
 from src.models import (
     Approval,
     ExecutionRun,
@@ -360,7 +360,7 @@ async def handle_coding(worker, run: ExecutionRun) -> None:
                 "Coding requires a confirmed proposal linked to an imported material snapshot.",
                 409,
             )
-        config = await provider_config(session)
+        config = await read_provider_config(session)
         model = config.model
         instructions = task.instructions
         criteria = task.acceptance_criteria

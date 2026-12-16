@@ -17,6 +17,7 @@ from src.model_gateway.service import (
     credential_run,
     model_vision_capability,
     provider_config,
+    read_provider_config,
 )
 from src.models import Budget, PageImageBudget, UsageRecord
 from src.serialization import serialize
@@ -46,7 +47,7 @@ class SettingsUpdate(BaseModel):
 
 
 async def settings_view(session, configuration) -> dict:
-    config = await provider_config(session)
+    config = await read_provider_config(session)
     key = configuration.deepseek_api_key or await run_in_threadpool(
         SecretStore(configuration.data_dir / "control").read
     )
@@ -64,9 +65,7 @@ async def settings_view(session, configuration) -> dict:
 
 @router.get("/settings")
 async def get_settings(request: Request, session: SessionDep):
-    value = await settings_view(session, request.app.state.settings)
-    await session.commit()
-    return value
+    return await settings_view(session, request.app.state.settings)
 
 
 @router.put("/settings")
@@ -109,7 +108,7 @@ async def get_usage(session: SessionDep):
     day = budget_day()
     budget = await session.scalar(select(Budget).where(Budget.day == day))
     image_budget = await session.scalar(select(PageImageBudget).where(PageImageBudget.day == day))
-    config = await provider_config(session)
+    config = await read_provider_config(session)
     # History is persisted for replay but is not exposed through billing APIs.
     public_records = [
         {

@@ -15,13 +15,14 @@ from zoneinfo import ZoneInfo
 
 import httpx
 from sqlalchemy import func, select, text
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from src.config import settings
 from src.database import Database, write_transaction
 from src.errors import AppError
 from src.memory.egress import OutboundBody, validate_outbound_context
 from src.model_gateway.secrets import SecretStore
-from src.models import Budget, ExecutionRun, Project, PromptVersion, ProviderConfig, RuntimeState, UsageRecord
+from src.models import Budget, ExecutionRun, Project, PromptVersion, ProviderConfig, RuntimeState, UsageRecord, new_id, utcnow
 from src.security import redact_secrets, redact_text
 
 # Proxy configuration is resolved here instead of by httpx. urllib reports every
@@ -297,12 +298,56 @@ class BudgetExceeded(AppError):
         super().__init__("budget_exceeded", message, 429)
 
 
+def default_provider_config() -> ProviderConfig:
+    """Return an unsaved default ProviderConfig projection without writing to SQLite."""
+    now = utcnow()
+    defaults = {
+        key: ProviderConfig.__table__.c[key].default.arg
+        for key in (
+            "daily_token_limit",
+            "run_token_limit",
+            "max_output_tokens",
+            "daily_page_image_token_limit",
+            "daily_page_image_call_limit",
+        )
+    }
+    return ProviderConfig(
+        id="default-deepseek",
+        created_at=now,
+        updated_at=now,
+        provider="deepseek",
+        model=settings.model,
+        **defaults,
+    )
+
+
+async def read_provider_config(session) -> ProviderConfig:
+    """Read the active ProviderConfig or return an in-memory default without mutating DB."""
+    value = await session.scalar(select(ProviderConfig).where(ProviderConfig.provider == "deepseek"))
+    return value if value is not None else default_provider_config()
+
+
 async def provider_config(session) -> ProviderConfig:
     value = await session.scalar(select(ProviderConfig).where(ProviderConfig.provider == "deepseek"))
     if value is None:
-        value = ProviderConfig(provider="deepseek", model=settings.model)
-        session.add(value)
-        await session.flush()
+        defaults = default_provider_config()
+        await session.execute(
+            sqlite_insert(ProviderConfig)
+            .values(
+                id=new_id(),
+                created_at=defaults.created_at,
+                updated_at=defaults.updated_at,
+                provider="deepseek",
+                model=defaults.model,
+                daily_token_limit=defaults.daily_token_limit,
+                run_token_limit=defaults.run_token_limit,
+                max_output_tokens=defaults.max_output_tokens,
+                daily_page_image_token_limit=defaults.daily_page_image_token_limit,
+                daily_page_image_call_limit=defaults.daily_page_image_call_limit,
+            )
+            .on_conflict_do_nothing(index_elements=[ProviderConfig.provider])
+        )
+        value = await session.scalar(select(ProviderConfig).where(ProviderConfig.provider == "deepseek"))
     return value
 
 
@@ -413,16 +458,9 @@ def _prepare_outbound_and_audit(prepared: dict, purpose: str, config) -> tuple[d
 
 async def preflight_budget(session, purpose, payload):
     """Read-only estimate using exactly the Gateway's preparation and limits."""
-    from types import SimpleNamespace
-
     from src.models import PageImageBudget
 
-    config = await session.scalar(select(ProviderConfig).where(ProviderConfig.provider == "deepseek"))
-    if config is None:
-        config = SimpleNamespace(model=settings.model, **{
-            key: ProviderConfig.__table__.c[key].default.arg for key in (
-                "max_output_tokens", "run_token_limit", "daily_token_limit",
-                "daily_page_image_token_limit", "daily_page_image_call_limit")})
+    config = await read_provider_config(session)
     prepared, _ = prepare_payload(payload, purpose, config)
     _outbound, _audit, payload_bytes, estimate, _image_count = _prepare_outbound_and_audit(prepared, purpose, config)
     day = budget_day()

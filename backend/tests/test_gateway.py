@@ -801,3 +801,55 @@ async def test_provider_redirect_is_rejected_without_forwarding_credentials(gate
     async with db.session() as session:
         record = await session.scalar(select(UsageRecord).where(UsageRecord.request_id == "redirect"))
         assert record.status == "unknown_usage"
+
+
+async def test_settings_and_usage_concurrent_load_on_empty_db_avoids_write_race(tmp_path):
+    from httpx import ASGITransport, AsyncClient
+
+    from src.config import Settings
+    from src.control_access import CONTROL_HEADER
+    from src.main import create_app
+
+    app = create_app(Settings(data_dir=tmp_path / "app-data", deepseek_api_key=""))
+    async with app.router.lifespan_context(app):
+        headers = {CONTROL_HEADER: app.state.control_capability}
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1") as client:
+            settings_a, usage_a, settings_b, usage_b = await asyncio.gather(
+                client.get("/api/v1/settings", headers=headers),
+                client.get("/api/v1/usage", headers=headers),
+                client.get("/api/v1/settings", headers=headers),
+                client.get("/api/v1/usage", headers=headers),
+            )
+            assert [r.status_code for r in (settings_a, usage_a, settings_b, usage_b)] == [200, 200, 200, 200]
+            assert settings_a.json()["daily_token_limit"] == 1_000_000
+            assert usage_a.json()["page_image_budget"]["token_limit"] == 1_000_000
+            assert usage_a.json()["page_image_budget"]["call_limit"] == 300
+
+            async with app.state.db.session() as session:
+                count = await session.scalar(select(func.count()).select_from(ProviderConfig))
+                assert count == 0
+
+            from src.model_gateway.service import provider_config
+
+            async def _init_row():
+                async with app.state.db.session() as session:
+                    row = await provider_config(session)
+                    await session.commit()
+                    return row.id
+
+            ids = await asyncio.gather(_init_row(), _init_row())
+            assert len(set(ids)) == 1
+
+            updated, usage_during = await asyncio.gather(
+                client.put("/api/v1/settings", json={"daily_token_limit": 350_000}, headers=headers),
+                client.get("/api/v1/usage", headers=headers),
+            )
+            assert updated.status_code == 200
+            assert updated.json()["daily_token_limit"] == 350_000
+            assert usage_during.status_code == 200
+
+            settings_after = await client.get("/api/v1/settings", headers=headers)
+            assert settings_after.status_code == 200
+            assert settings_after.json()["daily_token_limit"] == 350_000
+
+

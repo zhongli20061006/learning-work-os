@@ -41,6 +41,7 @@ from src.model_gateway.service import (
     model_vision_capability,
     preflight_budget,
     provider_config,
+    read_provider_config,
 )
 from src.models import (
     ContextSnapshot,
@@ -253,7 +254,7 @@ async def validate_page_image_attachment(session, snapshot, *, data_dir: Path | 
 
 
 async def _budget_summary(session) -> tuple[dict, str, dict | None]:
-    config = await provider_config(session)
+    config = await read_provider_config(session)
     day = budget_day()
     row = await session.scalar(select(PageImageBudget).where(PageImageBudget.day == day))
     used_tokens = row.used_tokens if row else 0
