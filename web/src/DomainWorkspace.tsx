@@ -544,23 +544,36 @@ export function DomainWorkspace({
     };
   }, [space.id, project.id, overview.runs, learningEnabled, initialPracticeId]);
 
+  const draftDirtyRef = useRef(draftDirty);
+  draftDirtyRef.current = draftDirty;
+  const needsLegacySessionPolling = Boolean(
+    activeSession &&
+    ((tab === "session" && !(mode === "learning" && activeSession.session.activity_target)) ||
+      (tab === "map" && learningEnabled && nodeSession && !nodeSession.session.learning_activity_id)),
+  );
   useEffect(() => {
-    if (!activeSession) return;
+    if (!activeSession || !needsLegacySessionPolling) return;
     let alive = true;
+    let currentController: AbortController | undefined;
     const load = async () => {
       if (sessionLoadController.current || mainSendingRef.current || composerSavingRef.current) return;
       const sequence = sessionLoadEpoch.current;
+      currentController?.abort();
+      const controller = new AbortController();
+      currentController = controller;
+      const deadline = window.setTimeout(() => controller.abort(), 10000);
       try {
         const [detail, rows, draft] = await Promise.all([
-          domainApi.session(activeSession.session.id),
-          domainApi.messages(activeSession.session.id),
+          domainApi.session(activeSession.session.id, controller.signal),
+          domainApi.messages(activeSession.session.id, controller.signal),
           domainApi.draft(
             activeSession.session.id,
             "message_composer",
             "default",
+            controller.signal,
           ),
         ]);
-        if (!alive || sequence !== sessionLoadEpoch.current) return;
+        if (!alive || controller.signal.aborted || sequence !== sessionLoadEpoch.current) return;
         const knownNode = mode === "learning" && nodeLearning &&
           matchesSavedNodeFocus(activeSession.focus, nodeLearning.version, nodeLearning.node)
           ? nodeLearning
@@ -570,20 +583,30 @@ export function DomainWorkspace({
           : detail;
         setActiveSession(normalized);
         setMessages(rows);
-        if (!draftDirty) {
+        if (!draftDirtyRef.current) {
           setComposer(draft.content);
           setDraftRevision(draft.revision);
         }
         setReferences(draft.references || []);
         setReferencesRevision(draft.references_revision ?? 0);
       } catch (failure) {
-        if (alive) setLocalError(humanError(failure));
+        if (
+          alive &&
+          !controller.signal.aborted &&
+          !(failure instanceof DOMException && failure.name === "AbortError")
+        ) {
+          setLocalError(humanError(failure));
+        }
+      } finally {
+        window.clearTimeout(deadline);
+        if (currentController === controller) currentController = undefined;
       }
     };
     void load();
     const timer = window.setInterval(() => void load(), 1800);
     return () => {
       alive = false;
+      currentController?.abort();
       window.clearInterval(timer);
     };
   }, [
@@ -591,8 +614,8 @@ export function DomainWorkspace({
     activeSession?.focus.kind === "node"
       ? `${activeSession.focus.graph_version_id}:${activeSession.focus.node_id}:${activeSession.focus.node_revision_id}`
       : activeSession?.focus.kind,
-    draftDirty,
     mode,
+    needsLegacySessionPolling,
     nodeLearning?.version.id,
     nodeLearning?.node.node_id,
   ]);

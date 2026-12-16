@@ -702,6 +702,38 @@ test("2.4 Work 历史读取失败保留抽屉，重试成功收起，切空间�
   } finally {await f.cleanup();}
 });
 
+test("typing draft and switching off session tab stop redundant session polling", async ({page}) => {
+  const f = await fixture(page);
+  let mainMessageGets = 0;
+  try {
+    const initialMessages = page.waitForResponse(
+      r => r.request().method() === "GET" && r.url().endsWith(`/sessions/${f.main.id}/messages`),
+    );
+    await page.getByRole("button", {name: "打开主会话 主工作历史", exact: true}).click();
+    await initialMessages;
+    const editor = page.getByLabel("和 Work Agent 讨论", {exact: true});
+    await expect(editor).toBeVisible();
+    await page.waitForTimeout(150);
+    page.on("request", req => {
+      if (req.method() === "GET" && req.url().endsWith(`/sessions/${f.main.id}/messages`)) mainMessageGets++;
+    });
+    const beforeTyping = mainMessageGets;
+    const draftSaved = page.waitForResponse(
+      r => r.request().method() === "PUT" && r.url().endsWith(`/sessions/${f.main.id}/drafts/message_composer/default`),
+    );
+    await editor.fill("草稿变更不触发轮询重启");
+    await draftSaved;
+    await page.waitForTimeout(100);
+    expect(mainMessageGets).toBe(beforeTyping);
+    await page.locator(".workspace-tools-menu > summary").click();
+    await page.getByRole("button", {name: "Proposal 与 Task", exact: true}).click();
+    await expect(editor).toBeHidden();
+    const afterLeave = mainMessageGets;
+    await page.waitForTimeout(2200);
+    expect(mainMessageGets).toBe(afterLeave);
+  } finally {await f.cleanup();}
+});
+
 for (const [width, height, count] of [[1366,768,30], [1024,768,30], [390,844,30], [390,844,1], [390,844,0]]) {
   test(`4.1 Work 首屏 ${width} 宽，${count} 个项目时独立新建和重开任务`, async ({page}, testInfo) => {
     await page.setViewportSize({width,height});
