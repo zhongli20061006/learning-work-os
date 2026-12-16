@@ -535,3 +535,77 @@ test("opening run details from practice popover closes it cleanly and practice r
     await expect(page.getByRole("button", {name: "更换练习", exact: true})).toHaveAttribute("aria-expanded", "false");
   } finally {await api.delete(`/api/v1/projects/${f.project.id}`); await api.dispose();}
 });
+
+test("generated node practice immediately appears in the node practice list without page reload", async ({page}) => {
+  const api = await controlledApi();
+  const f = await fixture(api);
+  const runId = `practice-refresh-${Date.now()}`;
+  let succeededRun: Record<string, unknown> | undefined;
+  try {
+    await page.route(`**/api/v1/nodes/${f.node.node_id}/practices/generate`, async route => {
+      const created = await api.post(`/api/v1/spaces/${f.space.id}/practices`, {
+        data: {
+          title: "即时刷新生成练习",
+          instructions: "验证节点生成后无需整页刷新即可出现在练习列表中。",
+          type: "quiz",
+          node_id: f.node.node_id,
+          node_revision_id: f.node.node_revision_id,
+          interaction_config: {
+            schema_version: 1,
+            definition: {
+              steps: [{
+                id: "step-1",
+                kind: "choice_prediction",
+                prompt: "选择正确答案",
+                choices: [{id: "a", label: "选项 A"}, {id: "b", label: "选项 B"}],
+              }],
+              files: [],
+            },
+            grading: {"step-1": {answer: "a"}},
+          },
+        },
+      });
+      expect(created.status()).toBe(201);
+      const practice = await created.json();
+      succeededRun = {
+        id: runId,
+        project_id: f.project.id,
+        kind: "node_practice_generate",
+        status: "succeeded",
+        result: {practice_id: practice.id},
+        input_data: {
+          request: {
+            space_id: f.space.id,
+            graph_version_id: f.version.id,
+            node_id: f.node.node_id,
+            node_revision_id: f.node.node_revision_id,
+          },
+        },
+        error: null,
+        permission_level: 0,
+        cancel_requested: false,
+        approvals: [],
+        created_at: "2026-10-24T01:00:00Z",
+        updated_at: "2026-10-24T01:01:00Z",
+      };
+      await route.fulfill({status: 201, json: succeededRun});
+    });
+    await page.route(`**/api/v1/runs/${runId}`, route => route.fulfill({json: succeededRun}));
+    await page.route(`**/api/v1/runs/${runId}/artifacts`, route => route.fulfill({json: []}));
+    await page.route(`**/api/v1/runs/${runId}/events**`, route => route.fulfill({contentType: "text/event-stream", body: ""}));
+
+    await page.setViewportSize({width: 1440, height: 900});
+    await page.goto(f.url);
+    await page.getByRole("button", {name: "生成 / 选择练习", exact: true}).click();
+    const popover = page.locator("#learning-workspace-practice-entry");
+    await expect(popover).toBeVisible();
+    await expect(popover.getByText("当前节点还没有关联练习", {exact: false})).toBeVisible();
+    await popover.getByRole("button", {name: "生成节点练习", exact: true}).click();
+
+    await expect(page.getByRole("heading", {name: "即时刷新生成练习", exact: true})).toBeVisible();
+    await expect(page.getByRole("button", {name: "更换练习", exact: true})).toBeVisible();
+    await page.getByRole("button", {name: "更换练习", exact: true}).click();
+    await expect(popover).toBeVisible();
+    await expect(popover.getByRole("button", {name: "即时刷新生成练习", exact: true})).toBeVisible();
+  } finally {await api.delete(`/api/v1/projects/${f.project.id}`); await api.dispose();}
+});

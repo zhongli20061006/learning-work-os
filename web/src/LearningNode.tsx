@@ -161,8 +161,33 @@ export function LearningNode(
   }, [notesDirty, saving]);
   const scope = projectMasteryScope(projectId);
 
+  const practicesEpoch = useRef(0);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      practicesEpoch.current++;
+    };
+  }, []);
+  const filterNodePractices = (rows: Practice[], revisionId: string) =>
+    rows.filter((item) => item.node_revision_id === revisionId);
+  const refreshPractices = async () => {
+    const seq = ++practicesEpoch.current;
+    const targetRevisionId = node.node_revision_id;
+    try {
+      const space = await domainApi.spaceOverview(spaceId);
+      if (!mountedRef.current || seq !== practicesEpoch.current) return;
+      setPractices(filterNodePractices(space.practices, targetRevisionId));
+    } catch (failure) {
+      if (mountedRef.current && seq === practicesEpoch.current) {
+        setLocalError(humanError(failure));
+      }
+    }
+  };
   useEffect(() => {
     let active = true;
+    const seq = ++practicesEpoch.current;
     setLocalError("");
     Promise.all([
       domainApi.mastery(node.node_id, node.node_revision_id, scope),
@@ -180,17 +205,16 @@ export function LearningNode(
         const savedNote = String(selfReport?.findings.notes || "");
         savedNotes.current = {notes: savedNote, level: detail.state.level};
         setNotes(savedNote);
-        setPractices(
-          space.practices.filter(
-            (item) => item.node_revision_id === node.node_revision_id,
-          ),
-        );
+        if (seq === practicesEpoch.current) {
+          setPractices(filterNodePractices(space.practices, node.node_revision_id));
+        }
       })
       .catch((failure) => {
         if (active) setLocalError(humanError(failure));
       });
     return () => {
       active = false;
+      practicesEpoch.current++;
     };
   }, [node.node_id, node.node_revision_id, scope, spaceId]);
 
@@ -383,6 +407,7 @@ export function LearningNode(
               openRun(run);
             }}
             onCreated={id => {
+              void refreshPractices();
               closePracticeEntry();
               openExercise(id);
             }} />
