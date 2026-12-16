@@ -267,7 +267,7 @@ async def _assist(practice_id: str, payload: AssistInput, request: Request, sess
     node_id = (snapshot.resolved_context.get("node") or {}).get("node_id")
     if node_id:
         snapshot.focus = {**snapshot.focus, "node_id": node_id}
-    memories, coverage = await retrieve(session, data_dir, payload.question, project_id=practice.project_id,
+    memories, coverage = await retrieve(session, data_dir, question, project_id=practice.project_id,
                                        space_id=practice.space_id, session_id=theme.id, node_id=node_id,
                                        allow_personal=False)
     fields = memory_fields(memories)

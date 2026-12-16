@@ -190,3 +190,28 @@ async def test_valid_full_size_workspace_can_be_submitted_for_review(context_cli
         'mode': 'interactive_review', 'submission': {'workspace_revision': 0}, 'request_id': 'full-size'})
     assert response.status_code == 201, response.text
     assert sum(map(len, response.json()['attempt']['submission']['state']['files'].values())) == 100000
+
+
+async def test_assist_empty_question_uses_action_fallback_for_memory_retrieval(context_client, monkeypatch):
+    from test_practice_conversation import start_practice
+
+    from src.memory import retrieval
+
+    practice, space = await make(context_client)
+    discussion = await start_practice(context_client, practice, space)
+    queries: list[str] = []
+    original_retrieve = retrieval.retrieve
+
+    async def spy_retrieve(session, data_dir, query, **kwargs):
+        queries.append(query)
+        return await original_retrieve(session, data_dir, query, **kwargs)
+
+    monkeypatch.setattr(retrieval, 'retrieve', spy_retrieve)
+    response = await context_client.post(f"/practices/{practice['id']}/assist", json={
+        'expected_revision': 0, 'step_id': 'edit', 'action': 'hint', 'file_id': 'main',
+        'selected_text': '', 'question': '   ', 'request_id': 'empty-hint-fallback',
+        'session_id': discussion['session']['id'], 'expected_session_revision': discussion['session']['revision'],
+        'expected_activity_revision': discussion['revision']})
+    assert response.status_code == 201, response.text
+    assert queries == ['请给我提示']
+    assert response.json()['message']['content'] == '请给我提示'
