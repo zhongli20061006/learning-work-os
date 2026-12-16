@@ -149,3 +149,42 @@ for (const entry of ["学习记录", "设置与用量"]) {
     });
   }
 }
+
+test("history sort and saved model settings do not trigger false unsaved-form confirmation", async ({ page }) => {
+  const dialogs: string[] = [];
+  let acceptConfirm = false;
+  page.on("dialog", (dialog) => {
+    dialogs.push(dialog.message());
+    if (acceptConfirm) void dialog.accept();
+    else void dialog.dismiss();
+  });
+
+  await openApp(page);
+  await page.getByRole("button", { name: "设置与用量", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "历史与运行记录" })).toBeVisible();
+
+  await page.getByLabel("时间排序").selectOption("created_at_asc");
+  await page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: "Learning", exact: true }).click();
+  await expect(page).toHaveURL(/view=learning$/);
+  expect(dialogs).toEqual([]);
+
+  await page.getByRole("button", { name: "设置与用量", exact: true }).click();
+  await page.getByRole("tab", { name: "模型与 API", exact: true }).click();
+  const dailyLimit = page.getByLabel("每日 Token 上限");
+  await dailyLimit.fill("900000");
+
+  await page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: "Learning", exact: true }).click();
+  expect(dialogs).toHaveLength(1);
+  expect(dialogs[0]).toContain("尚未保存");
+  await expect(page).toHaveURL(/view=settings/);
+
+  await page.getByRole("button", { name: "保存设置", exact: true }).click();
+  await expect(page.getByRole("status").filter({ hasText: "设置已保存" })).toBeVisible();
+
+  dialogs.length = 0;
+  acceptConfirm = false;
+  await page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: "Learning", exact: true }).click();
+  await expect(page).toHaveURL(/view=learning$/);
+  expect(dialogs).toEqual([]);
+});
+

@@ -583,7 +583,8 @@ export default function App() {
   let content;
   if (view === "settings") {
     content = <SettingsView action={action} busy={busy} onNavigate={(target) => { go(target); }}
-      onOpenRun={openHistoryRun} />;
+      onOpenRun={openHistoryRun}
+      onFormSettled={() => { editedForm.current = false; }} />;
   } else if (view === "projects") {
     content = (
       <Projects
@@ -800,7 +801,7 @@ export default function App() {
         // Conservatively protect the remaining forms, including modal creation forms.
         const target = event.target as HTMLElement;
         if (target.closest(".domain-workspace") || target.closest(".sidebar")) return;
-        if (target.closest(".history-search") || target.matches("select[data-explore-project]")) return;
+        if (target.closest(".history-controls") || target.matches("select[data-explore-project]")) return;
         if (target.closest(".lifecycle-management")) return;
         if (independentEntry && !creating) return;
         if (target.matches("input, textarea, select")) {

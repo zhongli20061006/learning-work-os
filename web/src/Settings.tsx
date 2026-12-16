@@ -20,11 +20,13 @@ export function SettingsView({
   busy,
   onNavigate,
   onOpenRun,
+  onFormSettled,
 }: {
   action: Action;
   busy: boolean;
   onNavigate: (route: PageRoute) => void;
   onOpenRun: (runId: string) => void;
+  onFormSettled?: () => void;
 }) {
   const [activeSection, setActiveSection] = useState<"history" | "model" | "execution" | "preferences">("history");
   const [settings, setSettings] = useState<Settings>();
@@ -132,6 +134,7 @@ export function SettingsView({
                 if (result) {
                   setSettings(result);
                   setApiKey("");
+                  onFormSettled?.();
                   void loadUsage();
                 }
               }}
@@ -304,6 +307,7 @@ export function SettingsView({
                       if (result) {
                         setSettings(result);
                         setApiKey("");
+                        onFormSettled?.();
                       }
                     }}
                   >
