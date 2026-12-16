@@ -7,6 +7,7 @@ from sqlalchemy import or_, select, update
 
 from src.agents.context import freeze_context
 from src.content_sharing import require_owned_space, retain_content
+from src.database import write_transaction
 from src.errors import AppError
 from src.learning.activity_contracts import ActivitySessionInput
 from src.lifecycle.access import require_content_access, require_run_access, visible_content
@@ -221,6 +222,11 @@ async def _advance(session, pointer, theme_id, expected):
 
 async def choose_activity_session(session, space_id, payload: ActivitySessionInput, *, data_dir=None):
     """One atomic explicit action: identity, optional resume, pointer and receipt."""
+    async with write_transaction(session):
+        return await _choose_activity_session(session, space_id, payload, data_dir=data_dir)
+
+
+async def _choose_activity_session(session, space_id, payload: ActivitySessionInput, *, data_dir=None):
     try:
         space = await require_owned_space(session, space_id, active=True)
         await lock_project(session, space.project_id)

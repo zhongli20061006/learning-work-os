@@ -6,6 +6,7 @@ from fastapi import APIRouter, Query
 from pydantic import Field, ValidationError
 from sqlalchemy import select
 
+from src.database import write_transaction
 from src.dependencies import SessionDep
 from src.errors import AppError
 from src.learning.activities import (
@@ -116,6 +117,11 @@ async def list_transfer_discussions(space_id: str, session: SessionDep, target: 
 
 @router.post("/spaces/{space_id}/learning-activities/transfer")
 async def transfer_discussion(space_id: str, payload: DiscussionTransfer, session: SessionDep):
+    async with write_transaction(session):
+        return await _transfer_discussion(space_id, payload, session)
+
+
+async def _transfer_discussion(space_id: str, payload: DiscussionTransfer, session: SessionDep):
     try:
         space = await _owned_space_read(session, space_id, active=True)
         await lock_project(session, space.project_id)

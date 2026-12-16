@@ -614,7 +614,8 @@ async def graph_versions(graph_id: str, session: SessionDep):
 @router.post("/graphs/{graph_id}/versions", status_code=201)
 async def submit_graph_candidate(graph_id: str, payload: GraphCandidate, session: SessionDep):
     # Public callers cannot select the trusted background-model branch.
-    return await create_graph_candidate(graph_id, payload, session, source="manual")
+    async with write_transaction(session):
+        return await create_graph_candidate(graph_id, payload, session, source="manual")
 
 
 async def _candidate_revisions(session, version_ids):
@@ -744,11 +745,12 @@ async def create_graph_candidate(graph_id: str, payload: GraphCandidate, session
 async def decide_graph(version_id: str, payload: GraphDecision, session: SessionDep):
     from src.learning.planning import is_planning_managed
 
-    version = await require_entity(session, LearningGraphVersion, version_id)
-    await _require_owned_graph(session, version.graph_id, require_space=True, active_space=True)
-    if await is_planning_managed(session, version.id):
-        raise AppError("PLANNING_DECISION_REQUIRED", "此候选由路线共创管理，请打开路线共创并通过规划工作区确认。", 409)
-    return await decide_graph_version(version_id, payload, session)
+    async with write_transaction(session):
+        version = await require_entity(session, LearningGraphVersion, version_id)
+        await _require_owned_graph(session, version.graph_id, require_space=True, active_space=True)
+        if await is_planning_managed(session, version.id):
+            raise AppError("PLANNING_DECISION_REQUIRED", "此候选由路线共创管理，请打开路线共创并通过规划工作区确认。", 409)
+        return await decide_graph_version(version_id, payload, session)
 
 
 async def decide_graph_version(version_id: str, payload: GraphDecision, session, *, commit: bool = True):
@@ -795,6 +797,11 @@ async def decide_graph_version(version_id: str, payload: GraphDecision, session,
 
 @router.post("/graphs/{graph_id}/generate", status_code=201)
 async def generate_graph(graph_id: str, payload: GraphGenerate, session: SessionDep):
+    async with write_transaction(session):
+        return await _generate_graph(graph_id, payload, session)
+
+
+async def _generate_graph(graph_id: str, payload: GraphGenerate, session: SessionDep):
     graph, space = await _require_owned_graph(
         session, graph_id, require_space=True, active_space=True,
     )
@@ -843,6 +850,11 @@ async def get_mastery(node_id: str, node_revision_id: str, session: SessionDep, 
 
 @router.patch("/nodes/{node_id}/mastery")
 async def report_mastery(node_id: str, payload: SelfReport, session: SessionDep):
+    async with write_transaction(session):
+        return await _report_mastery(node_id, payload, session)
+
+
+async def _report_mastery(node_id: str, payload: SelfReport, session: SessionDep):
     node = await require_entity(session, LearningNode, node_id)
     user, workspace = await _require_owned_learning_node(session, node, active=True)
     revision = await session.get(LearningNodeRevision, payload.node_revision_id)
@@ -878,6 +890,11 @@ async def report_mastery(node_id: str, payload: SelfReport, session: SessionDep)
 
 @router.post("/nodes/{node_id}/assessments", status_code=201)
 async def assess_node(node_id: str, payload: AssessmentRequest, session: SessionDep):
+    async with write_transaction(session):
+        return await _assess_node(node_id, payload, session)
+
+
+async def _assess_node(node_id: str, payload: AssessmentRequest, session: SessionDep):
     node = await require_entity(session, LearningNode, node_id)
     await _require_owned_learning_node(session, node, active=True)
     revision = await session.get(LearningNodeRevision, payload.node_revision_id)

@@ -98,6 +98,11 @@ async def create_work_item(payload: WorkItemCreate, session: SessionDep):
 
 @router.post("/spaces/{space_id}/tasks", status_code=201)
 async def create_space_task(space_id: str, payload: WorkItemCreate, session: SessionDep):
+    async with write_transaction(session):
+        return await _create_space_task(space_id, payload, session)
+
+
+async def _create_space_task(space_id: str, payload: WorkItemCreate, session: SessionDep):
     space = await require_owned_space(session, space_id, active=True)
     _user, workspace = await ensure_identity(session)
     item = Task(workspace_id=workspace.id, project_id=None, space_id=None, proposal_id=None,
@@ -319,6 +324,11 @@ async def _work_space(session, project_id: str, space_id: str):
 
 @router.post("/projects/{project_id}/proposals", status_code=201)
 async def create_proposal(project_id: str, payload: ProposalCreate, session: SessionDep):
+    async with write_transaction(session):
+        return await _create_proposal(project_id, payload, session)
+
+
+async def _create_proposal(project_id: str, payload: ProposalCreate, session: SessionDep):
     await require_owned_project(session, project_id, active=True)
     source = await _source_space(session, project_id, payload.space_id)
     if not source:
@@ -340,6 +350,11 @@ async def create_proposal(project_id: str, payload: ProposalCreate, session: Ses
 
 @router.post("/projects/{project_id}/proposals/generate", status_code=201)
 async def generate_proposal(project_id: str, payload: ProposalGenerate, session: SessionDep):
+    async with write_transaction(session):
+        return await _generate_proposal(project_id, payload, session)
+
+
+async def _generate_proposal(project_id: str, payload: ProposalGenerate, session: SessionDep):
     project = await require_owned_project(session, project_id, active=True)
     source = await _source_space(session, project_id, payload.space_id)
     if not source or not ("learning" in source.capabilities or "reading" in source.capabilities):
@@ -362,6 +377,11 @@ async def generate_proposal(project_id: str, payload: ProposalGenerate, session:
 
 @router.patch("/proposals/{proposal_id}")
 async def patch_proposal(proposal_id: str, payload: ProposalPatch, session: SessionDep):
+    async with write_transaction(session):
+        return await _patch_proposal(proposal_id, payload, session)
+
+
+async def _patch_proposal(proposal_id: str, payload: ProposalPatch, session: SessionDep):
     proposal = await require_entity(session, Proposal, proposal_id)
     await require_owned_project(session, proposal.project_id, active=True)
     await lock_project(session, proposal.project_id)
@@ -388,6 +408,11 @@ async def patch_proposal(proposal_id: str, payload: ProposalPatch, session: Sess
 
 @router.post("/proposals/{proposal_id}/decision")
 async def decide_proposal(proposal_id: str, payload: ProposalDecision, session: SessionDep):
+    async with write_transaction(session):
+        return await _decide_proposal(proposal_id, payload, session)
+
+
+async def _decide_proposal(proposal_id: str, payload: ProposalDecision, session: SessionDep):
     proposal = await require_entity(session, Proposal, proposal_id)
     await require_owned_project(session, proposal.project_id, active=True)
     if payload.decision not in {"confirm", "reject"}:
@@ -476,6 +501,11 @@ async def launch_task(task_id: str, payload: LaunchInput, session: SessionDep):
 
 @router.post("/runs/{run_id}/accept")
 async def accept_run(run_id: str, payload: AcceptInput, request: Request, session: SessionDep):
+    async with write_transaction(session):
+        return await _accept_run(run_id, payload, request, session)
+
+
+async def _accept_run(run_id: str, payload: AcceptInput, request: Request, session: SessionDep):
     run = await require_entity(session, ExecutionRun, run_id)
     await require_owned_project(session, run.project_id, active=True)
     await require_run_access(session, run, action="reference")

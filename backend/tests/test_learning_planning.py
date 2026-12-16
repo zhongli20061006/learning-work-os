@@ -308,26 +308,30 @@ async def test_legacy_decision_cannot_bypass_planning_workspace_owner(planning_c
 
 
 async def test_space_archived_while_waiting_for_project_lock_rejects_planning_write(planning_client, monkeypatch):
+    from contextlib import asynccontextmanager
+
     from src.learning import planning
     from src.models import Space
 
     _, space, _, path = await setup_plan(planning_client)
     await start(planning_client, path)
-    original_lock = planning.lock_project
+    original_tx = planning.write_transaction
     changed = False
 
-    async def archive_before_acquiring_lock(session, project_id):
+    @asynccontextmanager
+    async def archive_before_acquiring_lock(session):
         nonlocal changed
         if not changed:
             changed = True
-            # A separate real transaction changes the persisted lifecycle after the
-            # first read, immediately before this writer acquires its Project lock.
+            # A separate real transaction commits the archival immediately before
+            # this writer enters BEGIN IMMEDIATE and reads planning state.
             async with planning_client.db.session() as other:
                 (await other.get(Space, space["id"])).lifecycle_state = "archived"
                 await other.commit()
-        return await original_lock(session, project_id)
+        async with original_tx(session) as tx:
+            yield tx
 
-    monkeypatch.setattr(planning, "lock_project", archive_before_acquiring_lock)
+    monkeypatch.setattr(planning, "write_transaction", archive_before_acquiring_lock)
     result = await planning_client.post(path + "/candidates", json=candidate())
     assert result.status_code == 409, result.text
     async with planning_client.db.session() as db:

@@ -5,6 +5,7 @@ from pathlib import Path
 
 from sqlalchemy import delete, select
 
+from src.database import write_transaction
 from src.errors import AppError
 from src.learning.activities import _hash, _owned_space_read, canonical_target, validate_target
 from src.learning.resume_contracts import ResumePut
@@ -169,6 +170,11 @@ async def _set_position(session, space, target, locator, node_target, sessions):
 
 
 async def put_resume(session, space_id, payload: ResumePut, *, data_dir):
+    async with write_transaction(session):
+        return await _put_resume(session, space_id, payload, data_dir=data_dir)
+
+
+async def _put_resume(session, space_id, payload: ResumePut, *, data_dir):
     try:
         space = await _owned_space_read(session, space_id, active=True)
         await lock_project(session, space.project_id)

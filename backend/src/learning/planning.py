@@ -10,7 +10,7 @@ from sqlalchemy import func, select, update
 
 from src.agents.registry import resolve_agent
 from src.content_sharing import require_owned_space, retain_content
-from src.database import begin_immediate
+from src.database import begin_immediate, write_transaction
 from src.dependencies import SessionDep
 from src.errors import AppError
 from src.identity.service import ensure_identity, get_default_workspace
@@ -199,6 +199,11 @@ async def get_planning(graph_id: str, session: SessionDep):
 
 @router.post("/graphs/{graph_id}/planning")
 async def start_planning(graph_id: str, payload: PlanningStart, session: SessionDep):
+    async with write_transaction(session):
+        return await _start_planning(graph_id, payload, session)
+
+
+async def _start_planning(graph_id: str, payload: PlanningStart, session: SessionDep):
     graph, space = await _graph(session, graph_id, write=True)
     replay = await _replay(session, graph, "start", payload)
     if replay is not None:
@@ -246,6 +251,11 @@ async def _save(session, graph, workspace, payload, *, source="manual", source_v
 
 @router.post("/graphs/{graph_id}/planning/candidates", status_code=201)
 async def save_candidate(graph_id: str, payload: PlanningCandidate, session: SessionDep):
+    async with write_transaction(session):
+        return await _save_candidate(graph_id, payload, session)
+
+
+async def _save_candidate(graph_id: str, payload: PlanningCandidate, session: SessionDep):
     graph, _ = await _graph(session, graph_id, write=True)
     replay = await _replay(session, graph, "candidate", payload)
     if replay is not None:
@@ -476,6 +486,11 @@ async def apply_generated_candidate(session, run, parsed):
 
 @router.post("/graphs/{graph_id}/planning/decision")
 async def decide_candidate(graph_id: str, payload: PlanningDecision, session: SessionDep):
+    async with write_transaction(session):
+        return await _decide_candidate(graph_id, payload, session)
+
+
+async def _decide_candidate(graph_id: str, payload: PlanningDecision, session: SessionDep):
     from src.learning.router import GraphDecision, decide_graph_version
     graph, _ = await _graph(session, graph_id, write=True)
     workspace = await session.get(LearningPlanWorkspace, graph.id)

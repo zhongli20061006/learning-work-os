@@ -7,6 +7,7 @@ from pydantic import ValidationError
 from sqlalchemy import select
 
 from src.agents.registry import resolve_agent
+from src.database import write_transaction
 from src.dependencies import SessionDep
 from src.errors import AppError
 from src.learning.activities import _hash, _owned_space_read, canonical_target, target_focus, validate_target
@@ -150,6 +151,11 @@ async def preview_handoff(space_id: str, payload: HandoffSelection, session: Ses
 
 @router.post("/spaces/{space_id}/learning-handoffs", status_code=201)
 async def generate_handoff(space_id: str, payload: HandoffGenerate, session: SessionDep, request: Request):
+    async with write_transaction(session):
+        return await _generate_handoff(space_id, payload, session, request)
+
+
+async def _generate_handoff(space_id: str, payload: HandoffGenerate, session: SessionDep, request: Request):
     from src.model_gateway.service import preflight_budget
 
     space = await _owned_space_read(session, space_id, active=True)

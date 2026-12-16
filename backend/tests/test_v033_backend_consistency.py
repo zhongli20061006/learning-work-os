@@ -1210,3 +1210,287 @@ async def test_handle_coding_close_error_preserves_committed_awaiting_review(tmp
     finally:
         await db.close()
 
+
+async def test_domain_write_routes_emit_physical_begin_immediate_before_first_read(tmp_path):
+    """Domain write endpoints that acquire lock_project or mutate versioned state must emit
+    physical BEGIN IMMEDIATE before their first SELECT under WAL.
+    """
+    app = await _real_app_client(tmp_path)
+    async with app.router.lifespan_context(app):
+        headers = {CONTROL_HEADER: app.state.control_capability}
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1") as client:
+            created = await client.post("/api/v1/projects", json={"title": "Trace all writes"}, headers=headers)
+            assert created.status_code == 201, created.text
+            project_id = created.json()["id"]
+            overview = (await client.get(f"/api/v1/projects/{project_id}/overview", headers=headers)).json()
+            learning_space = next(s for s in overview["spaces"] if "learning" in s["capabilities"])
+            work_space = next(s for s in overview["spaces"] if "work" in s["capabilities"])
+            graph = (await client.get(f"/api/v1/spaces/{learning_space['id']}/graph", headers=headers)).json()["graph"]
+
+            traced: list[str] = []
+
+            @event.listens_for(app.state.db.engine.sync_engine, "before_cursor_execute")
+            def _trace(_conn, _cursor, statement, _parameters, _context, _executemany):
+                sql = " ".join(statement.strip().split())
+                if sql:
+                    traced.append(sql)
+
+            def _assert_immediate(label: str):
+                assert traced and traced[0].upper() == "BEGIN IMMEDIATE", f"{label} SQL trace started with: {traced[:5]}"
+
+            try:
+                # 4A: manual graph candidate + decision + mastery + planning lifecycle
+                traced.clear()
+                cand_res = await client.post(
+                    f"/api/v1/graphs/{graph['id']}/versions",
+                    json={
+                        "base_version_id": None,
+                        "nodes": [{"client_key": "n1", "node_id": None, "title": "N1", "objective": "Obj1", "knowledge_points": ["k1"]}],
+                        "edges": [],
+                    },
+                    headers=headers,
+                )
+                assert cand_res.status_code == 201, cand_res.text
+                _assert_immediate("submit_graph_candidate")
+                version = cand_res.json()
+                node = version["nodes"][0]
+
+                traced.clear()
+                dec_res = await client.post(
+                    f"/api/v1/graph-versions/{version['id']}/decision",
+                    json={"decision": "confirm", "expected_active_version_id": None},
+                    headers=headers,
+                )
+                assert dec_res.status_code == 200, dec_res.text
+                _assert_immediate("decide_graph")
+
+                traced.clear()
+                mastery_res = await client.patch(
+                    f"/api/v1/nodes/{node['node_id']}/mastery",
+                    json={"node_revision_id": node["node_revision_id"], "level": "learning", "notes": "note", "expected_revision": 0},
+                    headers=headers,
+                )
+                assert mastery_res.status_code == 200, mastery_res.text
+                _assert_immediate("report_mastery")
+
+                traced.clear()
+                plan_start = await client.post(
+                    f"/api/v1/graphs/{graph['id']}/planning",
+                    json={"expected_revision": 0, "request_id": "trace-plan-start"},
+                    headers=headers,
+                )
+                assert plan_start.status_code == 200, plan_start.text
+                _assert_immediate("start_planning")
+
+                traced.clear()
+                plan_cand = await client.post(
+                    f"/api/v1/graphs/{graph['id']}/planning/candidates",
+                    json={
+                        "expected_revision": 1,
+                        "request_id": "trace-plan-cand",
+                        "goal": "Revised goal",
+                        "nodes": [{"client_key": node["node_id"], "node_id": node["node_id"], "title": "N1+", "objective": "Obj1+", "knowledge_points": ["k1"]}],
+                        "edges": [],
+                    },
+                    headers=headers,
+                )
+                assert plan_cand.status_code == 201, plan_cand.text
+                _assert_immediate("save_candidate")
+                plan_cand_id = plan_cand.json()["candidate"]["id"]
+
+                traced.clear()
+                plan_dec = await client.post(
+                    f"/api/v1/graphs/{graph['id']}/planning/decision",
+                    json={
+                        "decision": "confirm",
+                        "expected_revision": 2,
+                        "candidate_version_id": plan_cand_id,
+                        "expected_active_version_id": version["id"],
+                    },
+                    headers=headers,
+                )
+                assert plan_dec.status_code == 200, plan_dec.text
+                _assert_immediate("decide_candidate")
+                active_ver = plan_dec.json()["active_version"]
+                active_node = active_ver["nodes"][0]
+
+                # 4B: learning activity + resume
+                traced.clear()
+                act_res = await client.post(
+                    f"/api/v1/spaces/{learning_space['id']}/learning-activities/sessions",
+                    json={
+                        "target": {
+                            "kind": "node",
+                            "graph_version_id": active_ver["id"],
+                            "node_id": active_node["node_id"],
+                            "node_revision_id": active_node["node_revision_id"],
+                        },
+                        "mode": "reuse_or_start",
+                        "expected_activity_revision": 0,
+                        "request_id": "trace-act-1",
+                    },
+                    headers=headers,
+                )
+                assert act_res.status_code == 200, act_res.text
+                _assert_immediate("choose_activity_session")
+
+                traced.clear()
+                resume_res = await client.put(
+                    f"/api/v1/spaces/{learning_space['id']}/learning-resume",
+                    json={
+                        "target": {
+                            "kind": "node",
+                            "graph_version_id": active_ver["id"],
+                            "node_id": active_node["node_id"],
+                            "node_revision_id": active_node["node_revision_id"],
+                        },
+                        "event": "open",
+                        "expected_revision": 1,
+                        "request_id": "trace-resume-1",
+                    },
+                    headers=headers,
+                )
+                assert resume_res.status_code == 200, resume_res.text
+                _assert_immediate("put_resume")
+
+                # 4C: proposals + sessions
+                traced.clear()
+                prop_res = await client.post(
+                    f"/api/v1/projects/{project_id}/proposals",
+                    json={
+                        "space_id": work_space["id"],
+                        "title": "Prop",
+                        "goal": "Goal",
+                        "acceptance_criteria": "Done",
+                    },
+                    headers=headers,
+                )
+                assert prop_res.status_code == 201, prop_res.text
+                _assert_immediate("create_proposal")
+                proposal_id = prop_res.json()["id"]
+
+                traced.clear()
+                patch_prop = await client.patch(
+                    f"/api/v1/proposals/{proposal_id}",
+                    json={"title": "Prop updated", "expected_version": 1},
+                    headers=headers,
+                )
+                assert patch_prop.status_code == 200, patch_prop.text
+                _assert_immediate("patch_proposal")
+
+                traced.clear()
+                dec_prop = await client.post(
+                    f"/api/v1/proposals/{proposal_id}/decision",
+                    json={"decision": "confirm", "expected_version": 2, "delivery_space_id": work_space["id"]},
+                    headers=headers,
+                )
+                assert dec_prop.status_code == 200, dec_prop.text
+                _assert_immediate("decide_proposal")
+
+                traced.clear()
+                sess_res = await client.post(
+                    f"/api/v1/spaces/{work_space['id']}/sessions",
+                    json={"title": "Work session"},
+                    headers=headers,
+                )
+                assert sess_res.status_code == 201, sess_res.text
+                _assert_immediate("create_session")
+                sess = sess_res.json()["session"]
+
+                traced.clear()
+                patch_sess = await client.patch(
+                    f"/api/v1/sessions/{sess['id']}",
+                    json={"title": "Work session 2", "expected_revision": sess["revision"]},
+                    headers=headers,
+                )
+                assert patch_sess.status_code == 200, patch_sess.text
+                _assert_immediate("patch_session")
+
+                traced.clear()
+                draft_res = await client.put(
+                    f"/api/v1/sessions/{sess['id']}/drafts/message_composer/default",
+                    json={"content": "hello", "expected_revision": 0},
+                    headers=headers,
+                )
+                assert draft_res.status_code == 200, draft_res.text
+                _assert_immediate("put_draft")
+
+                # 4D: practices + navigator
+                traced.clear()
+                nav_res = await client.post(
+                    f"/api/v1/projects/{project_id}/navigator",
+                    json={"space_id": learning_space["id"], "request_id": "trace-nav-1"},
+                    headers=headers,
+                )
+                assert nav_res.status_code == 201, nav_res.text
+                _assert_immediate("request_recommendations")
+
+                traced.clear()
+                prac_res = await client.post(
+                    f"/api/v1/spaces/{learning_space['id']}/practices",
+                    json={
+                        "type": "quiz",
+                        "title": "Choice check",
+                        "instructions": "Explain vectors.",
+                        "node_id": active_node["node_id"],
+                        "node_revision_id": active_node["node_revision_id"],
+                        "interaction_config": {
+                            "schema_version": 1,
+                            "definition": {
+                                "steps": [
+                                    {
+                                        "id": "s1",
+                                        "kind": "choice_prediction",
+                                        "prompt": "Why?",
+                                        "choices": [{"id": "c1", "label": "Because"}],
+                                    }
+                                ],
+                                "files": [],
+                            },
+                            "grading": {"s1": {"answer": "c1"}},
+                        },
+                    },
+                    headers=headers,
+                )
+                assert prac_res.status_code == 201, prac_res.text
+                _assert_immediate("create_practice")
+                practice_id = prac_res.json()["id"]
+
+                traced.clear()
+                ws_res = await client.put(
+                    f"/api/v1/practices/{practice_id}/workspace",
+                    json={
+                        "expected_revision": 0,
+                        "state": {"active_step_id": "s1", "responses": {"s1": "c1"}, "files": {}},
+                    },
+                    headers=headers,
+                )
+                assert ws_res.status_code == 200, ws_res.text
+                _assert_immediate("put_workspace")
+
+                traced.clear()
+                chk_res = await client.post(
+                    f"/api/v1/practices/{practice_id}/interaction/check",
+                    json={
+                        "step_id": "s1",
+                        "response": "c1",
+                        "expected_revision": 1,
+                        "request_id": "trace-chk-1",
+                    },
+                    headers=headers,
+                )
+                assert chk_res.status_code == 200, chk_res.text
+                _assert_immediate("check_step")
+
+                traced.clear()
+                att_res = await client.post(
+                    f"/api/v1/practices/{practice_id}/attempts",
+                    json={"mode": "ai_review", "submission": {"text": "my answer"}, "request_id": "trace-att-1"},
+                    headers=headers,
+                )
+                assert att_res.status_code == 201, att_res.text
+                _assert_immediate("create_attempt_ai_review")
+            finally:
+                event.remove(app.state.db.engine.sync_engine, "before_cursor_execute", _trace)
+
+

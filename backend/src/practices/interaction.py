@@ -6,6 +6,7 @@ from fastapi import APIRouter, Request
 from sqlalchemy import func, select, update
 
 from src.agents.registry import resolve_agent
+from src.database import write_transaction
 from src.dependencies import SessionDep
 from src.errors import AppError
 from src.lifecycle.access import public_message, require_content_access, require_run_access
@@ -122,6 +123,11 @@ async def get_workspace(practice_id: str, session: SessionDep):
 
 @router.put("/practices/{practice_id}/workspace")
 async def put_workspace(practice_id: str, payload: SaveWorkspace, session: SessionDep):
+    async with write_transaction(session):
+        return await _put_workspace(practice_id, payload, session)
+
+
+async def _put_workspace(practice_id: str, payload: SaveWorkspace, session: SessionDep):
     practice = await require_practice(session, practice_id, active=True)
     await lock_project(session, practice.project_id)
     practice, _, definition = await interaction(session, practice_id, active=True)
@@ -138,6 +144,11 @@ async def put_workspace(practice_id: str, payload: SaveWorkspace, session: Sessi
 
 @router.post("/practices/{practice_id}/interaction/check")
 async def check_step(practice_id: str, payload: CheckStep, session: SessionDep):
+    async with write_transaction(session):
+        return await _check_step(practice_id, payload, session)
+
+
+async def _check_step(practice_id: str, payload: CheckStep, session: SessionDep):
     practice = await require_practice(session, practice_id, active=True)
     await lock_project(session, practice.project_id)
     practice, config, definition = await interaction(session, practice_id, active=True)
@@ -174,6 +185,11 @@ async def check_step(practice_id: str, payload: CheckStep, session: SessionDep):
 
 @router.post("/practices/{practice_id}/assist", status_code=201)
 async def assist(practice_id: str, payload: AssistInput, request: Request, session: SessionDep):
+    async with write_transaction(session):
+        return await _assist(practice_id, payload, request, session)
+
+
+async def _assist(practice_id: str, payload: AssistInput, request: Request, session: SessionDep):
     practice = await require_practice(session, practice_id)
     await lock_project(session, practice.project_id)
     request_data = {"practice_id": practice.id, **payload.model_dump(exclude={"request_id"}, exclude_none=True)}
@@ -340,6 +356,11 @@ async def create_interactive_review(session, practice, payload):
 
 @router.post("/practices/{practice_id}/edit-proposals/{proposal_id}/decision")
 async def decide_edit(practice_id: str, proposal_id: str, payload: EditDecision, session: SessionDep):
+    async with write_transaction(session):
+        return await _decide_edit(practice_id, proposal_id, payload, session)
+
+
+async def _decide_edit(practice_id: str, proposal_id: str, payload: EditDecision, session: SessionDep):
     practice = await require_practice(session, practice_id, active=True)
     await lock_project(session, practice.project_id)
     practice, _, definition = await interaction(session, practice_id, active=True)

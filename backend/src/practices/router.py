@@ -7,6 +7,7 @@ from sqlalchemy import select
 from src.agents.context import freeze_context
 from src.agents.registry import resolve_agent
 from src.content_sharing import require_owned_project, require_owned_space
+from src.database import write_transaction
 from src.dependencies import SessionDep
 from src.errors import AppError
 from src.lifecycle.access import require_content_access
@@ -89,6 +90,11 @@ class HintInput(InputModel):
 
 @router.post("/spaces/{space_id}/practices", status_code=201)
 async def create_practice(space_id: str, payload: PracticeCreate, session: SessionDep):
+    async with write_transaction(session):
+        return await _create_practice(space_id, payload, session)
+
+
+async def _create_practice(space_id: str, payload: PracticeCreate, session: SessionDep):
     space = await require_owned_space(session, space_id, active=True)
     if space.status != "active" or "learning" not in space.capabilities:
         raise AppError("SPACE_CAPABILITY_DISABLED", "Learning must be enabled in an active Space.", 409)
@@ -169,6 +175,11 @@ async def list_attempts(practice_id: str, session: SessionDep):
 
 @router.post("/practices/{practice_id}/attempts", status_code=201)
 async def create_attempt(practice_id: str, payload: AttemptCreate, session: SessionDep):
+    async with write_transaction(session):
+        return await _create_attempt(practice_id, payload, session)
+
+
+async def _create_attempt(practice_id: str, payload: AttemptCreate, session: SessionDep):
     practice = await require_practice(session, practice_id, active=True)
     if payload.mode == "interactive_review":
         from src.practices.interaction import create_interactive_review
@@ -240,6 +251,11 @@ class GenerateNodePracticeInput(InputModel):
 
 @router.post("/nodes/{node_id}/practices/generate", status_code=201)
 async def generate_node_practice(node_id: str, payload: GenerateNodePracticeInput, session: SessionDep):
+    async with write_transaction(session):
+        return await _generate_node_practice(node_id, payload, session)
+
+
+async def _generate_node_practice(node_id: str, payload: GenerateNodePracticeInput, session: SessionDep):
     space = await require_owned_space(session, payload.space_id, active=True)
     if "learning" not in space.capabilities:
         raise AppError("SPACE_CAPABILITY_DISABLED", "Learning must be enabled in this Space.", 409)
@@ -270,6 +286,11 @@ router.include_router(interaction_router)
 
 @router.post("/practices/{practice_id}/hint", status_code=201)
 async def hint(practice_id: str, payload: HintInput, session: SessionDep):
+    async with write_transaction(session):
+        return await _hint(practice_id, payload, session)
+
+
+async def _hint(practice_id: str, payload: HintInput, session: SessionDep):
     practice = await require_entity(session, Practice, practice_id)
     await require_owned_project(session, practice.project_id, active=True)
     theme = await session.get(Session, payload.session_id) if payload.session_id else None
@@ -295,6 +316,11 @@ class GeneratePracticeInput(InputModel):
 
 @router.post("/materials/{material_id}/practices/generate", status_code=201)
 async def generate_practice(material_id: str, body: GeneratePracticeInput, session: SessionDep):
+    async with write_transaction(session):
+        return await _generate_practice(material_id, body, session)
+
+
+async def _generate_practice(material_id: str, body: GeneratePracticeInput, session: SessionDep):
     material = await require_entity(session, Material, material_id)
     await require_owned_project(session, material.project_id, active=True)
     await require_content_access(session, "material", material, action="reference")

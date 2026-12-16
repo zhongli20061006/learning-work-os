@@ -10,7 +10,7 @@ from sqlalchemy import func, select
 from src.agents.context import freeze_context, validate_evidence_refs
 from src.agents.registry import resolve_agent
 from src.content_sharing import require_owned_space, retain_content
-from src.database import begin_immediate
+from src.database import begin_immediate, write_transaction
 from src.dependencies import SessionDep
 from src.errors import AppError
 from src.lifecycle.access import public_message, require_content_access, visible_content, visible_runs
@@ -186,6 +186,11 @@ async def get_reference_context(session_id: str, request: Request, session: Sess
 
 @router.put("/sessions/{session_id}/reference-policy")
 async def put_reference_policy(session_id: str, payload: ReferencePolicyPut, request: Request, session: SessionDep):
+    async with write_transaction(session):
+        return await _put_reference_policy(session_id, payload, request, session)
+
+
+async def _put_reference_policy(session_id: str, payload: ReferencePolicyPut, request: Request, session: SessionDep):
     theme = await require_entity(session, Session, session_id)
     await require_owned_space(session, theme.space_id, active=True)
     await require_content_access(session, "session", theme, action="write")
@@ -253,6 +258,11 @@ async def _message_response(session, item: Message, run: ExecutionRun | None, *,
 
 @router.post("/spaces/{space_id}/sessions", status_code=201)
 async def create_session(space_id: str, payload: SessionCreate, session: SessionDep):
+    async with write_transaction(session):
+        return await _create_session(space_id, payload, session)
+
+
+async def _create_session(space_id: str, payload: SessionCreate, session: SessionDep):
     from src.lifecycle.sessions import session_value
     space = await require_owned_space(session, space_id, active=True)
     item = Session(project_id=space.project_id, space_id=space_id, title=payload.title,
@@ -301,6 +311,11 @@ async def get_session(session_id: str, session: SessionDep):
 
 @router.post("/sessions/{session_id}/resume")
 async def resume_session(session_id: str, payload: ResumeInput, session: SessionDep):
+    async with write_transaction(session):
+        return await _resume_session(session_id, payload, session)
+
+
+async def _resume_session(session_id: str, payload: ResumeInput, session: SessionDep):
     from src.lifecycle.sessions import resume_session_transition
 
     item = await require_entity(session, Session, session_id)
@@ -313,6 +328,11 @@ async def resume_session(session_id: str, payload: ResumeInput, session: Session
 
 @router.patch("/sessions/{session_id}")
 async def patch_session(session_id: str, payload: SessionPatch, session: SessionDep):
+    async with write_transaction(session):
+        return await _patch_session(session_id, payload, session)
+
+
+async def _patch_session(session_id: str, payload: SessionPatch, session: SessionDep):
     item = await require_entity(session, Session, session_id)
     fields = payload.model_dump(exclude={"expected_revision"}, exclude_unset=True)
     if set(fields) == {"title"} and fields["title"] is not None:
@@ -464,6 +484,12 @@ async def send_message(session_id: str, payload: MessageCreate, request: Request
 @router.put("/sessions/{session_id}/drafts/message_composer/default/references")
 async def put_reference_draft(session_id: str, payload: ReferencesPut, request: Request,
                               session: SessionDep):
+    async with write_transaction(session):
+        return await _put_reference_draft(session_id, payload, request, session)
+
+
+async def _put_reference_draft(session_id: str, payload: ReferencesPut, request: Request,
+                               session: SessionDep):
     """Write only the source-reference part of the composer draft.
 
     The material library inserts here so a reference never rewrites the user's text or
@@ -508,6 +534,12 @@ async def get_draft(session_id: str, kind: str, target_id: str, session: Session
 @router.put("/sessions/{session_id}/drafts/{kind}/{target_id}")
 async def put_draft(session_id: str, kind: str, target_id: str, payload: DraftPut, request: Request,
                     session: SessionDep):
+    async with write_transaction(session):
+        return await _put_draft(session_id, kind, target_id, payload, request, session)
+
+
+async def _put_draft(session_id: str, kind: str, target_id: str, payload: DraftPut, request: Request,
+                     session: SessionDep):
     theme = await require_entity(session, Session, session_id)
     await require_owned_space(session, theme.space_id, active=True)
     await require_content_access(session, "session", theme, action="write")
@@ -538,6 +570,11 @@ async def put_draft(session_id: str, kind: str, target_id: str, payload: DraftPu
 
 @router.patch("/sessions/{session_id}/evidence")
 async def replace_evidence(session_id: str, payload: EvidencePatch, session: SessionDep):
+    async with write_transaction(session):
+        return await _replace_evidence(session_id, payload, session)
+
+
+async def _replace_evidence(session_id: str, payload: EvidencePatch, session: SessionDep):
     item = await require_entity(session, Session, session_id)
     await require_owned_space(session, item.space_id, active=True)
     await require_content_access(session, "session", item, action="write")

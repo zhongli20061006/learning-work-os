@@ -5,6 +5,7 @@ from sqlalchemy import select
 from src.agents.context import freeze_context
 from src.agents.registry import resolve_agent
 from src.content_sharing import require_owned_project
+from src.database import write_transaction
 from src.dependencies import SessionDep
 from src.errors import AppError
 from src.lifecycle.access import content_state
@@ -24,6 +25,11 @@ class NavigatorRequest(InputModel):
 
 @router.post("/projects/{project_id}/navigator", status_code=201)
 async def request_recommendations(project_id: str, payload: NavigatorRequest, session: SessionDep):
+    async with write_transaction(session):
+        return await _request_recommendations(project_id, payload, session)
+
+
+async def _request_recommendations(project_id: str, payload: NavigatorRequest, session: SessionDep):
     await require_owned_project(session, project_id, active=True)
     space = await session.get(Space, payload.space_id) if payload.space_id else None
     if payload.space_id and (not space or space.project_id != project_id or space.status != "active"):
