@@ -22,7 +22,17 @@ from src.database import Database, write_transaction
 from src.errors import AppError
 from src.memory.egress import OutboundBody, validate_outbound_context
 from src.model_gateway.secrets import SecretStore
-from src.models import Budget, ExecutionRun, Project, PromptVersion, ProviderConfig, RuntimeState, UsageRecord, new_id, utcnow
+from src.models import (
+    Budget,
+    ExecutionRun,
+    Project,
+    PromptVersion,
+    ProviderConfig,
+    RuntimeState,
+    UsageRecord,
+    new_id,
+    utcnow,
+)
 from src.security import redact_secrets, redact_text
 
 # Proxy configuration is resolved here instead of by httpx. urllib reports every
@@ -34,6 +44,7 @@ PROXY_ENVIRONMENT = ("https_proxy", "http_proxy", "all_proxy")
 PROXY_SCHEMES = ("https", "http", "all")
 _NO_PROXY_ENVIRONMENT = ("no_proxy",)
 _IPV4_HOST = re.compile(r"\A\d{1,3}(?:\.\d{1,3}){3}\Z")
+DEEPSEEK_MAX_OUTPUT_TOKENS = 393_216  # DeepSeek 384 Ki tokens, including reasoning
 MAX_PROVIDER_PAYLOAD_BYTES = 2_000_000
 MAX_PROVIDER_RESPONSE_BYTES = 2_000_000
 PROVIDER_TOTAL_TIMEOUT_SECONDS = 180
@@ -351,8 +362,21 @@ async def provider_config(session) -> ProviderConfig:
     return value
 
 
+async def request_output_limit(db: Database, request_id: str) -> int | None:
+    """Read the outbound limit for this attempt even if settings have since changed."""
+    async with db.session() as session:
+        return await session.scalar(
+            select(UsageRecord.request_payload["max_output_tokens"].as_integer())
+            .where(UsageRecord.request_id == request_id)
+        )
+
+
 def prepare_payload(payload, purpose, config):
-    max_output = min(int(payload.get("max_output_tokens") or config.max_output_tokens), config.max_output_tokens)
+    max_output = min(
+        int(payload.get("max_output_tokens") or config.max_output_tokens),
+        config.max_output_tokens,
+        DEEPSEEK_MAX_OUTPUT_TOKENS,
+    )
     if max_output <= 0:
         raise AppError("invalid_output_limit", "max_output_tokens must be positive.")
     content = TRUSTED_RULES + "\n" + PURPOSE_RULES.get(purpose, PURPOSE_RULES["chat"])

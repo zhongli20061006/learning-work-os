@@ -12,7 +12,7 @@ from src.errors import AppError
 from src.identity.service import ensure_identity
 from src.lifecycle.access import require_run_access, visible_content
 from src.memory.service import strip_memory_arrays, validate_frozen_memory
-from src.model_gateway.service import Gateway, response_text
+from src.model_gateway.service import Gateway, request_output_limit, response_text
 from src.models import (
     Artifact,
     ArtifactVersion,
@@ -310,7 +310,7 @@ def _unwind_truncated_json(value: str) -> dict:
     raise AppError("MODEL_OUTPUT_INVALID", "The truncated output could not be recovered.", 502)
 
 
-def recover_truncated_structured_output(response: dict, *, limit: int) -> dict:
+def recover_truncated_structured_output(response: dict, *, limit: int | None) -> dict:
     """Turn a truncated provider response into either data or an actionable error.
 
     `incomplete` with `incomplete_details.reason == "max_output_tokens"` means the
@@ -319,6 +319,7 @@ def recover_truncated_structured_output(response: dict, *, limit: int) -> dict:
     is recovered rather than discarded; when nothing is usable the error names the
     real cause and the limit instead of a generic failure.
     """
+    ceiling = f"{limit}-token output limit" if limit is not None else "output limit"
     content = response_text(response)
     details = response.get("incomplete_details") or {}
     reason = details.get("reason")
@@ -331,7 +332,7 @@ def recover_truncated_structured_output(response: dict, *, limit: int) -> dict:
     if not content.strip():
         raise AppError(
             "MODEL_OUTPUT_TRUNCATED",
-            f"The model reached the {limit}-token output limit before producing content. "
+            f"The model reached the {ceiling} before producing content. "
             "Raise the output limit or narrow the request, then try again.",
             502,
         )
@@ -346,7 +347,7 @@ def recover_truncated_structured_output(response: dict, *, limit: int) -> dict:
             # is the output limit, so report that instead of a generic parse error.
             raise AppError(
                 "MODEL_OUTPUT_TRUNCATED",
-                f"The model reached the {limit}-token output limit and the truncated reply "
+                f"The model reached the {ceiling} and the truncated reply "
                 "could not be recovered. Raise the output limit or narrow the request, then try again.",
                 502,
             ) from exc
@@ -636,7 +637,7 @@ async def handle_model(worker, run: ExecutionRun) -> None:
     purpose = run.kind
     request_id = "run:" + run.id
     if run.kind in STRUCTURED_MODEL_RUNS:
-        payload.update(reasoning={"effort": "low"}, max_output_tokens=4096)
+        payload["reasoning"] = {"effort": "low"}
     if run.kind == "chat" and (run.input_data or {}).get("gateway_purpose") == "chat_page_image":
         purpose = "chat_page_image"
     elif run.kind == "graph_generate":
@@ -652,7 +653,7 @@ async def handle_model(worker, run: ExecutionRun) -> None:
                 if _graph_output_refused(result):
                     raise AppError("MODEL_OUTPUT_INCOMPLETE", "AI 因内容过滤提前停止，请调整描述后重试。", 502)
                 if structured_incomplete:
-                    parsed = recover_truncated_structured_output(result, limit=payload["max_output_tokens"])
+                    parsed = recover_truncated_structured_output(result, limit=await request_output_limit(worker.db, request_id))
                     parsed.pop("_truncated", None)
                 elif not content.strip():
                     raise AppError("MODEL_OUTPUT_EMPTY", "The model returned no answer.", 502)
@@ -677,7 +678,7 @@ async def handle_model(worker, run: ExecutionRun) -> None:
         content = response_text(result)
         if not content.strip():
             if structured_incomplete:
-                recover_truncated_structured_output(result, limit=payload["max_output_tokens"])
+                recover_truncated_structured_output(result, limit=await request_output_limit(worker.db, request_id))
             raise AppError("MODEL_OUTPUT_EMPTY", "The model returned no answer.", 502)
     async with worker.db.session() as session:
         async with write_transaction(session):

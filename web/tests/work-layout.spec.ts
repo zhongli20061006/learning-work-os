@@ -395,13 +395,18 @@ test("U3 reads the legacy discussion preference and persists its replacement", a
 });
 
 test("U3 exit still asks before abandoning both main and auxiliary drafts", async ({page}) => {
+  const start = Date.now();
+  await page.clock.install({time: start});
   const f = await fixture(page);
   try {
     await page.getByRole("button", {name: "打开主会话 主工作历史", exact: true}).click();
     const primary = page.getByRole("region", {name: "主工作区", exact: true});
     const auxiliary = page.getByRole("complementary", {name: "辅助讨论", exact: true});
-    await primary.getByLabel("和 Work Agent 讨论", {exact: true}).fill("退出前主工作草稿");
     await auxiliary.getByLabel("辅助讨论会话").selectOption(f.auxiliary.id);
+    await expect(auxiliary.getByLabel("辅助讨论消息", {exact: true})).toBeEnabled();
+    // Both drafts must still be unsaved when we try to exit, even on a slow CI host.
+    await page.clock.pauseAt(start + 60_000);
+    await primary.getByLabel("和 Work Agent 讨论", {exact: true}).fill("退出前主工作草稿");
     await auxiliary.getByLabel("辅助讨论消息", {exact: true}).fill("退出前辅助草稿");
 
     const prompts: string[] = [];
@@ -649,6 +654,26 @@ test("U3 collapsing both sidebars leaves concurrent main and auxiliary sends act
   } finally {
     releaseMain();
     releaseAuxiliary();
+    await f.cleanup();
+  }
+});
+
+test("慢速轮询 · Work 主会话能收到另一客户端的暂停", async ({page}) => {
+  const f = await fixture(page);
+  try {
+    const path = `/api/v1/sessions/${f.main.id}`;
+    await page.getByRole("button", {name: "打开主会话 主工作历史", exact: true}).click();
+    const editor = page.getByRole("region", {name: "主工作区", exact: true}).getByLabel("和 Work Agent 讨论", {exact: true});
+    await expect(editor).toBeEnabled();
+    await page.route("**" + path + "/messages", async route => {
+      const response = await route.fetch();
+      await new Promise(resolve => setTimeout(resolve, 2450));
+      await route.fulfill({response});
+    });
+    const detail = await (await f.api.get(path)).json();
+    expect((await f.api.patch(path, {data: {status: "paused", expected_revision: detail.session.revision}})).ok()).toBeTruthy();
+    await expect(editor).toBeDisabled({timeout: 8500});
+  } finally {
     await f.cleanup();
   }
 });

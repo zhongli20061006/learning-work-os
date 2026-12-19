@@ -553,6 +553,24 @@ async def test_deleted_material_keeps_completed_tutor_answer_but_blocks_reuse(li
     assert (record["input_tokens"], record["output_tokens"]) == (8, 4)
 
 
+async def test_archived_delivery_blocks_new_task_and_run(lifecycle_client, tmp_path):
+    client = lifecycle_client
+    project, space, material, delivery, _, _, task = await _proposal_fixture(client, tmp_path, confirm=True)
+    draft = (await client.post(f"/projects/{project['id']}/proposals", json={
+        "space_id": space["id"], "title": "Second", "goal": "study",
+        "acceptance_criteria": "review", "material_id": material["id"],
+    })).json()
+    path = f"/spaces/{delivery['id']}/lifecycle"
+    preview = (await client.get(path + "-impact", params={"operation": "archive"})).json()
+    assert (await client.post(path, json={"state": "archived", "expected_lifecycle_revision": 1,
+                                        "dependency_digest": preview["dependency_digest"]})).status_code == 200
+    assert (await client.post(f"/proposals/{draft['id']}/decision", json={
+        "decision": "confirm", "expected_version": 1, "delivery_space_id": delivery["id"],
+    })).status_code == 409
+    assert (await client.post(f"/tasks/{task['id']}/runs", json={})).status_code == 409
+    assert (await client.get(f"/tasks/{task['id']}")).status_code == 200
+
+
 async def _proposal_fixture(client, tmp_path, *, confirm=False):
     project, space, material = await _content_fixture(client, tmp_path)
     delivery = next(row for row in (await client.get(f"/projects/{project['id']}/spaces")).json() if "work" in row["capabilities"])

@@ -15,11 +15,10 @@ import {
 } from "./ui";
 import type { Action } from "./ui";
 
-const maxOutputLimit = 32_768;
 const budgetFields = [
   { key: "daily_token_limit", label: "每日 Token 上限", max: 1_000_000_000 },
   { key: "run_token_limit", label: "单次 Token 上限", max: 100_000_000 },
-  { key: "max_output_tokens", label: "最大输出 Token", max: maxOutputLimit },
+  { key: "max_output_tokens", label: "最大输出 Token", max: undefined },
   { key: "daily_page_image_token_limit", label: "每日页面图片 Token 上限", max: 1_000_000_000 },
   { key: "daily_page_image_call_limit", label: "每日页面图片次数上限", max: 10_000 },
 ] as const;
@@ -191,7 +190,7 @@ export function SettingsView({
               </Field>
               <p className="fine-print" id="token-budget-help">
                 单次 Token 上限是一次运行的总预算，需留出输入和请求开销。
-                Learning OS 允许的最大输出为 {maxOutputLimit.toLocaleString("zh-CN")} Token，部分学习任务另有更低的上限。
+                DeepSeek 上下文为 1M，最大输出为 {settings.max_output_tokens_limit?.toLocaleString("zh-CN")} Token（含推理）。各任务共用这里的输出设置。
               </p>
               <div className="form-grid">
                 {budgetFields.map(({ key, label, max }) => (
@@ -201,7 +200,7 @@ export function SettingsView({
                       required
                       min={1}
                       step={1}
-                      max={max}
+                      max={max ?? settings.max_output_tokens_limit}
                       aria-describedby={key === "run_token_limit" || key === "max_output_tokens" ? "token-budget-help" : undefined}
                       value={
                         budgetValue(key) ??

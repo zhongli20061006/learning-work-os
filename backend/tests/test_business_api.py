@@ -330,6 +330,59 @@ async def test_work_acceptance_applies_only_reviewed_files_and_records_artifact(
         assert "main.py" in version.content
 
 
+async def test_work_restart_keeps_committed_delivery_and_exact_evidence(business_client, tmp_path):
+    from src.runtime.domain_handlers import _save_artifact
+    from src.runtime.worker import Worker
+
+    rid, source, _, _ = await reviewable_run(business_client, tmp_path)
+    db = business_client.business_db
+    async with db.session() as session:
+        run = await session.get(ExecutionRun, rid)
+        diff = await _save_artifact(session, run, "diff", "diff", "private-diff")
+        tests = await _save_artifact(session, run, "test_report", "report", '{"status":"passed"}')
+        await session.commit()
+    assert (await business_client.post(f"/runs/{rid}/accept", json={"apply": True})).status_code == 200
+    worker = Worker(db, data_dir=business_client.business_data_dir)
+    path = next(business_client.business_data_dir.glob("applications/*/*/manifest.json"))
+    # Simulate a crash immediately after the DB commit, before final journal publication.
+    manifest = json.loads(path.read_text())
+    path.write_text(json.dumps({**manifest, "state": "applied"}))
+    for _ in range(2):
+        await worker.recover_applications()
+        assert (source / "main.py").read_text() == "modified\n"
+        assert json.loads(path.read_text())["state"] == "committed"
+    async with db.session() as session:
+        delivery = await session.scalar(select(Artifact).where(Artifact.kind == "work_delivery"))
+        version = await session.get(ArtifactVersion, delivery.current_version_id)
+        data = json.loads(version.content)
+        assert data["diff"]["version_id"] == diff.current_version_id
+        assert data["tests"]["version_id"] == tests.current_version_id
+        assert "private-diff" not in version.content
+
+
+async def test_work_delivery_database_failure_restores_source(business_client, tmp_path):
+    from sqlalchemy import text
+    from sqlalchemy.exc import IntegrityError
+
+    rid, source, _, _ = await reviewable_run(business_client, tmp_path)
+    async with business_client.business_db.engine.begin() as conn:
+        await conn.execute(text("CREATE TRIGGER reject_delivery BEFORE INSERT ON artifact "
+                                "BEGIN SELECT RAISE(ABORT, 'test failure'); END"))
+    with pytest.raises(IntegrityError):
+        await business_client.post(f"/runs/{rid}/accept", json={"apply": True})
+    assert (source / "main.py").read_text() == "original\n"
+    async with business_client.business_db.session() as session:
+        assert (await session.get(ExecutionRun, rid)).status == "awaiting_review"
+
+
+async def test_work_no_source_rejected_before_queue(business_client):
+    pid = (await project(business_client))["id"]
+    learn, work = await spaces(business_client, pid)
+    _, task = await confirmed_task(business_client, pid, learn, work, None)
+    result = await business_client.post(f"/tasks/{task['id']}/runs", json={})
+    assert result.status_code == 409 and result.json()["error"]["code"] == "SOURCE_MISSING"
+
+
 async def test_work_acceptance_stops_on_source_conflict_without_partial_write(business_client, tmp_path):
     run_id, source, _workspace, _task_id = await reviewable_run(business_client, tmp_path)
     (source / "other.py").write_text("user edit\n", encoding="utf-8")

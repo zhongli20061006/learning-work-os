@@ -187,4 +187,3 @@ test("history sort and saved model settings do not trigger false unsaved-form co
   await expect(page).toHaveURL(/view=learning$/);
   expect(dialogs).toEqual([]);
 });
-

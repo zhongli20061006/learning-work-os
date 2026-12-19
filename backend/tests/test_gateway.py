@@ -217,6 +217,32 @@ async def gateway_db(tmp_path):
     await db.close()
 
 
+async def test_gateway_uses_global_output_limit_and_keeps_each_request_limit(gateway_db):
+    from pydantic import ValidationError
+
+    from src.model_gateway.router import SettingsUpdate
+    from src.model_gateway.service import Gateway, provider_config, request_output_limit
+
+    db, run = gateway_db
+    with pytest.raises(ValidationError):
+        SettingsUpdate(max_output_tokens=393217)
+    async with db.session() as session:
+        config = await provider_config(session)
+        config.daily_token_limit = config.run_token_limit = 500000
+        config.max_output_tokens = SettingsUpdate(max_output_tokens=393216).max_output_tokens
+        await session.commit()
+    gateway = Gateway(db, api_key="example")
+    record = await gateway.reserve(run.id, "first", "chat", {"input": "hello"})
+    assert record.request_payload["max_output_tokens"] == 393216
+    async with db.session() as session:
+        (await provider_config(session)).max_output_tokens = 1000
+        await session.commit()
+    await gateway.reserve(run.id, "second", "chat", {"input": "hello"})
+    assert await request_output_limit(db, "first") == 393216
+    assert await request_output_limit(db, "second") == 1000
+    assert await request_output_limit(db, "missing") is None
+
+
 async def test_cancelling_provider_wait_keeps_cancellation_and_unknown_usage(gateway_db):
     from src.model_gateway.service import Gateway
 
@@ -851,5 +877,3 @@ async def test_settings_and_usage_concurrent_load_on_empty_db_avoids_write_race(
             settings_after = await client.get("/api/v1/settings", headers=headers)
             assert settings_after.status_code == 200
             assert settings_after.json()["daily_token_limit"] == 350_000
-
-

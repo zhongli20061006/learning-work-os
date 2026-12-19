@@ -316,6 +316,7 @@ export interface Settings {
   daily_token_limit: number;
   run_token_limit: number;
   max_output_tokens: number;
+  max_output_tokens_limit: number;
   daily_page_image_token_limit?: number;
   daily_page_image_call_limit?: number;
   vision_supported?: boolean;

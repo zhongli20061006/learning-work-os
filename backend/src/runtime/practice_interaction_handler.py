@@ -53,7 +53,7 @@ async def assist_payload(session, snapshot, run, *, data_dir=None):
             node_id=snapshot.focus.get("node_id"), space_id=snapshot.space_id, data_dir=data_dir,
         )
     return {"input": [{"role": "user", "content": json.dumps(context, ensure_ascii=False)}, *history],
-            "max_output_tokens": 4096, "reasoning": {"effort": "low"}}
+            "reasoning": {"effort": "low"}}
 
 
 async def handle_practice_assist(worker, run):

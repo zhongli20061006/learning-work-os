@@ -65,7 +65,7 @@ async def _preview(db, space, selection, *, data_dir, require_latest=True, check
 def provider_payload(preview):
     data = {key: preview[key] for key in ("old_goal", "new_goal", "sources")}
     return {"input": [{"role": "user", "content": json.dumps(data, ensure_ascii=False)}],
-            "reasoning": {"effort": "low"}, "max_output_tokens": 4096}
+            "reasoning": {"effort": "low"}}
 
 
 async def validated_preview(db, snapshot, *, data_dir, require_latest=False):

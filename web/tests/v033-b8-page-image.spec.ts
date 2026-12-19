@@ -211,6 +211,7 @@ test("设置页展示并保存独立页面图片每日预算（默认 100 万 to
     daily_token_limit: 200_000,
     run_token_limit: 50_000,
     max_output_tokens: 4000,
+    max_output_tokens_limit: 393216,
     daily_page_image_token_limit: 1_000_000,
     daily_page_image_call_limit: 300,
     input_price: 0.15,
@@ -295,12 +296,13 @@ test("设置页展示并保存独立页面图片每日预算（默认 100 万 to
   expect(savedPayload).toBeNull();
   await output.pressSequentially("10000");
   await expect(output).toHaveValue("10000");
-  await output.fill("32769");
+  await page.getByLabel("单次 Token 上限").fill("500000");
+  await output.fill("393217");
   expect(await output.evaluate((input: HTMLInputElement) => input.validity.rangeOverflow)).toBe(true);
   await save.click();
   expect(savedPayload).toBeNull();
-  await expect(page.getByText(/32,768/)).toBeVisible();
-  await output.fill("32768");
+  await expect(page.getByText(/393,216/)).toBeVisible();
+  await output.fill("393216");
   expect(await output.evaluate((input: HTMLInputElement) => input.validity.valid)).toBe(true);
   await output.fill("10000");
 

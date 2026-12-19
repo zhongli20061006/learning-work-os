@@ -416,11 +416,17 @@ Proposal、Proposal Task、对应 Run、审批、运行成果及 Artifact 版本
 
 Gateway 持久化的请求、响应、Run 事件和诊断副本必须脱敏；供应商调用仍使用内存中的原始输入，避免把用户内容静默改写。单次供应商请求体和响应体均不得超过 2,000,000 字节；现有单 Run、每日预算、未知用量保留和失败结算合同继续有效。原生沙箱 readiness 未通过时，Python/Coder 执行接口保持停用，历史 Run 仍可读取。
 
+## v0.3.3 模型输出和 Work 交付（2026-12-19）
+
+`GET/PUT /settings` 返回只读 `max_output_tokens_limit`。按 [DeepSeek 模型规格](https://api-docs.deepseek.com/api/list-models/)，当前上下文窗口共 1,048,576 Token，`max_output_tokens` 可设为 1 至 393,216，包含推理，不能高于单次运行预算。内部任务共用已保存的最大输出。网关对调用方显式指定的更低额度仍取较小值。单次和每日预算是本地累计约束，输入估算和请求开销另占预算。截断诊断取本次请求的审计值，缺失时不推断。字节、超时和重试限制不变。
+
+新建方案的来源和确认方案的交付空间均需处于活动状态。历史来源和交付空间分别判断。无代码来源的方案仍可确认，`POST /tasks/{task_id}/runs` 对缺少来源的方案任务返回 409 `SOURCE_MISSING`。交付空间归档后禁止确认到该空间、启动、审批和应用，历史仍可读取。新建 `work_delivery` 的 `diff` 和 `tests` 保存同一运行的成果引用（`artifact_id`、`version_id`、`sha256`），缺失时为 null。差异与测试正文保持原运行的可见范围。
+
 ## S4 执行终态与成果应用补偿合同（2026-10-11）
 
 - **取消**：Run 为 `queued`、`awaiting_approval` 或 `awaiting_review` 时，取消请求直接收敛为 `cancelled`；`awaiting_approval` 的未处理审批同时失效。`running` 取消继续使用 `cancel_requested`，由 Worker 在安全边界收敛为 `cancelled`。进程恢复时，已请求取消的活动 Run 为 `cancelled`，其余活动 Run 为 `interrupted`。
 - **成果应用 journal**：应用前建立与 manifest 同目录的原子 journal，记录原文件哈希、替版哈希、已应用路径和阶段。数据库提交失败且能证明未提交时回滚文件；提交结果不明确时保留 journal，由下次 Worker 启动恢复，禁止猜测性覆盖。
-- **恢复**：Worker 对 `applying/applied` journal 仅在每个目标可明确归类为原版或替版时自动恢复到原版；检测到第三种哈希、丢失备份或恢复异常时标记 `needs_review`，Run 进入 `interrupted` 并保留人工复核入口。
+- **恢复**　Worker 先在写事务内核对 Run 和应用目录。成功且已应用、备份目录一致的 `applying/applied` 记录只补记 `committed`。仅在 Run 仍待验收、未提交、路径和变更清单一致、目标可归类为原版或替版且所需备份通过哈希校验时补偿文件。不确定时停止自动写回并要求人工复核，保留已有终态。
 - **幂等与历史**：恢复不会创建第二个 Run、Attempt、Artifact 或 Usage；恢复事件写入既有 Run 事件流，终态和 `worker_id` 可重开查询。成功提交后的终态 journal 不再被恢复流程改写。
 
 ## S4.5 API/领域兼容说明

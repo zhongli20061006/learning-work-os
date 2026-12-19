@@ -1270,4 +1270,3 @@ INDEX_SQL = {'agent_definition': (),
  'usage_record': ('CREATE INDEX ix_usage_record_project_id ON usage_record (project_id)',
                   'CREATE INDEX ix_usage_record_run_id ON usage_record (run_id)'),
  'workspace': ('CREATE INDEX ix_workspace_owner_user_id ON workspace (owner_user_id)',)}
-

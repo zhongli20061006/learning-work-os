@@ -146,6 +146,11 @@ async def require_content_access(session, kind: str, item, *, action: Access = "
         return
     seen.add(key)
     if kind == "task" and item.proposal_id and action in {"write", "reference"}:
+        from src.content_sharing import require_owned_space
+
+        delivery = await require_owned_space(session, item.space_id, active=True)
+        if delivery.project_id != item.project_id or "work" not in delivery.capabilities:
+            raise AppError("CONTEXT_UNAVAILABLE", "任务交付空间当前不可用。", 409)
         proposal = await session.get(Proposal, item.proposal_id)
         if proposal and proposal.material_id:
             await require_lifecycle_access(session, "material", proposal.material_id, action="reference")

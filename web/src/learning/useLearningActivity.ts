@@ -16,13 +16,24 @@ export function useLearningActivity(spaceId: string, target: ActivityTarget, req
   const inFlight = useRef(false);
   const pending = useRef<{key: string; id: string; revision: number; target: ActivityTarget; session?: Session} | undefined>(undefined);
   const targetRef = useRef(target); targetRef.current = state?.activity?.canonical_target || target;
-  const refresh = useCallback(async () => {
+  const refreshing = useRef<AbortController | undefined>(undefined);
+  const refresh = useCallback(async (poll = false) => {
+    if (poll && (refreshing.current || inFlight.current)) return;
+    refreshing.current?.abort();
     const ticket = epoch.current;
-    const next = await activityApi.current(spaceId, targetRef.current);
-    if (ticket !== epoch.current) return;
-    setState(next);
-    setSelected(previous => previous ? next.history.find(item => item.id === previous.id) || previous : next.session || undefined);
-    return next;
+    const controller = new AbortController();
+    refreshing.current = controller;
+    const deadline = window.setTimeout(() => controller.abort(), 10000);
+    try {
+      const next = await activityApi.current(spaceId, targetRef.current, controller.signal);
+      if (ticket !== epoch.current || controller.signal.aborted) return;
+      setState(next);
+      setSelected(previous => previous ? next.history.find(item => item.id === previous.id) || previous : next.session || undefined);
+      return next;
+    } finally {
+      window.clearTimeout(deadline);
+      if (refreshing.current === controller) refreshing.current = undefined;
+    }
   }, [spaceId, key]);
   useEffect(() => {
     const ticket = ++epoch.current;
@@ -35,13 +46,14 @@ export function useLearningActivity(spaceId: string, target: ActivityTarget, req
       if (requestedSessionId && !exact) setError("指定讨论不属于此活动或已不可读取。");
     }).catch(failure => {if (!controller.signal.aborted) setError(humanError(failure));})
       .finally(() => {if (ticket === epoch.current) setLoading(false);});
-    return () => {controller.abort(); epoch.current++;};
+    return () => {controller.abort(); refreshing.current?.abort(); refreshing.current = undefined; epoch.current++;};
   }, [spaceId, key, requestedSessionId]);
   const act = async (mode: ActivityMode, session?: Session) => {
     if (!state || loading || inFlight.current) return;
     const operationKey = JSON.stringify({mode, session: session?.id});
     if (pending.current && pending.current.key !== operationKey) {setError("上次讨论操作结果未确认，请使用相同操作确认结果。"); return;}
     const ticket = epoch.current;
+    refreshing.current?.abort(); refreshing.current = undefined;
     inFlight.current = true; setBusy(true); setError("");
     const operation = pending.current || {key: operationKey, id: crypto.randomUUID(), revision: state.revision,
       target: state.activity?.canonical_target || target, session};

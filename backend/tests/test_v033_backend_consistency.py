@@ -1492,5 +1492,3 @@ async def test_domain_write_routes_emit_physical_begin_immediate_before_first_re
                 _assert_immediate("create_attempt_ai_review")
             finally:
                 event.remove(app.state.db.engine.sync_engine, "before_cursor_execute", _trace)
-
-

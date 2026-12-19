@@ -399,7 +399,7 @@ difficulty 为可空的 1–5 整数，旧数据缺失时保持未知。F2新增
 
 代码练习继续通过固定 Python/unittest 命令运行，默认离线，HTTP/API 练习可明确授权联网；默认时长 15 秒、输出 64KiB。测试实际为零项时不能报告“练习通过”。默认题目 DTO 不含 solution；Tutor 上下文不含 solution/test_code。
 
-Proposal.space_id 表示讨论来源，不要求 work 功能。draft 可以不选择交付分区；确认时必须指定同项目内启用 work 的 delivery_space_id，Task.space_id 使用该交付分区。组合功能分区可以同时作为来源和交付分区。确认不会移动来源 Session；Task.session_id 只在该 Session 与交付分区相同且用户明确选择时关联。
+Proposal.space_id 表示讨论来源，不要求 work 功能。draft 可以不选择交付分区；确认时必须指定同项目内业务状态和生命周期均为 active、启用 work 的 delivery_space_id，Task.space_id 使用该交付分区。组合功能分区可以同时作为来源和交付分区。确认不会移动来源 Session；Task.session_id 只在该 Session 与交付分区相同且用户明确选择时关联。
 
 Proposal/执行 Task 状态为 planned/running/waiting_review/completed；manual 手工状态按 S1-W 小节单独校验。queued 对应 planned，执行/审批中对应 running，awaiting_review 对应 waiting_review；失败、取消或中断回 planned，详细失败继续留在 Run。只有验收通过才 completed。状态更新由 runtime/work 服务负责，不能由 Agent 输出任意写入。
 
@@ -440,4 +440,3 @@ MemoryCandidate/MemoryEntry 继续作为统一 Memory 领域的两类记录。�
 本轮获批V1–V5，详见活动计划§4.2/4.4。规划内容仍唯一存GraphVersion/节点修订/边，新增LearningPlanWorkspace协调当前Session与候选，LearningPlanSession保存历史归属，LearningPlanRequest保存幂等；候选目标新增可空version.goal，不回填旧版本。工作区revision采用CAS，AI输入冻结候选/active/revision，迟到结果保留历史但不覆盖当前指针。
 
 交互练习保留Practice与有真实Run来源的Attempt/Assessment，新增只含公开definition及私有grading的不可变InteractionConfig、CAS Workspace、EditProposal和幂等StepCheck。定义上限20步骤/20选项/10文件、单文件32000/合计100000字符，标签路径拒绝绝对/驱动器/UNC/上级路径；不据此写本机文件。grading不进入公开详情、Run结果、事件或普通协作上下文。步骤检查只记录确定性反馈，不创建虚假Attempt或掌握度；AI仍走原Run/预算/用量。所有新记录经父Practice/Graph/Session的归属、生命周期与来源校验。0016/0017迁移限隔离数据，旧Python与text-only练习不转换；正式0015保持。
-

@@ -10,7 +10,7 @@ from src.content_sharing import require_owned_space
 from src.database import write_transaction
 from src.errors import AppError
 from src.lifecycle.access import require_run_access
-from src.model_gateway.service import Gateway, response_text
+from src.model_gateway.service import Gateway, request_output_limit, response_text
 from src.models import Assessment, ContextSnapshot, ExecutionRun, Practice, PracticeAttempt
 from src.practices.interaction_contracts import InteractionConfig
 from src.practices.service import require_attempt_access, require_practice
@@ -20,8 +20,6 @@ from src.runtime.queue import add_event, require_publishable_run
 from src.security import redact_secrets, redact_text
 
 logger = logging.getLogger(__name__)
-PRACTICE_GENERATE_MAX_OUTPUT_TOKENS = 8192
-PRACTICE_REVIEW_MAX_OUTPUT_TOKENS = 4096
 
 
 class GeneratedQuestion(InputModel):
@@ -56,7 +54,7 @@ def _json_error_summary(exc: Exception) -> str:
     return redact_text(f"{type(exc).__name__}: {exc}")[:300]
 
 
-def _incomplete_diagnostics(response: dict, *, kind_label: str, requested_limit: int) -> tuple[str, str, dict, bool]:
+def _incomplete_diagnostics(response: dict, *, kind_label: str, requested_limit: int | None) -> tuple[str, str, dict, bool]:
     status = str(response.get("status") or "unknown")
     details = response.get("incomplete_details") if isinstance(response.get("incomplete_details"), dict) else {}
     reason = str(details.get("reason") or "")
@@ -75,7 +73,9 @@ def _incomplete_diagnostics(response: dict, *, kind_label: str, requested_limit:
         "output_chars": len(content),
     }
     if status == "incomplete" and reason == "max_output_tokens":
-        token_info = f"output_tokens={out_tokens}" if isinstance(out_tokens, int) else f"max_output_tokens={requested_limit}"
+        token_info = f"max_output_tokens={requested_limit}" if requested_limit is not None else "请求上限未知"
+        if isinstance(out_tokens, int):
+            token_info += f"，output_tokens={out_tokens}"
         msg = (
             f"{kind_label}未完成：模型输出达到上限被截断（reason=max_output_tokens，{token_info}）。"
             "请重试或在设置中适当提高最大输出 Token 上限。"
@@ -201,14 +201,8 @@ async def practice_model_input(worker, run):
                        "frozen_context": context, "submission_untrusted": attempt.submission}
             attempt.status = "running"
             await session.commit()
-        max_tokens = (
-            PRACTICE_GENERATE_MAX_OUTPUT_TOKENS
-            if run.kind == "node_practice_generate"
-            else PRACTICE_REVIEW_MAX_OUTPUT_TOKENS
-        )
         return {
             "input": [{"role": "user", "content": json.dumps(request, ensure_ascii=False)}],
-            "max_output_tokens": max_tokens,
             "reasoning": {"effort": "low"},
             "text": {"format": {"type": "json_object"}},
         }
@@ -233,7 +227,6 @@ async def handle_practice_model(worker, run):
     gateway = worker.gateway or Gateway(worker.db, configuration=worker.settings)
     interactive = bool((run.input_data or {}).get("request", {}).get("interaction"))
     kind_label = "节点练习生成" if run.kind == "node_practice_generate" else "AI 点评"
-    requested_limit = int(payload.get("max_output_tokens") or PRACTICE_REVIEW_MAX_OUTPUT_TOKENS)
 
     parsed: GeneratedQuestion | ReviewFindings | None = None
     if run.kind == "node_practice_generate":
@@ -243,7 +236,7 @@ async def handle_practice_model(worker, run):
             response = await _call_practice_gateway(worker, gateway, run, attempt_payload, request_id=request_id, attempt=attempt)
             if response.get("status", "completed") != "completed":
                 code, message, diag, retryable = _incomplete_diagnostics(
-                    response, kind_label=kind_label, requested_limit=requested_limit,
+                    response, kind_label=kind_label, requested_limit=await request_output_limit(worker.db, request_id),
                 )
                 diag["attempt"] = attempt
                 logger.warning("Practice generation incomplete (run=%s attempt=%d): %s", run.id, attempt, diag)
@@ -283,10 +276,11 @@ async def handle_practice_model(worker, run):
                     continue
                 raise
     else:
-        response = await _call_practice_gateway(worker, gateway, run, payload, request_id="run:" + run.id, attempt=1)
+        request_id = "run:" + run.id
+        response = await _call_practice_gateway(worker, gateway, run, payload, request_id=request_id, attempt=1)
         if response.get("status", "completed") != "completed":
             code, message, diag, _retryable = _incomplete_diagnostics(
-                response, kind_label=kind_label, requested_limit=requested_limit,
+                response, kind_label=kind_label, requested_limit=await request_output_limit(worker.db, request_id),
             )
             diag["attempt"] = 1
             logger.warning("Practice review incomplete (run=%s): %s", run.id, diag)

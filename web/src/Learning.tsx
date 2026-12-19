@@ -857,4 +857,3 @@ export function Memory({ overview, action, busy }: WorkspaceProps) {
     </>
   );
 }
-

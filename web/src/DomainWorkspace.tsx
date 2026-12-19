@@ -413,11 +413,11 @@ export function DomainWorkspace({
     spaceData?.tasks ||
     overview.tasks.filter((item) => item.space_id === space.id);
   const workSpaces = overview.spaces.filter(
-    (item) => item.capabilities.includes("work") && item.status === "active",
+    (item) => item.capabilities.includes("work") && item.status === "active" && (item.lifecycle_state ?? "active") === "active",
   );
   const proposalSourceSpaces = overview.spaces.filter(
     (item) =>
-      item.status === "active" &&
+      item.status === "active" && (item.lifecycle_state ?? "active") === "active" &&
       (item.capabilities.includes("learning") ||
         item.capabilities.includes("reading")),
   );
@@ -558,7 +558,7 @@ export function DomainWorkspace({
     const load = async () => {
       if (sessionLoadController.current || mainSendingRef.current || composerSavingRef.current) return;
       const sequence = sessionLoadEpoch.current;
-      currentController?.abort();
+      if (currentController) return;
       const controller = new AbortController();
       currentController = controller;
       const deadline = window.setTimeout(() => controller.abort(), 10000);
@@ -2886,6 +2886,9 @@ export function DomainWorkspace({
               )}
               {tasks.map((task) => {
                 const run = latestRunForTask(task.id);
+                const proposal = localProposals.find(item => item.id === task.proposal_id)
+                  ?? overview.proposals.find(item => item.id === task.proposal_id);
+                const executable = Boolean(proposal?.material_id) && workSpaces.some(item => item.id === task.space_id);
                 return (
                   <article className="work-object" key={task.id}>
                     <div className="row-between">
@@ -2893,13 +2896,16 @@ export function DomainWorkspace({
                       <Badge status={task.status} />
                     </div>
                     <p>{task.acceptance_criteria}</p>
+                    {task.status !== "completed" && !proposal?.material_id && (
+                      <p className="fine-print">此任务未关联代码快照。需要执行时，请在新方案中选择可写的本地代码来源。</p>
+                    )}
                     <div className="row-actions">
                       {task.status !== "completed" && (
                         <button
                           className="primary"
                           disabled={
                             busy ||
-                            !executionEnabled ||
+                            !executionEnabled || !executable ||
                             Boolean(
                               run &&
                                 [
@@ -2983,6 +2989,9 @@ export function DomainWorkspace({
                       {artifact.title}
                       {artifact.current_version && ` · v${artifact.current_version.version}`}
                     </button>
+                    {artifact.kind === "work_delivery" && artifact.source_run_id && (
+                      <button type="button" onClick={() => openRun(artifact.source_run_id!)}>查看原运行的差异和测试报告</button>
+                    )}
                     {artifactVersions[artifact.id] && (
                       <pre>{artifactVersions[artifact.id]}</pre>
                     )}

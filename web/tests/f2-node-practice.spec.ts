@@ -32,7 +32,7 @@ test("F2 legacy C++ node question keeps text AI review after refresh without Pyt
     const drive = (runId: string) => execFileSync(resolve("../backend/.venv/Scripts/python.exe"), [resolve("tests/f2_model_fixture.py"), "--data-dir", process.env.PLAYWRIGHT_TEST_DATA_DIR!, "--run-id", runId], { cwd: resolve("../backend"), encoding: "utf8", timeout: 30000 });
     drive(run.id);
     await page.reload();
-    await page.getByRole("button", { name: "动手练习", exact: true }).click();
+    await page.getByRole("button", { name: "生成 / 选择练习", exact: true }).click();
     await page.getByRole("button", { name: "编译环境检查练习", exact: true }).click();
     await expect(page.getByRole("heading", { name: "编译环境检查练习", exact: true })).toBeVisible();
     await expect(page.getByLabel("Python 代码", { exact: true })).toHaveCount(0);

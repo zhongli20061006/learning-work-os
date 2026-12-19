@@ -106,6 +106,8 @@ export function ActivityDiscussion({activity, spaceId, title, watchRun, onWritab
   const stream = useRef<HTMLDivElement>(null);
   const atBottom = useRef(true);
   const appliedReferenceUpdate = useRef<typeof referenceDraftUpdate>(undefined);
+  const [readError, setReadError] = useState("");
+  const messageRevision = useRef(0);
   const readDiscussion = useRef<() => Promise<void>>(undefined);
   const handoffBlocked = useRef(false);
   const onHandoffBlockingChange = useCallback((blocking: boolean) => {
@@ -123,29 +125,61 @@ export function ActivityDiscussion({activity, spaceId, title, watchRun, onWritab
   const viewedDiscussion = detail?.session.id === sessionId ? detail.session : activity.selected;
   const historicalNode = nodeTarget && viewedDiscussion && !matchesNodeTarget(viewedDiscussion.current_focus, nodeTarget) &&
     viewedDiscussion.prior_activity_targets?.some(prior => matchesNodeTarget(prior, nodeTarget)) ? nodeTarget : undefined;
-  const writable = activity.canSend && detail?.session.id === sessionId &&
+  const writable = activity.canSend && draft?.session_id === sessionId && detail?.session.id === sessionId &&
+    detail.session.status === "active" &&
     detail.session.learning_activity_id === activity.state?.activity?.id && !activity.busy && !handoffPending && !historicalNode;
   const writableCallback = useRef(onWritableSession); writableCallback.current = onWritableSession;
   useEffect(() => {writableCallback.current?.(writable ? sessionId : undefined); return () => writableCallback.current?.(undefined);}, [sessionId, writable]);
   useEffect(() => {
     const ticket = ++epoch.current; let alive = true;
-    setDetail(undefined); setMessages([]); setDraft(undefined); setText(localDrafts.current.get(sessionId) || ""); setSavedText(""); setError(""); attempted.current = undefined; setPendingSend(false);
+    setReadError(""); setDetail(undefined); setMessages([]); setDraft(undefined); setText(localDrafts.current.get(sessionId) || ""); setSavedText(""); setError(""); attempted.current = undefined; setPendingSend(false);
     setSelection(undefined); setRequiresConfirmation(false); setReferenceRecovery(undefined); atBottom.current = true;
     appliedReferenceUpdate.current = undefined;
     if (!sessionId) return;
-    let newestRead = 0;
-    const read = async (first = false) => {
-      const readNumber = ++newestRead;
+    let controller: AbortController | undefined;
+    let draftLoaded = false;
+    let refreshPending = false;
+    const read = async () => {
+      if (controller) return;
+      controller = new AbortController();
+      const {signal} = controller;
+      const deadline = window.setTimeout(() => controller?.abort(), 10000);
+      const revision = messageRevision.current;
       try {
-        const [next, rows, composer] = await Promise.all([domainApi.session(sessionId), domainApi.messages(sessionId), first ? domainApi.draft(sessionId, "message_composer", "default") : Promise.resolve(undefined)]);
-        if (!alive || ticket !== epoch.current) return;
-        if (readNumber === newestRead) {setDetail(next); setMessages(rows);}
-        if (composer) {savedDrafts.current.set(sessionId, composer.content); setDraft(composer); setText(localDrafts.current.get(sessionId) ?? composer.content); setSavedText(composer.content);}
-      } catch (failure) {if (alive) setError(humanError(failure));}
+        const [next, rows, composer] = await Promise.all([
+          domainApi.session(sessionId, signal),
+          domainApi.messages(sessionId, signal),
+          draftLoaded ? undefined : domainApi.draft(sessionId, "message_composer", "default", signal),
+        ]);
+        if (!alive || signal.aborted || ticket !== epoch.current) return;
+        if (revision === messageRevision.current) {setDetail(next); setMessages(rows);}
+        if (composer) {
+          draftLoaded = true;
+          savedDrafts.current.set(sessionId, composer.content);
+          setDraft(composer); setText(localDrafts.current.get(sessionId) ?? composer.content); setSavedText(composer.content);
+        }
+        setReadError("");
+      } catch (failure) {
+        if (alive && ticket === epoch.current) setReadError(signal.aborted ? "读取讨论超时" : humanError(failure));
+        controller.abort();
+      } finally {
+        window.clearTimeout(deadline);
+        controller = undefined;
+        if (alive && refreshPending) {refreshPending = false; void read();}
+      }
     };
-    readDiscussion.current = read;
-    void read(true); const timer = window.setInterval(() => {void read(); void activity.refresh().catch(() => undefined);}, 1800);
-    return () => {alive = false; epoch.current++; readDiscussion.current = undefined; window.clearInterval(timer);};
+    readDiscussion.current = async () => {
+      if (controller) refreshPending = true;
+      else await read();
+    };
+    void read();
+    const timer = window.setInterval(() => {
+      void read();
+      void activity.refresh(true).catch(() => undefined);
+    }, 1800);
+    return () => {
+      alive = false; epoch.current++; controller?.abort(); readDiscussion.current = undefined; window.clearInterval(timer);
+    };
   }, [sessionId]);
   useEffect(() => {
     if (practiceRefresh?.sessionId === sessionId) void readDiscussion.current?.();
@@ -168,6 +202,7 @@ export function ActivityDiscussion({activity, spaceId, title, watchRun, onWritab
   }, [menuOpen]);
   useEffect(() => {
     if (!pageImageUpdate || pageImageUpdate.sessionId !== sessionId) return;
+    messageRevision.current++;
     setMessages(rows => rows.some(item => item.id === pageImageUpdate.message.id) ? rows : [...rows, pageImageUpdate.message]);
     if (pageImageUpdate.run) watchRun?.(pageImageUpdate.run);
   }, [pageImageUpdate, sessionId]);
@@ -248,6 +283,7 @@ export function ActivityDiscussion({activity, spaceId, title, watchRun, onWritab
       const reply = await domainApi.send(request.session, request.text, request.id, request.draftRevision, undefined, request.referencesRevision,
         {expected_activity_revision: request.activityRevision, ...request.selection});
       if (ticket !== epoch.current) return;
+      messageRevision.current++;
       attempted.current = undefined; setPendingSend(false); setMessages(rows => rows.some(item => item.id === reply.message.id) ? rows : [...rows, reply.message]);
       if (request.fromComposer) {
         if (localDrafts.current.get(sessionId)?.trim() === request.text) localDrafts.current.set(sessionId, reply.draft_state?.content || "");
@@ -338,6 +374,10 @@ export function ActivityDiscussion({activity, spaceId, title, watchRun, onWritab
       }} />}
     {historicalNode && <p className="fine-print">正在只读查看这条讨论留在当前路线版本的消息。</p>}
     {compact && activity.selected && !activity.canSend && !historicalNode && <p className="fine-print">正在只读查看历史。切换历史不会恢复讨论。</p>}
+    {sessionId && readError && <p role="alert">{readError}，将自动重试。
+      <button type="button" onClick={() => void readDiscussion.current?.()}>重新读取讨论</button>
+    </p>}
+    {sessionId && !draft && !readError && <p role="status">正在读取讨论和草稿…</p>}
     {compact && activity.error && <p role="alert">{activity.error}</p>}
     {compact && !activity.loading && !sessionId && !menuOpen && <button type="button" className="activity-start"
       disabled={!canReuse} onClick={startDiscussion}>{activity.state?.current_session_id ? "打开当前讨论" : "开始讨论"}</button>}

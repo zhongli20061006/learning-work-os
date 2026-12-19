@@ -326,25 +326,47 @@ def _application_fixture(tmp_path):
 
 
 def test_application_journal_recovers_applied_files_without_guessing(tmp_path):
-    from src.work.service import apply_application, recover_application_journals
+    from src.work.service import _recover_journal, apply_application
 
     application, source, data_dir = _application_fixture(tmp_path)
     apply_application(application)
     assert (source / "main.py").read_bytes() == b"replacement\n"
-    result = recover_application_journals(data_dir)
-    assert result[0]["state"] == "rolled_back"
+    result = _recover_journal(application.journal_path)
+    assert result["state"] == "rolled_back"
     assert (source / "main.py").read_bytes() == b"original\n"
 
 
 def test_application_journal_stops_on_ambiguous_source_change(tmp_path):
-    from src.work.service import apply_application, recover_application_journals
+    from src.work.service import _recover_journal, apply_application
 
     application, source, data_dir = _application_fixture(tmp_path)
     apply_application(application)
     (source / "main.py").write_bytes(b"user edit\n")
-    result = recover_application_journals(data_dir)
-    assert result[0]["state"] == "needs_review"
+    result = _recover_journal(application.journal_path)
+    assert result["state"] == "needs_review"
     assert (source / "main.py").read_bytes() == b"user edit\n"
+
+
+@pytest.mark.parametrize("conflict", ["backup", "missing_run", "other_commit"])
+def test_application_recovery_refuses_unverified_compensation(tmp_path, conflict):
+    from src.work.service import apply_application, reconcile_journal
+
+    application, source, _ = _application_fixture(tmp_path)
+    apply_application(application)
+    run = SimpleNamespace(id="run-1", kind="coding", status="awaiting_review", result={
+        "source_path": str(source),
+        "baseline_manifest": {"main.py": hashlib.sha256(b"original\n").hexdigest()},
+        "candidate_manifest": {"main.py": hashlib.sha256(b"replacement\n").hexdigest()},
+    })
+    if conflict == "backup":
+        (application.backup_dir / "original/main.py").write_bytes(b"corrupt")
+    elif conflict == "other_commit":
+        run.status = "succeeded"
+        run.result.update(applied=True, backup_path="different")
+    else:
+        run = None
+    assert reconcile_journal(application.journal_path, run) == "needs_review"
+    assert (source / "main.py").read_bytes() == b"replacement\n"
 
 
 async def test_worker_recovery_reconciles_application_journal(runtime_db, tmp_path):
@@ -355,7 +377,11 @@ async def test_worker_recovery_reconciles_application_journal(runtime_db, tmp_pa
     application, source, data_dir = _application_fixture(tmp_path)
     apply_application(application)
     async with db.session() as session:
-        run = ExecutionRun(id="run-1", project_id=project.id, kind="coding", status="awaiting_review")
+        run = ExecutionRun(id="run-1", project_id=project.id, kind="coding", status="awaiting_review", result={
+            "source_path": str(source),
+            "baseline_manifest": {"main.py": hashlib.sha256(b"original\n").hexdigest()},
+            "candidate_manifest": {"main.py": hashlib.sha256(b"replacement\n").hexdigest()},
+        })
         session.add(run)
         await session.commit()
     worker = Worker(db, data_dir=data_dir)

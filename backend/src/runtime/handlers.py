@@ -335,9 +335,12 @@ async def wait_approval(worker, run_id: str, client: CodexClient, message: dict)
 
 
 async def handle_coding(worker, run: ExecutionRun) -> None:
+    from src.lifecycle.access import require_run_access
+
     network_enabled = run.input_data.get("network_enabled") is True
     await require_sandbox(worker.db, configuration=worker.settings, network_enabled=network_enabled)
     async with worker.db.session() as session:
+        await require_run_access(session, run, action="reference")
         task = await session.get(Task, run.task_id)
         proposal = await session.get(Proposal, task.proposal_id) if task else None
         material = (

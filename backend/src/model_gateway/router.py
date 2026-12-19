@@ -12,6 +12,7 @@ from src.dependencies import SessionDep
 from src.errors import AppError
 from src.model_gateway.secrets import SecretStore, masked_key
 from src.model_gateway.service import (
+    DEEPSEEK_MAX_OUTPUT_TOKENS,
     Gateway,
     budget_day,
     credential_run,
@@ -30,7 +31,7 @@ class SettingsUpdate(BaseModel):
     model: str | None = Field(default=None, min_length=1, max_length=100)
     daily_token_limit: int | None = Field(default=None, ge=1, le=1_000_000_000)
     run_token_limit: int | None = Field(default=None, ge=1, le=100_000_000)
-    max_output_tokens: int | None = Field(default=None, ge=1, le=32768)
+    max_output_tokens: int | None = Field(default=None, ge=1, le=DEEPSEEK_MAX_OUTPUT_TOKENS)
     daily_page_image_token_limit: int | None = Field(default=None, ge=1, le=1_000_000_000)
     daily_page_image_call_limit: int | None = Field(default=None, ge=1, le=10_000)
     input_price: float | None = Field(default=None, ge=0, allow_inf_nan=False)
@@ -53,6 +54,7 @@ async def settings_view(session, configuration) -> dict:
     )
     result = serialize(config)
     result.update(
+        max_output_tokens_limit=DEEPSEEK_MAX_OUTPUT_TOKENS,
         api_key=masked_key(key),
         api_key_configured=bool(key),
         api_key_source="environment" if configuration.deepseek_api_key else "encrypted_store",

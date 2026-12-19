@@ -1,5 +1,6 @@
 import hashlib
 import json
+import logging
 from pathlib import Path
 from typing import Literal
 
@@ -17,7 +18,7 @@ from src.database import write_transaction
 from src.dependencies import SessionDep
 from src.errors import AppError
 from src.identity.service import ensure_identity
-from src.lifecycle.access import require_content_access, require_run_access
+from src.lifecycle.access import require_content_access, require_run_access, visible_content
 from src.models import (
     Artifact,
     ArtifactVersion,
@@ -38,6 +39,7 @@ from src.runtime.queue import add_event, create_run
 from src.serialization import serialize
 from src.work import service
 
+logger = logging.getLogger(__name__)
 router = APIRouter(tags=["work"])
 
 ManualStatus = Literal["planned", "in_progress", "completed"]
@@ -292,11 +294,13 @@ class AcceptInput(InputModel):
 
 async def _source_space(session, project_id: str, space_id: str | None):
     if space_id:
-        space = await require_entity(session, Space, space_id)
+        space = await require_owned_space(session, space_id, active=True)
         if space.project_id != project_id:
             raise AppError("CONTEXT_UNAVAILABLE", "Source Space belongs to another project.", 404)
         return space
-    return await session.scalar(select(Space).where(Space.project_id == project_id).order_by(Space.created_at))
+    return await session.scalar(select(Space).where(
+        Space.project_id == project_id, Space.status == "active", Space.lifecycle_state == "active",
+    ).order_by(Space.created_at))
 
 
 async def _validate_material(session, project_id, material_id):
@@ -316,7 +320,7 @@ async def _validate_material(session, project_id, material_id):
 
 
 async def _work_space(session, project_id: str, space_id: str):
-    space = await require_entity(session, Space, space_id)
+    space = await require_owned_space(session, space_id, active=True)
     if space.project_id != project_id or "work" not in space.capabilities or space.status != "active":
         raise AppError("CONTEXT_UNAVAILABLE", "Choose an active Work Space in this project.", 409)
     return space
@@ -478,6 +482,10 @@ async def launch_task(task_id: str, payload: LaunchInput, session: SessionDep):
         await lock_project(session, task.project_id)
         await session.refresh(task)
         await require_content_access(session, "task", task, action="reference")
+        proposal = await require_entity(session, Proposal, task.proposal_id)
+        if not proposal.material_id:
+            raise AppError("SOURCE_MISSING", "执行代码前需要关联本地代码快照，请使用已关联快照的方案。", 409)
+        await _validate_material(session, task.project_id, proposal.material_id)
         if task.status == "completed":
             raise AppError("TASK_COMPLETE", "This task has been accepted.", 409)
         active = await session.scalar(select(ExecutionRun.id).where(
@@ -522,16 +530,33 @@ async def _accept_run(run_id: str, payload: AcceptInput, request: Request, sessi
     if not proposal.material_id:
         raise AppError("SOURCE_MISSING", "Task has no source material to update.", 409)
     material = await require_entity(session, Material, proposal.material_id)
+    # Preserve immutable links without copying run-only text into a project-visible artifact.
+    evidence = {}
+    items = await session.scalars(select(Artifact).where(
+        Artifact.source_run_id == run_id, Artifact.project_id == run.project_id,
+        Artifact.task_id == task.id, Artifact.kind.in_(("diff", "test_report")),
+    ).order_by(Artifact.created_at, Artifact.id))
+    for item in await visible_content(session, "artifact", items, action="share"):
+        version = await session.get(ArtifactVersion, item.current_version_id) if item.current_version_id else None
+        if version and version.artifact_id == item.id and version.source_run_id == run_id:
+            evidence[item.kind] = {"artifact_id": item.id, "version_id": version.id, "sha256": version.content_hash}
     configuration = getattr(request.app.state, "settings", settings)
     application = await run_in_threadpool(service.prepare_application, run, material, Path(configuration.data_dir))
     await run_in_threadpool(service.apply_application, application)
 
-    async def recover_after_database_error():
+    try:
+        return await _commit_delivery(session, run, task, application, evidence)
+    except SQLAlchemyError:
         await session.rollback()
-        persisted = await session.get(ExecutionRun, run.id)
-        if not persisted or persisted.status != "succeeded" or not persisted.result.get("applied"):
-            await run_in_threadpool(application.rollback)
+        async with write_transaction(session):
+            persisted = await session.get(ExecutionRun, run_id, populate_existing=True)
+            state = await run_in_threadpool(service.reconcile_journal, application.journal_path, persisted)
+            if state == "needs_review":
+                raise AppError("APPLICATION_NEEDS_REVIEW", "应用结果待人工核对，未强制覆盖源文件。", 409)
+        raise
 
+
+async def _commit_delivery(session, run, task, application, evidence):
     run.result = {**run.result, "applied": True, "accepted_at": utcnow(),
         "applied_files": [change.path for change in application.changes], "backup_path": str(application.backup_dir)}
     run.status, task.status = "succeeded", "completed"
@@ -540,30 +565,20 @@ async def _accept_run(run_id: str, payload: AcceptInput, request: Request, sessi
         creator_kind="agent", creator_user_id=None, kind="work_delivery", title=task.title,
         status="accepted", visibility="project")
     session.add(artifact)
-    try:
-        await session.flush()
-    except SQLAlchemyError:
-        await recover_after_database_error()
-        raise
-    content = json.dumps({"diff": run.result.get("diff", ""), "tests": run.result.get("test_report", {}),
+    await session.flush()
+    content = json.dumps({"diff": evidence.get("diff"), "tests": evidence.get("test_report"),
                           "applied_files": run.result["applied_files"]}, ensure_ascii=False, sort_keys=True)
     version = ArtifactVersion(artifact_id=artifact.id, version=1, content=content,
         file_relpath=None, content_hash=hashlib.sha256(content.encode("utf-8")).hexdigest(), source_run_id=run.id)
     session.add(version)
-    try:
-        await session.flush()
-    except SQLAlchemyError:
-        await recover_after_database_error()
-        raise
+    await session.flush()
     artifact.current_version_id = version.id
     session.add(SpaceArtifact(space_id=task.space_id, artifact_id=artifact.id))
+    await add_event(session, run.id, "accepted", {"applied_files": run.result["applied_files"], "artifact_id": artifact.id})
+    await session.commit()
+    # If publication fails after commit, startup reconciles the exact backup path.
     try:
-        await add_event(session, run.id, "accepted", {"applied_files": run.result["applied_files"], "artifact_id": artifact.id})
-        await session.commit()
-    except SQLAlchemyError:
-        # The filesystem journal is the recovery source of truth.  Roll back
-        # immediately only when the database transaction is demonstrably not
-        # committed; an ambiguous commit must be reconciled by Worker startup.
-        await recover_after_database_error()
-        raise
+        await run_in_threadpool(service.mark_committed, application.journal_path)
+    except (OSError, AppError):
+        logger.warning("Application journal finalization pending for run %s", run.id)
     return serialize(run)

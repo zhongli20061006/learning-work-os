@@ -31,7 +31,7 @@ from src.runtime.processes import ServiceLock
 from src.runtime.python_launch import runtime_identity
 from src.runtime.queue import ACTIVE_WORKER_STATUSES, add_event, finish_run_related
 from src.security import redact_text
-from src.work.service import recover_application_journals
+from src.work.service import pending_journals, reconcile_journal
 
 logger = logging.getLogger(__name__)
 
@@ -187,19 +187,17 @@ class Worker:
                 return len(active)
 
     async def recover_applications(self) -> int:
-        recovered = await asyncio.to_thread(recover_application_journals, self.data_dir)
-        if not recovered:
-            return 0
-        async with self.db.session() as session:
-            changed = 0
-            for item in recovered:
-                run_id = item.get("run_id")
-                if not run_id or item.get("state") not in {"rolled_back", "needs_review"}:
+        paths = await asyncio.to_thread(pending_journals, self.data_dir)
+        changed = 0
+        for path in paths:
+            async with self.db.session() as session, write_transaction(session):
+                run = await session.get(ExecutionRun, path.parent.parent.name)
+                state = await asyncio.to_thread(reconcile_journal, path, run)
+                if state not in {"rolled_back", "needs_review"}:
                     continue
-                run = await session.get(ExecutionRun, run_id)
                 if not run or run.status in {"succeeded", "failed", "cancelled", "interrupted"}:
                     continue
-                if item["state"] == "needs_review":
+                if state == "needs_review":
                     run.status = "interrupted"
                     run.error = "Application recovery needs manual review before another source write."
                     await self._finish_related(session, run, "interrupted")
@@ -207,8 +205,7 @@ class Worker:
                 else:
                     await add_event(session, run.id, "application_rolled_back", {"reason": "worker_restart"})
                 changed += 1
-            await session.commit()
-            return changed
+        return changed
 
     async def claim(self) -> str | None:
         async with self.db.session() as session:

@@ -29,7 +29,16 @@ export default defineConfig(({ command }) => {
       outDir: "dist",
       // Rollup 4.64 exhausts Node's heap while tree-shaking React 19's CJS
       // react-dom/client entry. Esbuild still performs production minification.
-      rollupOptions: { treeshake: false },
+      rollupOptions: {
+        treeshake: false,
+        output: {
+          manualChunks: {
+            react: ["react", "react-dom/client"],
+            katex: ["katex"],
+            markdown: ["react-markdown", "rehype-katex", "remark-gfm", "remark-math"],
+          },
+        },
+      },
     },
   };
 });

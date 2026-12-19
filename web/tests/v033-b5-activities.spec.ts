@@ -15,6 +15,44 @@ async function mockSession(page: import("@playwright/test").Page) {
     return route.fulfill({json: body});
   });
 }
+async function mockCurrentDiscussion(page: import("@playwright/test").Page) {
+  await mockSession(page);
+  await page.route("**/learning-activities/**", route => route.fulfill({json: {
+    activity: {id: "activity", canonical_target: {kind: "material", material_id: "material"}},
+    session: current, current_session_id: current.id, revision: 2, history: [current], legal_actions: ["send"],
+  }}));
+}
+
+test("B5 慢速消息读取跨过轮询周期仍能显示", async ({page}) => {
+  await mockCurrentDiscussion(page);
+  await page.route("**/sessions/current/messages", async route => {
+    await new Promise(resolve => setTimeout(resolve, 2450));
+    await route.fulfill({json: [{id: "slow", role: "assistant", content: "迟到的回复", created_at: current.created_at}]});
+  });
+  await page.goto("/tests/v033-b5-activity-harness.html");
+  await expect(page.locator('[data-message-id="slow"]')).toContainText("迟到的回复");
+  await expect(page.getByRole("textbox", {name: "给当前导师留言"})).toBeEnabled();
+});
+
+test("B5 首次草稿读取失败后自动恢复版本并可保存", async ({page}) => {
+  await mockCurrentDiscussion(page);
+  let reads = 0;
+  const draft = {session_id: current.id, content: "未发送草稿", revision: 3, references: [], references_revision: 0};
+  await page.route("**/sessions/current/drafts/message_composer/default", route => {
+    if (route.request().method() !== "GET") return route.fulfill({json: {...draft, content: "新输入", revision: 4}});
+    if (++reads === 1) return route.fulfill({status: 503, json: {error: {code: "TEMPORARY", message: "暂时不可用"}}});
+    return route.fulfill({json: draft});
+  });
+  await page.goto("/tests/v033-b5-activity-harness.html");
+  const composer = page.getByRole("textbox", {name: "给当前导师留言"});
+  await expect(page.getByRole("button", {name: "重新读取讨论"})).toBeVisible();
+  await expect(composer).toBeDisabled();
+  await expect(composer).toHaveValue(draft.content);
+  const write = page.waitForRequest(r => r.url().endsWith("/drafts/message_composer/default") && r.method() !== "GET");
+  await composer.fill("新输入");
+  expect((await write).postDataJSON()).toMatchObject({content: "新输入", expected_revision: 3});
+});
+
 test("B5 四种准确目标挂载只有GET，不自动建立讨论", async ({page}) => {
   const writes: unknown[] = []; const reads: unknown[] = [];
   await page.route("**/learning-activities/**", route => {
