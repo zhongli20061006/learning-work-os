@@ -15,6 +15,16 @@ import {
 } from "./ui";
 import type { Action } from "./ui";
 
+const maxOutputLimit = 32_768;
+const budgetFields = [
+  { key: "daily_token_limit", label: "每日 Token 上限", max: 1_000_000_000 },
+  { key: "run_token_limit", label: "单次 Token 上限", max: 100_000_000 },
+  { key: "max_output_tokens", label: "最大输出 Token", max: maxOutputLimit },
+  { key: "daily_page_image_token_limit", label: "每日页面图片 Token 上限", max: 1_000_000_000 },
+  { key: "daily_page_image_call_limit", label: "每日页面图片次数上限", max: 10_000 },
+] as const;
+type BudgetKey = (typeof budgetFields)[number]["key"];
+
 export function SettingsView({
   action,
   busy,
@@ -30,6 +40,12 @@ export function SettingsView({
 }) {
   const [activeSection, setActiveSection] = useState<"history" | "model" | "execution" | "preferences">("history");
   const [settings, setSettings] = useState<Settings>();
+  const [budgetEdits, setBudgetEdits] = useState<Partial<Record<BudgetKey, string>>>({});
+  const budgetValue = (key: BudgetKey) => budgetEdits[key] ?? settings?.[key];
+  const applySettings = (next: Settings) => {
+    setSettings(next);
+    setBudgetEdits({});
+  };
   const [usage, setUsage] = useState<Usage>();
   const [runtime, setRuntime] = useState<RuntimeStatus>();
   const [apiKey, setApiKey] = useState("");
@@ -42,7 +58,7 @@ export function SettingsView({
   const loadSettings = async () => {
     setSettingsLoading(true);
     setSettingsError("");
-    try { setSettings(await api.settings()); }
+    try { applySettings(await api.settings()); }
     catch (failure) { setSettingsError(humanError(failure)); }
     finally { setSettingsLoading(false); }
   };
@@ -68,6 +84,9 @@ export function SettingsView({
     settings?.api_key_configured ||
     settings?.api_key_set ||
     settings?.has_api_key;
+  const outputTokens = Number(budgetValue("max_output_tokens"));
+  const runTokens = Number(budgetValue("run_token_limit"));
+  const exceedsRunBudget = runTokens > 0 && outputTokens > runTokens;
   return (
     <>
       <PageIntro
@@ -116,23 +135,22 @@ export function SettingsView({
                 event.preventDefault();
                 const data: Partial<Settings> & { api_key?: string } = {
                   model: settings.model,
-                  daily_token_limit: settings.daily_token_limit,
-                  run_token_limit: settings.run_token_limit,
-                  max_output_tokens: settings.max_output_tokens,
-                  daily_page_image_token_limit: settings.daily_page_image_token_limit,
-                  daily_page_image_call_limit: settings.daily_page_image_call_limit,
                   input_price: settings.input_price,
                   cached_price: settings.cached_price,
                   output_price: settings.output_price,
                   price_date: settings.price_date || null,
                 };
+                for (const { key } of budgetFields) {
+                  const value = budgetValue(key);
+                  if (value != null) data[key] = Number(value);
+                }
                 if (apiKey.trim()) data.api_key = apiKey.trim();
                 const result = await action(
                   () => api.saveSettings(data),
                   "设置已保存",
                 );
                 if (result) {
-                  setSettings(result);
+                  applySettings(result);
                   setApiKey("");
                   onFormSettled?.();
                   void loadUsage();
@@ -171,56 +189,29 @@ export function SettingsView({
                   }
                 />
               </Field>
+              <p className="fine-print" id="token-budget-help">
+                单次 Token 上限是一次运行的总预算，需留出输入和请求开销。
+                Learning OS 允许的最大输出为 {maxOutputLimit.toLocaleString("zh-CN")} Token，部分学习任务另有更低的上限。
+              </p>
               <div className="form-grid">
-                {(
-                  [
-                    "daily_token_limit",
-                    "run_token_limit",
-                    "max_output_tokens",
-                    "daily_page_image_token_limit",
-                    "daily_page_image_call_limit",
-                  ] as const
-                ).map((key) => (
-                  <Field
-                    key={key}
-                    label={
-                      {
-                        daily_token_limit: "每日 Token 上限",
-                        run_token_limit: "单次 Token 上限",
-                        max_output_tokens: "最大输出 Token",
-                        daily_page_image_token_limit: "每日页面图片 Token 上限",
-                        daily_page_image_call_limit: "每日页面图片次数上限",
-                      }[key]
-                    }
-                  >
+                {budgetFields.map(({ key, label, max }) => (
+                  <Field key={key} label={label}>
                     <input
                       type="number"
                       required
                       min={1}
                       step={1}
-                      max={
-                        key === "max_output_tokens"
-                          ? 32768
-                          : key === "daily_page_image_call_limit"
-                            ? 10000
-                            : key === "run_token_limit"
-                              ? 100000000
-                              : 1000000000
-                      }
+                      max={max}
+                      aria-describedby={key === "run_token_limit" || key === "max_output_tokens" ? "token-budget-help" : undefined}
                       value={
-                        settings[key] ??
+                        budgetValue(key) ??
                         (key === "daily_page_image_token_limit"
                           ? 1000000
                           : key === "daily_page_image_call_limit"
                             ? 300
-                            : 0)
+                            : "")
                       }
-                      onChange={(event) =>
-                        setSettings({
-                          ...settings,
-                          [key]: Number(event.target.value),
-                        })
-                      }
+                      onChange={(event) => setBudgetEdits({ ...budgetEdits, [key]: event.target.value })}
                     />
                   </Field>
                 ))}
@@ -275,16 +266,13 @@ export function SettingsView({
                   />
                 </Field>
               </div>
-              {settings.max_output_tokens > settings.run_token_limit && (
+              {exceedsRunBudget && (
                 <p className="error-text">最大输出不能超过单次 Token 上限。</p>
               )}
               <div className="row-actions">
                 <button
                   className="primary"
-                  disabled={
-                    busy ||
-                    settings.max_output_tokens > settings.run_token_limit
-                  }
+                  disabled={busy || exceedsRunBudget}
                 >
                   保存设置
                 </button>
@@ -305,7 +293,7 @@ export function SettingsView({
                         "API Key 已移除",
                       );
                       if (result) {
-                        setSettings(result);
+                        applySettings(result);
                         setApiKey("");
                         onFormSettled?.();
                       }

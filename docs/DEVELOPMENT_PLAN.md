@@ -1,5 +1,9 @@
 # Learning OS Implementation Plan（当前 v0.3）
 
+## 模型预算输入修复与学习板块复查（2026-12-19，待用户验收）
+
+[界面改版 4.3](PLAN_UI_UX_REVAMP_AND_THEMES.md) 的设置页已在开发分支修复五项预算清空后强制补零的问题，并说明单次总预算和最大输出的区别。未提高限额或修改验收库配置，尚未同步到 18770。[验证记录](VERIFICATION.md) 另列导师讨论慢响应、首次草稿读取失败和截断提示偏差，均为审查发现，尚未修复。整版验收和合并仍待确认。
+
 ## 界面改版 Batch 4（2026-12-13，WAITING_FOR_USER_ACCEPTANCE）
 
 [改版计划](PLAN_UI_UX_REVAMP_AND_THEMES.md) 4.1–4.3 已在 `codex/v033-learning-experience` 本地完成。Work 首页前置独立任务入口，Explore 根据项目与阅读能力提供操作，学习记录和记忆页说明范围与后果。外围页面按三套主题检查字号、长标题与费用表滚动。自动验证和人工复核范围见[验证记录](VERIFICATION.md)。尚未部署到 18770，等待用户验收。

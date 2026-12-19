@@ -171,6 +171,8 @@ function mapHome(project: string, space: string): PageRoute {
 
 ### Batch 4 · 外围统一和文案
 
+**2026-12-19 设置页跟进**　4.3 的五项预算支持清空重填，保存时提交数值。单次总预算和本应用最大输出限制在表单中说明。定向回归及学习板块审查结果见[验证记录](VERIFICATION.md)。本地修复待验收，未更新 18770。
+
 实际落地沿用现有服务接口。本批提交依次为 Work、Explore 与学习首页、记录和记忆文案、字号与截图检查。回退时从末项逆序撤回对应代码及测试，保留已有业务数据。下列分工沿用规划时的建议。
 
 - [x] **4.1　Work 首屏**　Codex 在 `web/src/Work.tsx` 为首页保留一份 IndependentWork 实例，通过 projectPanel 插槽将项目列表放在顶部动作和编辑器之后，保留 canLeave、loading、busy 和编辑中行为。新建时展开并聚焦原任务表单，编辑或深链重开时表单先于长项目列表。Antigravity 给列表加局部限高、滚动及选中可见，保留“进入 Work Space”“新建项目”、独立任务历史和无项目路径。`web/tests/work-layout.spec.ts`、`web/tests/u1-home.spec.ts` 验证。单独回退 DOM 排序及相应样式。

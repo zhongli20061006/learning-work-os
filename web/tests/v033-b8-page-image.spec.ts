@@ -284,12 +284,49 @@ test("设置页展示并保存独立页面图片每日预算（默认 100 万 to
   await expect(page.getByText("今日页面图片独立预算")).toBeVisible();
   await expect(page.getByText("1 / 300")).toBeVisible();
 
-  await page.getByLabel("每日页面图片 Token 上限").fill("1200000");
-  await page.getByLabel("每日页面图片次数上限").fill("350");
-  await page.getByRole("button", { name: "保存设置", exact: true }).click();
+  const output = page.getByLabel("最大输出 Token");
+  const save = page.getByRole("button", { name: "保存设置", exact: true });
+  await output.fill("1000");
+  await output.selectText();
+  await output.press("Backspace");
+  await expect(output).toHaveValue("");
+  expect(await output.evaluate((input: HTMLInputElement) => input.validity.valueMissing)).toBe(true);
+  await save.click();
+  expect(savedPayload).toBeNull();
+  await output.pressSequentially("10000");
+  await expect(output).toHaveValue("10000");
+  await output.fill("32769");
+  expect(await output.evaluate((input: HTMLInputElement) => input.validity.rangeOverflow)).toBe(true);
+  await save.click();
+  expect(savedPayload).toBeNull();
+  await expect(page.getByText(/32,768/)).toBeVisible();
+  await output.fill("32768");
+  expect(await output.evaluate((input: HTMLInputElement) => input.validity.valid)).toBe(true);
+  await output.fill("10000");
+
+  const runLimit = page.getByLabel("单次 Token 上限");
+  await runLimit.fill("9999");
+  await expect(save).toBeDisabled();
+  for (const [label, value] of [
+    ["每日 Token 上限", "600000"],
+    ["单次 Token 上限", "60000"],
+    ["每日页面图片 Token 上限", "1200000"],
+    ["每日页面图片次数上限", "350"],
+  ]) {
+    const input = page.getByLabel(label);
+    await input.clear();
+    await expect(input).toHaveValue("");
+    await input.pressSequentially(value);
+    await expect(input).toHaveValue(value);
+  }
+  expect(savedPayload).toBeNull();
+  await save.click();
 
   await expect(page.getByRole("status").filter({ hasText: "设置已保存" })).toBeVisible();
   expect(savedPayload).toMatchObject({
+    daily_token_limit: 600_000,
+    run_token_limit: 60_000,
+    max_output_tokens: 10_000,
     daily_page_image_token_limit: 1_200_000,
     daily_page_image_call_limit: 350,
   });
