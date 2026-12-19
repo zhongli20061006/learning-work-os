@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -14,6 +15,7 @@ class Settings(BaseSettings):
     host: str = "127.0.0.1"
     port: int = 8000
     codex_executable: str = "codex"
+    windows_sandbox: Literal["mxc", "elevated"] = "mxc"
     gateway_url: str = "http://127.0.0.1:8000/api/v1/gateway"
     deepseek_base_url: str = "https://api.deepseek.com"
     deepseek_api_key: str = Field(default_factory=lambda: os.getenv("DEEPSEEK_API_KEY", ""), repr=False)

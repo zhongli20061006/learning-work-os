@@ -1,5 +1,8 @@
 import { useEffect, useState } from "react";
 import { api } from "./api";
+import { ThemePicker } from "./ThemePicker";
+import { HistoryCenter } from "./HistoryCenter";
+import type { PageRoute } from "./navigation";
 import type { RuntimeStatus, Settings, Usage } from "./types";
 import {
   Empty,
@@ -12,63 +15,110 @@ import {
 } from "./ui";
 import type { Action } from "./ui";
 
+const budgetFields = [
+  { key: "daily_token_limit", label: "每日 Token 上限", max: 1_000_000_000 },
+  { key: "run_token_limit", label: "单次 Token 上限", max: 100_000_000 },
+  { key: "max_output_tokens", label: "最大输出 Token", max: undefined },
+  { key: "daily_page_image_token_limit", label: "每日页面图片 Token 上限", max: 1_000_000_000 },
+  { key: "daily_page_image_call_limit", label: "每日页面图片次数上限", max: 10_000 },
+] as const;
+type BudgetKey = (typeof budgetFields)[number]["key"];
+
 export function SettingsView({
   action,
   busy,
+  onNavigate,
+  onOpenRun,
+  onFormSettled,
 }: {
   action: Action;
   busy: boolean;
+  onNavigate: (route: PageRoute) => void;
+  onOpenRun: (runId: string) => void;
+  onFormSettled?: () => void;
 }) {
+  const [activeSection, setActiveSection] = useState<"history" | "model" | "execution" | "preferences">("history");
   const [settings, setSettings] = useState<Settings>();
+  const [budgetEdits, setBudgetEdits] = useState<Partial<Record<BudgetKey, string>>>({});
+  const budgetValue = (key: BudgetKey) => budgetEdits[key] ?? settings?.[key];
+  const applySettings = (next: Settings) => {
+    setSettings(next);
+    setBudgetEdits({});
+  };
   const [usage, setUsage] = useState<Usage>();
   const [runtime, setRuntime] = useState<RuntimeStatus>();
   const [apiKey, setApiKey] = useState("");
-  const [error, setError] = useState("");
-  const [loading, setLoading] = useState(true);
-  const load = async () => {
-    setLoading(true);
-    setError("");
-    try {
-      const [config, usageData, status] = await Promise.all([
-        api.settings(),
-        api.usage(),
-        api.runtime(),
-      ]);
-      setSettings(config);
-      setUsage(usageData);
-      setRuntime(status);
-    } catch (failure) {
-      setError(humanError(failure));
-    } finally {
-      setLoading(false);
-    }
+  const [settingsError, setSettingsError] = useState("");
+  const [usageError, setUsageError] = useState("");
+  const [runtimeError, setRuntimeError] = useState("");
+  const [settingsLoading, setSettingsLoading] = useState(true);
+  const [usageLoading, setUsageLoading] = useState(true);
+  const [runtimeLoading, setRuntimeLoading] = useState(true);
+  const loadSettings = async () => {
+    setSettingsLoading(true);
+    setSettingsError("");
+    try { applySettings(await api.settings()); }
+    catch (failure) { setSettingsError(humanError(failure)); }
+    finally { setSettingsLoading(false); }
   };
+  const loadUsage = async () => {
+    setUsageLoading(true);
+    setUsageError("");
+    try { setUsage(await api.usage()); }
+    catch (failure) { setUsageError(humanError(failure)); }
+    finally { setUsageLoading(false); }
+  };
+  const loadRuntime = async () => {
+    setRuntimeLoading(true);
+    setRuntimeError("");
+    try { setRuntime(await api.runtime()); }
+    catch (failure) { setRuntimeError(humanError(failure)); }
+    finally { setRuntimeLoading(false); }
+  };
+  const load = () => { void loadSettings(); void loadUsage(); void loadRuntime(); };
   useEffect(() => {
-    void load();
+    load();
   }, []);
   const configured =
     settings?.api_key_configured ||
     settings?.api_key_set ||
     settings?.has_api_key;
+  const outputTokens = Number(budgetValue("max_output_tokens"));
+  const runTokens = Number(budgetValue("run_token_limit"));
+  const exceedsRunBudget = runTokens > 0 && outputTokens > runTokens;
   return (
     <>
       <PageIntro
-        eyebrow="SETTINGS / 模型与边界"
-        title="你掌握模型、预算和权限"
+        eyebrow="SETTINGS / 设置与用量"
+        title="设置与用量"
         actions={
-          <button disabled={loading} onClick={() => void load()}>
-            刷新设置
+          <button disabled={settingsLoading || usageLoading || runtimeLoading} onClick={load}>
+            刷新当前状态
           </button>
         }
       >
-        密钥由本机服务保存；浏览器只接收掩码。API 用量与执行记录统一核算。
+        查看历史和用量，管理模型、执行环境与界面偏好。
       </PageIntro>
-      {error && (
-        <p className="error-text" role="alert">
-          {error}
-        </p>
-      )}
-      {loading && !settings ? (
+      <nav className="settings-tabs" role="tablist" aria-label="设置分类">
+        {([
+          ["history", "历史与运行记录"],
+          ["model", "模型与 API"],
+          ["execution", "执行环境"],
+          ["preferences", "通用偏好"],
+        ] as const).map(([section, label]) => (
+          <button key={section} type="button" role="tab" aria-selected={activeSection === section}
+            className={activeSection === section ? "active" : ""}
+            onClick={() => setActiveSection(section)}>
+            {label}
+          </button>
+        ))}
+      </nav>
+      <div className="settings-section" role="tabpanel">
+      {activeSection === "history" && <HistoryCenter onNavigate={onNavigate} onOpenRun={onOpenRun} />}
+      {activeSection === "model" && (
+        <>
+        {settingsError && <p className="error-text" role="alert">{settingsError}</p>}
+        {settingsLoading && !settings ? (
         <div className="loading" role="status">
           正在读取设置…
         </div>
@@ -84,23 +134,25 @@ export function SettingsView({
                 event.preventDefault();
                 const data: Partial<Settings> & { api_key?: string } = {
                   model: settings.model,
-                  daily_token_limit: settings.daily_token_limit,
-                  run_token_limit: settings.run_token_limit,
-                  max_output_tokens: settings.max_output_tokens,
                   input_price: settings.input_price,
                   cached_price: settings.cached_price,
                   output_price: settings.output_price,
                   price_date: settings.price_date || null,
                 };
+                for (const { key } of budgetFields) {
+                  const value = budgetValue(key);
+                  if (value != null) data[key] = Number(value);
+                }
                 if (apiKey.trim()) data.api_key = apiKey.trim();
                 const result = await action(
                   () => api.saveSettings(data),
                   "设置已保存",
                 );
                 if (result) {
-                  setSettings(result);
+                  applySettings(result);
                   setApiKey("");
-                  setUsage(await api.usage());
+                  onFormSettled?.();
+                  void loadUsage();
                 }
               }}
             >
@@ -108,7 +160,7 @@ export function SettingsView({
                 label="DeepSeek API Key"
                 hint={
                   configured
-                    ? `已配置：${settings.api_key_masked || settings.api_key || "••••••••"} · 留空保留已有密钥`
+                    ? "已配置；留空保留已有密钥。密钥不会在此页面显示。"
                     : "尚未配置密钥；手动编辑路线与方案仍可使用。"
                 }
               >
@@ -120,7 +172,14 @@ export function SettingsView({
                   placeholder={configured ? "留空保留已有密钥" : "输入 API Key"}
                 />
               </Field>
-              <Field label="模型名称" hint="填写 DeepSeek 当前支持的模型标识。">
+              <Field
+                label="模型名称"
+                hint={
+                  settings.vision_supported === false
+                    ? "填写 DeepSeek 模型标识；当前模型未核实支持页面图片输入（支持视觉模型如 deepseek-flash）。"
+                    : "填写 DeepSeek 当前支持的模型标识（deepseek-flash 已核实支持页面图片输入）。"
+                }
+              >
                 <input
                   required
                   value={settings.model}
@@ -129,43 +188,29 @@ export function SettingsView({
                   }
                 />
               </Field>
+              <p className="fine-print" id="token-budget-help">
+                单次 Token 上限是一次运行的总预算，需留出输入和请求开销。
+                DeepSeek 上下文为 1M，最大输出为 {settings.max_output_tokens_limit?.toLocaleString("zh-CN")} Token（含推理）。各任务共用这里的输出设置。
+              </p>
               <div className="form-grid">
-                {(
-                  [
-                    "daily_token_limit",
-                    "run_token_limit",
-                    "max_output_tokens",
-                  ] as const
-                ).map((key) => (
-                  <Field
-                    key={key}
-                    label={
-                      {
-                        daily_token_limit: "每日 Token 上限",
-                        run_token_limit: "单次 Token 上限",
-                        max_output_tokens: "最大输出 Token",
-                      }[key]
-                    }
-                  >
+                {budgetFields.map(({ key, label, max }) => (
+                  <Field key={key} label={label}>
                     <input
                       type="number"
                       required
                       min={1}
                       step={1}
-                      max={
-                        key === "max_output_tokens"
-                          ? 32768
-                          : key === "run_token_limit"
-                            ? 100000000
-                            : 1000000000
+                      max={max ?? settings.max_output_tokens_limit}
+                      aria-describedby={key === "run_token_limit" || key === "max_output_tokens" ? "token-budget-help" : undefined}
+                      value={
+                        budgetValue(key) ??
+                        (key === "daily_page_image_token_limit"
+                          ? 1000000
+                          : key === "daily_page_image_call_limit"
+                            ? 300
+                            : "")
                       }
-                      value={settings[key]}
-                      onChange={(event) =>
-                        setSettings({
-                          ...settings,
-                          [key]: Number(event.target.value),
-                        })
-                      }
+                      onChange={(event) => setBudgetEdits({ ...budgetEdits, [key]: event.target.value })}
                     />
                   </Field>
                 ))}
@@ -220,16 +265,13 @@ export function SettingsView({
                   />
                 </Field>
               </div>
-              {settings.max_output_tokens > settings.run_token_limit && (
+              {exceedsRunBudget && (
                 <p className="error-text">最大输出不能超过单次 Token 上限。</p>
               )}
               <div className="row-actions">
                 <button
                   className="primary"
-                  disabled={
-                    busy ||
-                    settings.max_output_tokens > settings.run_token_limit
-                  }
+                  disabled={busy || exceedsRunBudget}
                 >
                   保存设置
                 </button>
@@ -250,8 +292,9 @@ export function SettingsView({
                         "API Key 已移除",
                       );
                       if (result) {
-                        setSettings(result);
+                        applySettings(result);
                         setApiKey("");
+                        onFormSettled?.();
                       }
                     }}
                   >
@@ -267,35 +310,6 @@ export function SettingsView({
             </form>
           </Panel>
           <div className="stack">
-            <Panel title="本机执行环境">
-              <p className="muted">
-                Python 练习和 Work 执行使用 Codex
-                原生沙箱。检测通过后才允许执行。
-              </p>
-              {runtime ? (
-                <>
-                  <RuntimeSummary runtime={runtime} />
-                  <details>
-                    <summary>查看环境详情</summary>
-                    <pre>{formatResult(runtime)}</pre>
-                  </details>
-                </>
-              ) : (
-                <p className="muted">尚无环境状态。</p>
-              )}
-              <button
-                disabled={busy}
-                onClick={async () => {
-                  const result = await action(
-                    () => api.probe(),
-                    "环境检测已完成",
-                  );
-                  if (result) setRuntime(result);
-                }}
-              >
-                检测 Codex 与原生沙箱
-              </button>
-            </Panel>
             {usage && (
               <Panel title="今日预算">
                 <span className="eyebrow">
@@ -323,16 +337,43 @@ export function SettingsView({
                 </p>
               </Panel>
             )}
+            {usage?.page_image_budget && (
+              <Panel title="今日页面图片独立预算">
+                <span className="eyebrow">
+                  {String(usage.page_image_budget.day || "Asia/Shanghai")}
+                </span>
+                <div className="budget-values">
+                  <div>
+                    <strong>
+                      {usage.page_image_budget.used_calls} / {usage.page_image_budget.call_limit}
+                    </strong>
+                    <span>已用次数（预留 {usage.page_image_budget.reserved_calls}）</span>
+                  </div>
+                  <div>
+                    <strong>
+                      {usage.page_image_budget.used_tokens.toLocaleString()}
+                    </strong>
+                    <span>已用图片 Token（预留 {usage.page_image_budget.reserved_tokens.toLocaleString()}）</span>
+                  </div>
+                </div>
+                <p className="fine-print">
+                  页面图片独立上限 {usage.page_image_budget.token_limit.toLocaleString()} tokens /{" "}
+                  {usage.page_image_budget.call_limit} 次，不挤占普通文字对话额度。
+                </p>
+              </Panel>
+            )}
           </div>
         </div>
       ) : (
         <Empty
           title="设置暂时无法读取"
-          action={<button onClick={() => void load()}>重新读取</button>}
+          action={<button onClick={() => void loadSettings()}>重新读取</button>}
         >
           请确认本机服务已经启动。
         </Empty>
       )}
+      {usageError && <p className="error-text" role="alert">用量读取失败：{usageError}</p>}
+      {usageLoading && !usage && <div className="loading" role="status">正在读取用量…</div>}
       {usage && (
         <Panel title="调用用量与成本">
           <div className="usage-totals">
@@ -356,7 +397,7 @@ export function SettingsView({
             ))}
           </div>
           {usage.records.length ? (
-            <div className="table-scroll">
+            <div className="table-scroll" role="region" aria-label="模型用量明细" tabIndex={0}>
               <table>
                 <caption className="sr-only">实际模型调用记录</caption>
                 <thead>
@@ -406,6 +447,41 @@ export function SettingsView({
           )}
         </Panel>
       )}
+        </>
+      )}
+      {activeSection === "execution" && (
+        <>
+          {runtimeError && <p className="error-text" role="alert">{runtimeError}</p>}
+          {runtimeLoading && !runtime ? (
+            <div className="loading" role="status">正在读取执行环境…</div>
+          ) : runtime ? (
+            <Panel title="本机执行环境">
+              <p className="muted">Python 练习和 Work 执行使用现有 Codex 原生沙箱；检测通过后才允许执行。</p>
+              <RuntimeSummary runtime={runtime} />
+              <details>
+                <summary>查看环境详情</summary>
+                <pre>{formatResult(runtime)}</pre>
+              </details>
+              <button disabled={busy} onClick={async () => {
+                const result = await action(() => api.probe(), "环境检测已完成");
+                if (result) setRuntime(result);
+              }}>检测 Codex 与原生沙箱</button>
+            </Panel>
+          ) : (
+            <Empty title="执行环境暂时无法读取" action={<button onClick={() => void loadRuntime()}>重新读取</button>}>
+              请确认本机服务已经启动。历史记录与模型设置仍可独立使用。
+            </Empty>
+          )}
+        </>
+      )}
+      {activeSection === "preferences" && (
+        <Panel title="通用偏好">
+          <h3>外观主题</h3>
+          <p>选择后立即生效，偏好保存在当前浏览器。</p>
+          <ThemePicker />
+        </Panel>
+      )}
+      </div>
     </>
   );
 }
@@ -414,6 +490,9 @@ function RuntimeSummary({ runtime }: { runtime: RuntimeStatus }) {
     runtime.sandbox_ready === true ||
     runtime.execution_enabled === true ||
     runtime.ready === true;
+  const networkVerified =
+    runtime.network_execution_enabled === true ||
+    runtime.network_ready === true;
   const reason =
     typeof runtime.error === "string"
       ? runtime.error
@@ -427,6 +506,12 @@ function RuntimeSummary({ runtime }: { runtime: RuntimeStatus }) {
   return (
     <div className={`runtime-summary ${verified ? "verified" : ""}`}>
       <strong>{verified ? "原生沙箱检测已通过" : "执行环境尚未验证"}</strong>
+      {verified && (
+        <p>
+          普通练习可运行；
+          {networkVerified ? "联网任务可运行。" : "联网任务尚未通过检测。"}
+        </p>
+      )}
       <p>{reason || "查看环境详情，了解 Codex 可用性和沙箱检测结果。"}</p>
     </div>
   );

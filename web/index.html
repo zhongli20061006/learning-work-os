@@ -1,9 +1,26 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="paper">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#f7f6f2" />
+    <meta name="theme-color" content="#FAF9F6" />
+    <script>
+      // Apply the local palette before the first paint, even if storage is unreadable.
+      (() => {
+        const colors = {paper: "#FAF9F6", "tech-light": "#F6F8FB", "tech-dark": "#0D1117"};
+        let theme = "paper";
+        try {
+          const pref = JSON.parse(localStorage.getItem("learning-os-ui-preferences-v1") || "null");
+          if (pref?.version === 1 && typeof pref.theme === "string"
+            && Object.prototype.hasOwnProperty.call(colors, pref.theme)) theme = pref.theme;
+        } catch {}
+        const root = document.documentElement;
+        root.dataset.theme = theme;
+        root.style.backgroundColor = colors[theme];
+        root.style.colorScheme = theme === "tech-dark" ? "dark" : "light";
+        document.querySelector('meta[name="theme-color"]').content = colors[theme];
+      })();
+    </script>
     <title>Learning OS · 学习与工作</title>
   </head>
   <body>

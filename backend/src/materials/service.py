@@ -95,10 +95,11 @@ def is_reparse(path: Path) -> bool:
     return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & 0x400)
 
 
-def safe_root(raw_path: str) -> Path:
-    path = Path(raw_path).expanduser().absolute()
-    if not path.is_absolute():
+def safe_root(raw_path: str, *, require_absolute: bool = False) -> Path:
+    path = Path(raw_path).expanduser()
+    if require_absolute and not path.is_absolute():
         raise AppError("INVALID_PATH", "Use an absolute local directory path")
+    path = path.absolute()
     try:
         for part in (*reversed(path.parents), path):
             if is_reparse(part):
@@ -245,6 +246,9 @@ def snapshot(source: Path, destination: Path, *, excluded_roots: tuple[Path, ...
     total = 0
     file_count = 0
     exclude = [path.resolve() for path in excluded_roots]
+    source = safe_root(str(source), require_absolute=True)
+    if any(source.is_relative_to(root) for root in exclude):
+        raise AppError("UNSAFE_PATH", "Material source is inside protected application data.", 409)
     for parent, directories, files in os.walk(source, topdown=True, followlinks=False):
         parent_path = Path(parent)
         permitted = []
@@ -358,18 +362,28 @@ def read_snapshot_file(material, path: str) -> dict:
     entry = material.manifest.get(path)
     if entry is None:
         raise AppError("FILE_NOT_FOUND", "File is not included in this snapshot", 404)
-    target = safe_child(Path(material.snapshot_path), path)
+    if entry.get("media_kind") not in {None, "text", "code"}:
+        raise AppError("BINARY_ORIGINAL_UNSUPPORTED", "Use the explicit original endpoint for binary media.", 409)
+    root = Path(material.snapshot_path)
+    if root.is_file():
+        if path != next(iter(material.manifest), ""):
+            raise AppError("FILE_NOT_FOUND", "File is not included in this snapshot", 404)
+        target = root
+    else:
+        target = safe_child(root, path)
     try:
         data = target.read_bytes()
     except OSError as exc:
         raise AppError("FILE_NOT_FOUND", "Snapshot file is unavailable", 404) from exc
     if hashlib.sha256(data).hexdigest() != entry["sha256"]:
         raise AppError("SNAPSHOT_CHANGED", "Snapshot integrity check failed", 409)
+    if b"\x00" in data:
+        raise AppError("BINARY_ORIGINAL_UNSUPPORTED", "Use the explicit original endpoint for binary media.", 409)
     return {
         "path": path,
         "content": data.decode("utf-8-sig"),
-        "language": entry["language"],
-        "analysis": entry["analysis"],
+        "language": entry.get("language"),
+        "analysis": entry.get("analysis", {}),
     }
 
 
@@ -378,6 +392,8 @@ def validate_lines(material, path: str, start_line: int, end_line: int):
     entry = material.manifest.get(path)
     if entry is None:
         raise AppError("FILE_NOT_FOUND", "File is not included in this snapshot", 404)
+    if entry.get("line_count") is None:
+        raise AppError("MEDIA_UNSUPPORTED", "Line selection is only available for text or code files.", 409)
     if start_line < 1 or end_line < start_line or end_line > entry["line_count"]:
         raise AppError("INVALID_LINES", "Line range must refer to existing snapshot lines")
     return path

@@ -1,13 +1,717 @@
-import { useState } from "react";
-import { api } from "./api";
-import type { Proposal } from "./types";
-import { Badge, Empty, Field, Modal, Panel, time } from "./ui";
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { api, ApiError } from "./api";
+import { domainApi } from "./domainApi";
+import type {
+  Space,
+  WorkAssociation,
+  WorkItem,
+  ManualTaskStatus,
+} from "./domainTypes";
+import type { Proposal, Project } from "./types";
+import {
+  Badge,
+  Empty,
+  Field,
+  Modal,
+  PageIntro,
+  Panel,
+  humanError,
+  time,
+} from "./ui";
 import type { WorkspaceProps } from "./ui";
+
+const manualTaskLabels: Record<ManualTaskStatus, string> = {
+  planned: "Todo",
+  in_progress: "In Progress",
+  completed: "Completed",
+};
+
+export function IndependentWork({
+  refreshKey,
+  leaveGuard,
+  initialItemId,
+  onInitialItemHandled,
+  onItemOpened,
+  onItemSaved,
+  onItemEdited,
+  onItemClosed,
+  routeControlled = false,
+  startCreate = false,
+  projectPanel,
+}: {
+  refreshKey: number;
+  leaveGuard: { current: () => boolean };
+  initialItemId?: string;
+  onInitialItemHandled: () => void;
+  onItemOpened?: (id: string) => void;
+  onItemSaved?: (id: string) => void;
+  onItemEdited?: () => void;
+  onItemClosed?: () => void;
+  routeControlled?: boolean;
+  startCreate?: boolean;
+  projectPanel?: ReactNode;
+}) {
+  const [items, setItems] = useState<WorkItem[]>([]);
+  const [associationItem, setAssociationItem] = useState<WorkItem | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [editing, setEditing] = useState(false);
+  const [item, setItem] = useState<WorkItem | null>(null);
+  const [title, setTitle] = useState("");
+  const [instructions, setInstructions] = useState("");
+  const [criteria, setCriteria] = useState("");
+  const [status, setStatus] = useState<ManualTaskStatus>("planned");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [conflict, setConflict] = useState(false);
+  const alive = useRef(true);
+  const listGeneration = useRef(0);
+  const handledOpenItem = useRef("");
+  const previousRouteId = useRef(initialItemId || "");
+  const openingGeneration = useRef(0);
+  const routeItemId = useRef(initialItemId);
+  routeItemId.current = initialItemId;
+  const callbacks = useRef({ onInitialItemHandled, onItemOpened, onItemSaved, onItemEdited, onItemClosed });
+  callbacks.current = { onInitialItemHandled, onItemOpened, onItemSaved, onItemEdited, onItemClosed };
+  const dirty =
+    editing &&
+    (title !== (item?.title || "") ||
+      instructions !== (item?.instructions || "") ||
+      criteria !== (item?.acceptance_criteria || "") ||
+      status !== (item?.status || "planned"));
+  const canLeave = () =>
+    !busy &&
+    (!dirty || window.confirm("有尚未保存的任务内容，确定放弃这些修改吗？"));
+
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    leaveGuard.current = canLeave;
+    const beforeUnload = (event: BeforeUnloadEvent) => {
+      if (dirty || busy) {
+        event.preventDefault();
+        event.returnValue = "";
+      }
+    };
+    window.addEventListener("beforeunload", beforeUnload);
+    return () => {
+      leaveGuard.current = () => true;
+      window.removeEventListener("beforeunload", beforeUnload);
+    };
+  });
+
+  useEffect(() => {
+    let current = true;
+    const generation = ++listGeneration.current;
+    setLoading(true);
+    if (!editing) setError("");
+    domainApi
+      .workItems()
+      .then((list) => {
+        if (current && generation === listGeneration.current) setItems(list);
+      })
+      .catch((failure) => {
+        if (current && generation === listGeneration.current)
+          setError(humanError(failure));
+      })
+      .finally(() => {
+        if (current) setLoading(false);
+      });
+    return () => {
+      current = false;
+    };
+  }, [refreshKey]);
+
+  const open = async (selected: WorkItem) => {
+    if (!canLeave()) return;
+    const generation = ++openingGeneration.current;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const saved = await domainApi.workItem(selected.id);
+      if (!alive.current || generation !== openingGeneration.current) return;
+      setItem(saved);
+      setTitle(saved.title);
+      setInstructions(saved.instructions);
+      setCriteria(saved.acceptance_criteria);
+      setStatus(saved.status);
+      setConflict(false);
+      setEditing(true);
+      handledOpenItem.current = saved.id;
+      callbacks.current.onItemOpened?.(saved.id);
+    } catch (failure) {
+      if (alive.current) setError(humanError(failure));
+    } finally {
+      if (alive.current) setBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    const previousId = previousRouteId.current;
+    previousRouteId.current = initialItemId || "";
+    if (!initialItemId) {
+      handledOpenItem.current = "";
+      if (routeControlled && previousId) {
+        openingGeneration.current += 1;
+        setEditing(false);
+        setItem(null);
+        setAssociationItem(null);
+        setBusy(false);
+        setError("");
+        setNotice("");
+      }
+      return;
+    }
+    if (loading || handledOpenItem.current === initialItemId)
+      return;
+    handledOpenItem.current = initialItemId;
+    const generation = ++openingGeneration.current;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    domainApi
+      .workItem(initialItemId)
+      .then((saved) => {
+        if (!alive.current || generation !== openingGeneration.current || routeItemId.current !== initialItemId) return;
+        setItem(saved);
+        setTitle(saved.title);
+        setInstructions(saved.instructions);
+        setCriteria(saved.acceptance_criteria);
+        setStatus(saved.status);
+        setConflict(false);
+        setEditing(true);
+      })
+      .catch((failure) => {
+        if (alive.current && generation === openingGeneration.current && routeItemId.current === initialItemId)
+          setError(humanError(failure));
+      })
+      .finally(() => {
+        if (alive.current && generation === openingGeneration.current && routeItemId.current === initialItemId) {
+          setBusy(false);
+          callbacks.current.onInitialItemHandled();
+        }
+      });
+  }, [initialItemId, loading, routeControlled]);
+
+  const create = () => {
+    if (!canLeave()) return;
+    openingGeneration.current += 1;
+    setItem(null);
+    setTitle("");
+    setInstructions("");
+    setCriteria("");
+    setStatus("planned");
+    setError("");
+    setNotice("");
+    setConflict(false);
+    setEditing(true);
+  };
+
+  useEffect(() => {
+    if (startCreate && !loading) create();
+  }, [startCreate, loading]);
+
+  const save = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const data = {
+        title: title.trim(),
+        instructions,
+        acceptance_criteria: criteria,
+        status,
+      };
+      const saved = item
+        ? await domainApi.updateWorkItem(item, data)
+        : await domainApi.createWorkItem(data);
+      if (!alive.current) return;
+      listGeneration.current += 1;
+      setItem(saved);
+      setTitle(saved.title);
+      setInstructions(saved.instructions);
+      setCriteria(saved.acceptance_criteria);
+      setStatus(saved.status);
+      setItems((list) => [
+        saved,
+        ...list.filter((existing) => existing.id !== saved.id),
+      ]);
+      setConflict(false);
+      if (routeControlled) callbacks.current.onItemSaved?.(saved.id);
+      else setNotice("任务已保存");
+      if (!item) {
+        handledOpenItem.current = saved.id;
+        callbacks.current.onItemOpened?.(saved.id);
+      }
+    } catch (failure) {
+      if (!alive.current) return;
+      const stale = failure instanceof ApiError && failure.status === 409;
+      setConflict(stale);
+      setError(
+        stale
+          ? "保存版本已过期，你的草稿仍保留。请重新读取已保存内容后再编辑。"
+          : humanError(failure),
+      );
+    } finally {
+      if (alive.current) setBusy(false);
+    }
+  };
+
+  const history = !editing && (
+    <>
+      {loading && (
+        <div className="loading" role="status">
+          正在读取任务列表…
+        </div>
+      )}
+      {!loading && !error && items.length === 0 && (
+        <Empty title="还没有任务内容">
+          点击“新建任务”，保存你的第一个任务说明。
+        </Empty>
+      )}
+      <div className="record-list">
+        {items.map((saved) => (
+          <button
+            key={saved.id}
+            className="record-button"
+            disabled={busy}
+            aria-label={`重开任务 ${saved.title}`}
+            onClick={() => void open(saved)}
+          >
+            <span>
+              {saved.title}
+              <small>{saved.instructions || "尚未填写说明"}</small>
+            </span>
+            <span className="tiny">
+              {manualTaskLabels[saved.status]} · 重开任务
+            </span>
+          </button>
+        ))}
+      </div>
+    </>
+  );
+
+  return (
+    <>
+      <PageIntro
+        eyebrow="WORK / 我的任务"
+        title={editing ? (item ? "重开任务" : "新建任务") : "我的任务"}
+        actions={
+          !editing && (
+            <button
+              className="primary"
+              onClick={create}
+              disabled={loading || busy}
+            >
+              新建任务
+            </button>
+          )
+        }
+      >
+        {editing
+          ? "保存任务内容与进度，随时回来继续编辑。"
+          : projectPanel ? "可以单独记录任务，也可以选择项目，继续处理其中的文件、任务和成果。"
+          : "记录要做的事，保存后随时回来查看和调整进度。"}
+      </PageIntro>
+      {error && (
+        <div className="alert error" role="alert">
+          {error}
+        </div>
+      )}
+      {notice && (
+        <div className="alert success" role="status">
+          {notice}
+        </div>
+      )}
+      {editing && (
+        <Panel title={item ? item.title : "任务内容"}>
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              void save();
+            }}
+          >
+            <Field label="任务名称">
+              <input
+                autoFocus
+                required
+                maxLength={200}
+                value={title}
+                disabled={busy}
+                onChange={(event) => {
+                  callbacks.current.onItemEdited?.();
+                  setTitle(event.target.value);
+                  setNotice("");
+                }}
+                placeholder="例如：Prepare protein dataset"
+              />
+            </Field>
+            <Field label="任务说明" hint="可以留空，也可以写下要完成的工作。">
+              <textarea
+                rows={6}
+                maxLength={100000}
+                value={instructions}
+                disabled={busy}
+                onChange={(event) => {
+                  callbacks.current.onItemEdited?.();
+                  setInstructions(event.target.value);
+                  setNotice("");
+                }}
+              />
+            </Field>
+            <Field
+              label="完成标准"
+              hint="可以留空，也可以描述任务完成时应该看到什么。"
+            >
+              <textarea
+                rows={4}
+                maxLength={100000}
+                value={criteria}
+                disabled={busy}
+                onChange={(event) => {
+                  callbacks.current.onItemEdited?.();
+                  setCriteria(event.target.value);
+                  setNotice("");
+                }}
+              />
+            </Field>
+            <Field label="任务状态">
+              <select
+                value={status}
+                disabled={busy}
+                onChange={(event) => {
+                  callbacks.current.onItemEdited?.();
+                  setStatus(event.target.value as ManualTaskStatus);
+                  setNotice("");
+                }}
+              >
+                <option value="planned">Todo · 待办</option>
+                <option value="in_progress">In Progress · 进行中</option>
+                <option value="completed">Completed · 已完成</option>
+              </select>
+            </Field>
+            <p className="tiny">进度由你选择；保存任务不会启动执行。</p>
+            <div className="form-actions">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  if (canLeave()) {
+                    setEditing(false);
+                    setError("");
+                    setNotice("");
+                    callbacks.current.onItemClosed?.();
+                  }
+                }}
+              >
+                返回任务列表
+              </button>
+              <button
+                className="primary"
+                disabled={
+                  busy || conflict || !title.trim() || (Boolean(item) && !dirty)
+                }
+              >
+                {busy ? "保存中…" : "保存任务"}
+              </button>
+            </div>
+            {item && <p className="tiny">最后保存：{time(item.updated_at)}</p>}
+            {item && (
+              <button
+                type="button"
+                className="quiet"
+                disabled={busy}
+                onClick={() => setAssociationItem(item)}
+              >
+                管理项目关联
+              </button>
+            )}
+          </form>
+          {conflict && item && (
+            <button disabled={busy} onClick={() => void open(item)}>
+              重新读取已保存内容
+            </button>
+          )}
+        </Panel>
+      )}
+      {projectPanel}
+      {!editing && (projectPanel ? (
+        <details className="secondary-section" open>
+          <summary>独立任务历史</summary>
+          {history}
+        </details>
+      ) : history)}
+      {associationItem && (
+        <WorkAssociationManager
+          item={associationItem}
+          close={() => setAssociationItem(null)}
+        />
+      )}
+    </>
+  );
+}
+
+/** The task editor owns its own draft, regardless of project selection. */
+export function WorkHome({
+  projects,
+  loading,
+  selectedProjectId,
+  onSelectProject,
+  onCreateProject,
+  onEnterProject,
+  ...taskProps
+}: {
+  projects: Project[];
+  loading: boolean;
+  selectedProjectId: string;
+  onSelectProject: (id: string) => void;
+  onCreateProject: () => void;
+  onEnterProject: () => void;
+} & Omit<Parameters<typeof IndependentWork>[0], "projectPanel">) {
+  const list = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const container = list.current;
+    const active = container?.querySelector<HTMLElement>('[aria-pressed="true"]');
+    if (!container || !active) return;
+    const top = active.offsetTop;
+    if (top < container.scrollTop || top + active.offsetHeight > container.scrollTop + container.clientHeight)
+      container.scrollTop = top;
+  }, [projects, selectedProjectId]);
+
+  const projectPanel = (
+    <Panel title={projects.length ? "已有项目" : "还没有工作项目"}>
+      {loading && !projects.length ? (
+        <div className="loading" role="status">正在读取项目…</div>
+      ) : projects.length ? (
+        <div ref={list} className="record-list work-project-list" role="region" aria-label="工作项目列表">
+          {projects.map((project) => (
+            <button
+              key={project.id}
+              aria-pressed={selectedProjectId === project.id}
+              className={`record-button ${selectedProjectId === project.id ? "active" : ""}`}
+              onClick={() => onSelectProject(project.id)}
+            >
+              <span>
+                {project.title}
+                <small>{project.goal || "尚未填写项目目标"}</small>
+              </span>
+              <span className="tiny">{selectedProjectId === project.id ? "已选择" : "选择项目"}</span>
+            </button>
+          ))}
+        </div>
+      ) : (
+        <Empty title="从一个项目开始">
+          创建项目后就能进入工作空间。独立任务无需创建项目。
+        </Empty>
+      )}
+      <div className="form-actions">
+        <button className="primary" onClick={onEnterProject} disabled={!selectedProjectId}>
+          进入 Work Space
+        </button>
+        <button onClick={onCreateProject}>新建项目</button>
+      </div>
+    </Panel>
+  );
+  return (
+    <div className="work-home">
+      <IndependentWork {...taskProps} projectPanel={projectPanel} />
+    </div>
+  );
+}
+
+function WorkAssociationManager({
+  item,
+  close,
+}: {
+  item: WorkItem;
+  close: () => void;
+}) {
+  const [associations, setAssociations] = useState<WorkAssociation[]>([]);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [spaces, setSpaces] = useState<Space[]>([]);
+  const [projectId, setProjectId] = useState("");
+  const [spaceId, setSpaceId] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [spacesLoading, setSpacesLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    Promise.all([domainApi.workAssociations(item.id), api.projects()])
+      .then(([current, availableProjects]) => {
+        if (!active) return;
+        setAssociations(current);
+        setProjects(availableProjects);
+        if (availableProjects[0]) setProjectId(availableProjects[0].id);
+      })
+      .catch((failure) => {
+        if (active) setError(humanError(failure));
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [item.id]);
+
+  useEffect(() => {
+    let active = true;
+    setSpaceId("");
+    if (!projectId) {
+      setSpaces([]);
+      return () => {
+        active = false;
+      };
+    }
+    setSpacesLoading(true);
+    domainApi
+      .spaces(projectId)
+      .then((availableSpaces) => {
+        if (active) setSpaces(availableSpaces);
+      })
+      .catch((failure) => {
+        if (active) setError(humanError(failure));
+      })
+      .finally(() => {
+        if (active) setSpacesLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [projectId]);
+
+  const targetAlreadyLinked = associations.some((association) =>
+    spaceId
+      ? association.space_id === spaceId
+      : association.space_id === null && association.project_id === projectId,
+  );
+
+  const add = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!projectId || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const target = spaceId ? { space_id: spaceId } : { project_id: projectId };
+      await domainApi.createWorkAssociation(item.id, target);
+      setAssociations(await domainApi.workAssociations(item.id));
+      setSpaceId("");
+    } catch (failure) {
+      setError(humanError(failure));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const remove = async (association: WorkAssociation) => {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await domainApi.deleteWorkAssociation(item.id, association.id);
+      setAssociations((current) =>
+        current.filter((candidate) => candidate.id !== association.id),
+      );
+    } catch (failure) {
+      setError(humanError(failure));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal title={`管理项目关联：${item.title}`} close={close}>
+      {error && (
+        <div className="alert error" role="alert">
+          {error}
+        </div>
+      )}
+      <Panel title="当前关联">
+        {loading ? (
+          <div className="loading" role="status">正在读取关联…</div>
+        ) : associations.length ? (
+          <div className="association-list">
+            {associations.map((association) => {
+              const label = association.space_name
+                ? `${association.project_title} / ${association.space_name}`
+                : association.project_title;
+              return (
+                <div className="association-row" key={association.id}>
+                  <span>{label}</span>
+                  <button
+                    className="quiet"
+                    disabled={busy}
+                    aria-label={`移除关联 ${label}`}
+                    onClick={() => void remove(association)}
+                  >
+                    移除
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <p className="muted">还没有项目关联</p>
+        )}
+      </Panel>
+      {projects.length ? (
+        <form className="domain-inline-form" onSubmit={(event) => void add(event)}>
+          <Field label="关联到 Project">
+            <select
+              value={projectId}
+              disabled={loading || busy}
+              onChange={(event) => setProjectId(event.target.value)}
+            >
+              {projects.map((project) => (
+                <option key={project.id} value={project.id}>{project.title}</option>
+              ))}
+            </select>
+          </Field>
+          <Field label="关联到 Space" hint="留在“整个 Project”表示直接关联 Project。">
+            <select
+              value={spaceId}
+              disabled={loading || spacesLoading || busy}
+              onChange={(event) => setSpaceId(event.target.value)}
+            >
+              <option value="">整个 Project</option>
+              {spaces.map((space) => (
+                <option key={space.id} value={space.id}>{space.name}</option>
+              ))}
+            </select>
+          </Field>
+          <div className="form-actions">
+            <button
+              className="primary"
+              disabled={loading || spacesLoading || busy || !projectId || targetAlreadyLinked}
+            >
+              {targetAlreadyLinked ? "已关联" : "添加关联"}
+            </button>
+            <button type="button" disabled={busy} onClick={close}>完成</button>
+          </div>
+        </form>
+      ) : (
+        <Empty title="还没有项目">
+          先在 Projects 创建 Project，再回来添加组织关联。
+        </Empty>
+      )}
+    </Modal>
+  );
+}
 
 export function Work(
   props: WorkspaceProps & {
     section: string;
     navigate: (section: string) => void;
+    watchRun?: WorkspaceProps["openRun"];
   },
 ) {
   const { overview, section, navigate } = props;
@@ -83,7 +787,7 @@ const blankProposal = {
   acceptance_criteria: "",
   material_id: "",
 };
-function Proposals({ overview, action, busy, openRun }: WorkspaceProps) {
+function Proposals({ overview, action, busy, watchRun }: WorkspaceProps & { watchRun?: WorkspaceProps["openRun"] }) {
   const [editing, setEditing] = useState<Partial<Proposal>>();
   const [goal, setGoal] = useState(overview.project.goal);
   const [materialId, setMaterialId] = useState("");
@@ -111,7 +815,7 @@ function Proposals({ overview, action, busy, openRun }: WorkspaceProps) {
                 materialId || undefined,
               ),
             );
-            if (run) openRun(run);
+            if (run) watchRun?.(run);
           }}
         >
           <div className="form-grid">
@@ -345,9 +1049,14 @@ function Tasks({
   action,
   busy,
   openRun,
+  watchRun,
   executionEnabled,
-}: WorkspaceProps) {
+  networkExecutionEnabled,
+}: WorkspaceProps & { watchRun?: WorkspaceProps["openRun"] }) {
   const [permissions, setPermissions] = useState<Record<string, 0 | 1>>({});
+  const [networkGrants, setNetworkGrants] = useState<Record<string, boolean>>(
+    {},
+  );
   return (
     <>
       <div className="section-toolbar">
@@ -367,6 +1076,7 @@ function Tasks({
       {overview.tasks.length ? (
         <div className="stack">
           {overview.tasks.map((task) => {
+            const networkEnabled = networkGrants[task.id] ?? true;
             const runs = overview.runs.filter((run) => run.task_id === task.id);
             const active = runs.some((run) =>
               [
@@ -404,20 +1114,50 @@ function Tasks({
                         <option value={1}>L1 · 任务副本内修改</option>
                       </select>
                     </Field>
+                    <label className="network-permission">
+                      <input
+                        type="checkbox"
+                        checked={networkEnabled}
+                        onChange={(event) =>
+                          setNetworkGrants({
+                            ...networkGrants,
+                            [task.id]: event.target.checked,
+                          })
+                        }
+                        disabled={busy || active}
+                      />
+                      <span>允许此任务联网（文档、依赖、API）</span>
+                    </label>
                     <button
                       className="primary"
-                      disabled={busy || active || !executionEnabled}
+                      disabled={
+                        busy ||
+                        active ||
+                        !executionEnabled ||
+                        (networkEnabled && !networkExecutionEnabled)
+                      }
                       onClick={async () => {
                         const run = await action(() =>
-                          api.startTask(task.id, permissions[task.id] || 0),
+                          api.startTask(
+                            task.id,
+                            permissions[task.id] || 0,
+                            networkEnabled,
+                          ),
                         );
-                        if (run) openRun(run);
+                        if (run) watchRun?.(run);
                       }}
                     >
                       {active ? "已有活动运行" : "启动 Codex 执行"}
                     </button>
                   </div>
                 )}
+                {task.status !== "done" &&
+                  networkEnabled &&
+                  !networkExecutionEnabled && (
+                    <p className="fine-print">
+                      联网环境尚未通过检测。可关闭联网运行，或到设置重新检测。
+                    </p>
+                  )}
                 {runs.length > 0 && (
                   <div className="record-list">
                     {runs.map((run) => (
@@ -429,7 +1169,10 @@ function Tasks({
                         <span>
                           运行 {run.id.slice(0, 8)}
                           <small>
-                            {time(run.created_at)} · L{run.permission_level}
+                            {time(run.created_at)} · L{run.permission_level} ·{" "}
+                            {run.input_data.network_enabled === true
+                              ? "联网"
+                              : "离线"}
                           </small>
                         </span>
                         <Badge status={run.status} />

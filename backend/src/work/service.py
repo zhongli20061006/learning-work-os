@@ -1,12 +1,13 @@
 import hashlib
 import json
 import os
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from src.errors import AppError
 from src.materials import service as material_service
-from src.models import new_id
+from src.models import ExecutionRun, new_id
 
 
 @dataclass
@@ -21,21 +22,57 @@ class Application:
     source: Path
     backup_dir: Path
     changes: list[Change]
+    journal_path: Path
     applied: list[Change] = field(default_factory=list)
     created_directories: list[Path] = field(default_factory=list)
 
     def rollback(self):
-        for change in reversed(self.applied):
-            target = material_service.safe_child(self.source, change.path, allow_missing=True)
-            if change.original is None:
-                if target.is_file():
-                    target.unlink()
-            else:
-                _replace_bytes(target, change.original)
+        # Recheck all source and backup hashes before compensating partial writes.
+        result = _recover_journal(self.journal_path, applied={change.path for change in self.applied})
+        if result["state"] != "rolled_back":
+            raise AppError("APPLICATION_NEEDS_REVIEW", "源文件或备份发生变化，请人工核对。", 409)
         for directory in reversed(self.created_directories):
             if directory.is_dir() and not any(directory.iterdir()):
                 directory.rmdir()
         self.applied.clear()
+
+
+def mark_committed(path: Path):
+    _write_journal(path, _read_journal(path) | {"state": "committed"})
+
+
+def _write_journal(path: Path, value: dict) -> None:
+    """Atomically persist the application phase before/after source writes."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}-{new_id()}.tmp")
+    try:
+        for attempt in range(20):
+            try:
+                with temporary.open("w", encoding="utf-8", newline="\n") as handle:
+                    json.dump(value, handle, ensure_ascii=False, sort_keys=True, indent=2)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(temporary, path)
+                break
+            except (FileNotFoundError, PermissionError):
+                # Keep the previous complete journal if Windows holds the file.
+                if attempt == 19:
+                    raise
+                path.parent.mkdir(parents=True, exist_ok=True)
+                time.sleep(0.05)
+    finally:
+        if temporary.exists():
+            temporary.unlink()
+
+
+def _read_journal(path: Path) -> dict:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise AppError("APPLICATION_JOURNAL_INVALID", "Application recovery journal is unreadable.", 500) from exc
+    if not isinstance(value, dict):
+        raise AppError("APPLICATION_JOURNAL_INVALID", "Application recovery journal is invalid.", 500)
+    return value
 
 
 def _replace_bytes(target: Path, data: bytes):
@@ -150,32 +187,33 @@ def prepare_application(run, material, data_dir: Path) -> Application:
             target = backup_dir / "original" / change.path
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(change.original)
-    (backup_dir / "manifest.json").write_text(
-        json.dumps(
+    journal_path = backup_dir / "manifest.json"
+    manifest = {
+        "run_id": run.id,
+        "source_path": str(source),
+        "files": [
             {
-                "run_id": run.id,
-                "source_path": str(source),
-                "files": [
-                    {
-                        "path": change.path,
-                        "original_sha256": hashlib.sha256(change.original).hexdigest()
-                        if change.original is not None
-                        else None,
-                        "replacement_sha256": hashlib.sha256(change.replacement).hexdigest()
-                        if change.replacement is not None
-                        else None,
-                    }
-                    for change in changes
-                ],
-            },
-            indent=2,
-        ),
-        encoding="utf-8",
-    )
-    return Application(source, backup_dir, changes)
+                "path": change.path,
+                "original_sha256": hashlib.sha256(change.original).hexdigest()
+                if change.original is not None
+                else None,
+                "replacement_sha256": hashlib.sha256(change.replacement).hexdigest()
+                if change.replacement is not None
+                else None,
+            }
+            for change in changes
+        ],
+        "state": "prepared",
+        "applied_paths": [],
+    }
+    _write_journal(journal_path, manifest)
+    return Application(source, backup_dir, changes, journal_path)
 
 
 def apply_application(application: Application):
+    manifest = _read_journal(application.journal_path)
+    manifest.update({"state": "applying", "applied_paths": []})
+    _write_journal(application.journal_path, manifest)
     try:
         for change in application.changes:
             target = material_service.safe_child(application.source, change.path, allow_missing=True)
@@ -197,6 +235,10 @@ def apply_application(application: Application):
                     application.created_directories.append(directory)
                 _replace_bytes(target, change.replacement)
                 application.applied.append(change)
+            manifest["applied_paths"] = [item.path for item in application.applied]
+            _write_journal(application.journal_path, manifest)
+        manifest.update({"state": "applied", "applied_paths": [item.path for item in application.applied]})
+        _write_journal(application.journal_path, manifest)
     except (OSError, AppError) as exc:
         application.rollback()
         if isinstance(exc, AppError):
@@ -204,3 +246,116 @@ def apply_application(application: Application):
         raise AppError(
             "APPLICATION_FAILED", "File application failed and previous changes were restored", 500
         ) from exc
+
+
+def _hash_or_none(path: Path) -> str | None:
+    if not path.exists():
+        return None
+    return hashlib.sha256(_content(path)).hexdigest()
+
+
+def _recover_journal(path: Path, *, applied: set[str] | None = None) -> dict:
+    manifest = _read_journal(path)
+    state = manifest.get("state")
+    if state not in {"applying", "applied"}:
+        return {"run_id": manifest.get("run_id"), "state": state, "path": str(path)}
+    source = material_service.safe_root(str(manifest.get("source_path", "")))
+    changes = manifest.get("files")
+    if not isinstance(changes, list) or not source:
+        manifest["state"] = "needs_review"
+        manifest["recovery_error"] = "invalid_manifest"
+        _write_journal(path, manifest)
+        return {"run_id": manifest.get("run_id"), "state": "needs_review", "path": str(path)}
+    if applied is not None:
+        # A conflict on a later file must never undo another writer's edit.
+        changes = [item for item in changes if item["path"] in applied]
+    states = []
+    for item in changes:
+        relative = item.get("path")
+        if not isinstance(relative, str):
+            states.append("ambiguous")
+            break
+        target = material_service.safe_child(source, relative, allow_missing=True)
+        current_hash = _hash_or_none(target) if target.exists() else None
+        if current_hash == item.get("original_sha256"):
+            states.append("original")
+        elif current_hash == item.get("replacement_sha256"):
+            states.append("replacement")
+        else:
+            states.append("ambiguous")
+    if not changes or (states and all(state == "original" for state in states)):
+        manifest["state"] = "rolled_back"
+        manifest["applied_paths"] = []
+        _write_journal(path, manifest)
+        return {"run_id": manifest.get("run_id"), "state": "rolled_back", "path": str(path)}
+    if not states or "ambiguous" in states:
+        manifest["state"] = "needs_review"
+        manifest["recovery_error"] = "source_differs_from_original_and_replacement"
+        _write_journal(path, manifest)
+        return {"run_id": manifest.get("run_id"), "state": "needs_review", "path": str(path)}
+    replacements = []
+    for item, state in zip(reversed(changes), reversed(states)):
+        if state != "replacement":
+            continue
+        relative = item["path"]
+        target = material_service.safe_child(source, relative, allow_missing=True)
+        original = None
+        if item["original_sha256"] is not None:
+            backup = material_service.safe_child(path.parent / "original", relative, allow_missing=True)
+            if backup.is_file():
+                original = _content(backup)
+            if original is None or hashlib.sha256(original).hexdigest() != item["original_sha256"]:
+                return _needs_review(path, manifest, "invalid_backup")
+        replacements.append((target, item["replacement_sha256"], original))
+    for target, expected, original in replacements:
+        if _hash_or_none(target) != expected:
+            return _needs_review(path, manifest, "source_changed_during_recovery")
+        if original is None:
+            target.unlink()
+        else:
+            _replace_bytes(target, original)
+    manifest["state"] = "rolled_back"
+    manifest["applied_paths"] = []
+    _write_journal(path, manifest)
+    return {"run_id": manifest.get("run_id"), "state": "rolled_back", "path": str(path)}
+
+
+def _needs_review(path, manifest, reason):
+    _write_journal(path, manifest | {"state": "needs_review", "recovery_error": reason})
+    return {"state": "needs_review", "path": str(path), "run_id": path.parent.parent.name}
+
+
+def pending_journals(data_dir: Path) -> list[Path]:
+    root = data_dir / "applications"
+    return sorted(root.glob("*/*/manifest.json"))
+
+
+def reconcile_journal(path: Path, run: ExecutionRun | None) -> str | None:
+    """Caller holds the SQLite writer lock, including during filesystem reconciliation."""
+    try:
+        manifest = _read_journal(path)
+        state = manifest.get("state")
+        if state not in {"applying", "applied"}:
+            return state if state == "needs_review" else None
+        if (run is None or run.kind != "coding" or manifest.get("run_id") != run.id
+                or path.parent.parent.name != run.id):
+            return _needs_review(path, manifest, "unverified_run")["state"]
+        result = run.result or {}
+        if run.status == "succeeded" and result.get("applied") and result.get("backup_path") == str(path.parent):
+            mark_committed(path)
+            return "committed"
+        if run.status != "awaiting_review" or result.get("applied") or result.get("backup_path"):
+            return _needs_review(path, manifest, "uncertain_commit")["state"]
+        if not result.get("source_path") or Path(result["source_path"]).resolve() != Path(manifest["source_path"]).resolve():
+            return _needs_review(path, manifest, "source_mismatch")["state"]
+        baseline = result.get("baseline_manifest")
+        candidates = result.get("candidate_manifest")
+        if not isinstance(baseline, dict) or not isinstance(candidates, dict):
+            return _needs_review(path, manifest, "missing_run_manifest")["state"]
+        expected = [{"path": name, "original_sha256": baseline.get(name), "replacement_sha256": digest}
+                    for name, digest in sorted(candidates.items()) if baseline.get(name) != digest]
+        if manifest.get("files") != expected:
+            return _needs_review(path, manifest, "manifest_mismatch")["state"]
+        return _recover_journal(path)["state"]
+    except (OSError, AppError, KeyError, TypeError, ValueError):
+        return "needs_review"

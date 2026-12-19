@@ -3,11 +3,16 @@
 import argparse
 import asyncio
 import json
+import sys
 from pathlib import Path
 
 import httpx
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "backend"))
+from src.config import settings  # noqa: E402
+from src.control_access import CONTROL_HEADER, control_capability  # noqa: E402
+
 TERMINAL = {"succeeded", "failed", "cancelled", "interrupted"}
 
 
@@ -27,7 +32,8 @@ async def wait_run(client, run_id, timeout=180):
 
 
 async def verify(options):
-    async with httpx.AsyncClient(base_url=options.url.rstrip("/") + "/api/v1", timeout=30) as client:
+    headers = {CONTROL_HEADER: control_capability(settings.data_dir)}
+    async with httpx.AsyncClient(base_url=options.url.rstrip("/") + "/api/v1", timeout=30, headers=headers) as client:
         response = await client.get("/health")
         response.raise_for_status()
         response = await client.post("/projects", json={"title": "真实学习流水线验收", "goal": "学习一个 Python 工具调度项目"})

@@ -7,6 +7,10 @@ web/dist/
 
 # Local application data and credentials
 /data/
+/backend/data/
+/backend/pytest-of-*/
+/output/
+/learning work/
 .env
 .env.*
 !.env.example
@@ -33,6 +37,7 @@ __pycache__/
 .pytest_cache/
 .pytest-*/
 .ruff_cache/
+.task-temp/
 .coverage
 .coverage.*
 htmlcov/
