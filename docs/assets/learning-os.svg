@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="320" viewBox="0 0 1200 320" role="img" aria-labelledby="title desc">
+  <title id="title">Learning OS · v0.3.3</title>
+  <desc id="desc">一条发光的路线从打开的书经过学习节点，抵达经过确认的成果。</desc>
+  <defs>
+    <linearGradient id="sky" x2="1" y2=".6">
+      <stop stop-color="#0a2027"/><stop offset=".6" stop-color="#103936"/><stop offset="1" stop-color="#0c2836"/>
+    </linearGradient>
+    <linearGradient id="ink">
+      <stop stop-color="#81f4ce"/><stop offset=".58" stop-color="#72d9d4"/><stop offset="1" stop-color="#ffcc76"/>
+    </linearGradient>
+    <radialGradient id="halo">
+      <stop stop-color="#59e2c3" stop-opacity=".22"/><stop offset="1" stop-color="#59e2c3" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.1" fill="#b5fce9" opacity=".22"/>
+    </pattern>
+    <clipPath id="frame"><rect width="1200" height="320" rx="24"/></clipPath>
+    <path id="ridge" d="M440 330Q545 305 599 240T740 198T870 149T1008 131T1230 56"/>
+    <path id="line" d="M621 211H701Q722 211 737 196L792 141Q807 126 827 126H863Q882 126 897 141L918 162Q933 177 953 177H983Q1000 177 1015 162L1084 93"/>
+    <style>
+      text { font-family: 'Segoe UI', Arial, 'Microsoft YaHei', sans-serif }
+      .mono { font-family: Consolas, monospace; font-size: 17px; letter-spacing: 3px }
+      @media (prefers-reduced-motion: no-preference) {
+        .signal { animation: travel 6s linear infinite }
+        .pulse { animation: beat 3s ease-in-out infinite; transform-origin: 1084px 93px }
+      }
+      @keyframes travel { to { stroke-dashoffset: -600 } }
+      @keyframes beat { 50% { transform: scale(1.22); opacity: .12 } }
+    </style>
+  </defs>
+  <g clip-path="url(#frame)">
+    <rect width="1200" height="320" fill="url(#sky)"/>
+    <ellipse cx="835" cy="145" rx="398" ry="248" fill="url(#halo)"/>
+    <rect x="505" width="695" height="320" fill="url(#dots)"/>
+    <g fill="none" stroke="#83dfc8" opacity=".14">
+      <use href="#ridge" y="20"/><use href="#ridge" y="30"/><use href="#ridge" y="40"/>
+      <use href="#ridge" y="50"/><use href="#ridge" y="60"/><use href="#ridge" y="70"/>
+      <use href="#ridge" y="80"/><use href="#ridge" y="90"/><use href="#ridge" y="100"/>
+      <use href="#ridge" y="110"/><use href="#ridge" y="120"/><use href="#ridge" y="130"/>
+      <use href="#ridge" y="140"/><use href="#ridge" y="150"/><use href="#ridge" y="160"/>
+    </g>
+    <g transform="translate(65 0)">
+      <path d="M0 47v21h21M9 47v12h12" fill="none" stroke="#82f0cc" stroke-width="4"/>
+      <text x="39" y="64" class="mono" fill="#b8e6d9">PERSONAL WORKSPACE</text>
+      <text x="-4" y="166" font-size="84" font-weight="700" letter-spacing="-4" fill="#f5f7ec">Learning <tspan fill="#8cedcb">OS</tspan></text>
+      <text y="220" font-size="28" letter-spacing="2" fill="#e1f1eb">从一段原文，到一次交付。</text>
+      <text y="274" class="mono" fill="#94c8c4">LOCAL FIRST  /  v0.3.3</text>
+    </g>
+    <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M701 211V109L752 58H850M953 177V240H1032L1084 188V93" stroke="#93d8c3" stroke-width="2" stroke-dasharray="4 8" opacity=".5"/>
+      <use href="#line" stroke="#6fe5c2" stroke-width="18" opacity=".08"/>
+      <use href="#line" stroke="url(#ink)" stroke-width="4"/>
+      <use href="#line" class="signal" stroke="#ffffe9" stroke-width="5" stroke-dasharray="30 570" stroke-dashoffset="0"/>
+      <g fill="#133a39" stroke="#94f5d5" stroke-width="3">
+        <circle cx="621" cy="211" r="35"/>
+        <circle cx="701" cy="211" r="7"/><circle cx="827" cy="126" r="12"/>
+        <circle cx="953" cy="177" r="7" stroke="#f7d799"/>
+        <path d="M621 201q-9-6-18-4v24q9-2 18 4 9-6 18-4v-24q-9-2-18 4v24"/>
+      </g>
+      <g fill="#80c9ba">
+        <circle cx="701" cy="109" r="4"/><circle cx="850" cy="58" r="4"/>
+        <circle cx="1032" cy="240" r="4"/><circle cx="1084" cy="188" r="4"/>
+        <circle cx="827" cy="126" r="4" fill="#b5ffe4"/>
+      </g>
+      <circle cx="1084" cy="93" r="44" stroke="#ffd68c" class="pulse" stroke-width="2" opacity=".4"/>
+      <circle cx="1084" cy="93" r="32" fill="#ffda94"/>
+      <path d="M1071 93l9 9 17-19" stroke="#143a36" stroke-width="5"/>
+    </g>
+  </g>
+</svg>
